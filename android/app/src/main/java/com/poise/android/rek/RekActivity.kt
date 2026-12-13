@@ -1,6 +1,8 @@
 package com.poise.android.rek
 
 import android.Manifest
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -23,6 +25,11 @@ import java.io.File
 import java.util.Locale
 
 class RekActivity : ComponentActivity() {
+    private var screen by mutableStateOf(true)
+    private val projectionPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) launchCapture(result.data)
+        else permissionError = t("Captura de tela cancelada.", "Screen capture cancelled.")
+    }
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
     private var model by mutableStateOf("DF3")
@@ -45,8 +52,9 @@ class RekActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("REK", style = MaterialTheme.typography.headlineLarge, color = cyan)
-                    Text(t("Laboratório de áudio · Alpha 01", "Audio lab · Alpha 01"))
+                    Text(t("Tela + áudio · Alpha 02", "Screen + audio · Alpha 02"))
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
+                    Row { Checkbox(screen, { screen = it }, enabled = !s.active); Text(t("Gravar tela (30 FPS)", "Record screen (30 FPS)"), Modifier.padding(top = 12.dp)) }
                     Text(t("Ganho máximo: ", "Maximum gain: ") + "+${gain.toInt()} dB")
                     Slider(value = gain, onValueChange = { gain = it }, valueRange = 0f..30f, enabled = !s.active)
                     Row { Checkbox(agc, { agc = it }, enabled = !s.active); Text(t("Ganho automático", "Automatic gain"), Modifier.padding(top = 12.dp)) }
@@ -71,15 +79,17 @@ class RekActivity : ComponentActivity() {
                     }
                     if (permissionError.isNotEmpty()) Text(permissionError, color = MaterialTheme.colorScheme.error)
                     Button(onClick = { if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest() },
-                        modifier = Modifier.fillMaxWidth()) { Text(if (s.active) t("Parar teste", "Stop test") else t("Iniciar teste de microfone", "Start microphone test")) }
+                        modifier = Modifier.fillMaxWidth()) { Text(if (s.active) t("Parar gravação", "Stop recording") else t("Iniciar gravação", "Start recording")) }
                     if (!s.active) {
+                        s.video?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar vídeo MP4", "Share MP4 video")) } }
+                        s.internal?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar áudio interno WAV", "Share internal audio WAV")) } }
                         s.raw?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar original WAV", "Share original WAV")) } }
                         s.treated?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar tratado WAV", "Share processed WAV")) } }
-                        if (s.raw != null || s.treated != null) TextButton(onClick = {
-                            s.raw?.delete(); s.treated?.delete(); MicService.state.value = ProbeState()
+                        if (s.raw != null || s.treated != null || s.video != null || s.internal != null) TextButton(onClick = {
+                            s.raw?.delete(); s.treated?.delete(); s.video?.delete(); s.internal?.delete(); MicService.state.value = ProbeState()
                         }) { Text(t("Excluir arquivos do teste", "Delete test files")) }
                     }
-                    Text(t("Somente microfone nesta versão. Tela e áudio remoto ainda não implementados.", "Microphone only in this version. Screen and remote call audio not implemented."))
+                    Text(t("A captura interna depende das permissões dos apps. Voz remota em chamadas não é garantida. Mantenha a orientação durante a gravação.", "Internal capture depends on app policies. Remote call audio is not guaranteed. Keep orientation fixed during recording."))
                 }
             }
         }
@@ -95,15 +105,19 @@ class RekActivity : ComponentActivity() {
         else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
     private fun begin() {
+        if (screen) projectionPermission.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+        else launchCapture(null)
+    }
+    private fun launchCapture(data: Intent?) {
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
-                .putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("unprocessed", unprocessed))
+                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("unprocessed", unprocessed))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {
         if (!file.exists()) return
         val uri = FileProvider.getUriForFile(this, "${packageName}.files", file)
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/wav")
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(if (file.extension == "mp4") "video/mp4" else "audio/wav")
             .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "REK"))
     }
 }

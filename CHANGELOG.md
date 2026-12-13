@@ -1,7 +1,9 @@
 # Changelog
 
-## 0.1.0-alpha01 (unvalidated)
-- Imported upstream Poise source and weights.
-- Added REK microphone diagnostic, raw and processed WAV, configurable gain, adaptive gain and peak limiter, selectable native models.
-- Added separate REK build workflow and provisional launcher icon.
-- Screen and remote call audio remain unimplemented.
+## 0.1.0-alpha02 (unvalidated)
+- Add screen capture, optional authorized playback capture and processed microphone MP4 muxing.
+- Fix SDK tool discovery in CI.
+- Preserve raw/processed WAV diagnostics and add video sharing.
+
+## 0.1.0-alpha01
+- Import Poise and add microphone diagnostics and DSP.

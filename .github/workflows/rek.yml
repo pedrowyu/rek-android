@@ -17,7 +17,15 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android packages
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager_bin"
+          "$sdkmanager_bin" "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
       - name: Build and unit test
         working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug testDebugUnitTest
