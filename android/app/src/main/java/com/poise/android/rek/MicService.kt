@@ -41,7 +41,7 @@ class MicService : Service() {
         val automatic = intent.getBooleanExtra("agc", true)
         val model = intent.getStringExtra("model") ?: "Off"
         val source = when (intent.getStringExtra("source")) { "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED; "VOICE_RECOGNITION" -> MediaRecorder.AudioSource.VOICE_RECOGNITION; else -> MediaRecorder.AudioSource.MIC }
-        val settings = VideoSettings(intent.getIntExtra("edge", 1920), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8))
+        val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8))
         val playbackEnabled = intent.getBooleanExtra("playbackEnabled", true)
         val voiceMix = intent.getFloatExtra("voiceMix", 1f).coerceIn(0f, 1f)
         val gameMix = intent.getFloatExtra("gameMix", 0.65f).coerceIn(0f, 1f)

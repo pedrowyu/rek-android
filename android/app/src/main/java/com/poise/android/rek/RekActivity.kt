@@ -34,7 +34,7 @@ import java.util.Locale
 class RekActivity : ComponentActivity() {
     private var screen by mutableStateOf(true)
     private var playbackEnabled by mutableStateOf(true)
-    private var edge by mutableStateOf(1920)
+    private var resolution by mutableStateOf(1080)
     private var fps by mutableStateOf(30)
     private var bitrate by mutableStateOf(8)
     private var voiceMix by mutableStateOf(1f)
@@ -75,8 +75,9 @@ class RekActivity : ComponentActivity() {
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
                     Row { Checkbox(screen, { screen = it }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
                     if (screen) {
-                        Text(t("Resolução (lado maior)", "Resolution (long edge)"), style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(1280, 1920, 2400).forEach { n -> FilterChip(edge == n, { edge = n }, { Text("$n px") }, enabled = !s.active) } }
+                        Text(t("Resolução", "Resolution""), style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(720, 1080, 1440).forEach { n -> FilterChip(resolution == n, { resolution = n }, { Text("${n}p") }, enabled = !s.active) } }
+                        Text(t("1440p pode ampliar a imagem sem ganhar detalhes. Depende do encoder.", "1440p may upscale without adding detail. Encoder support required."), style = MaterialTheme.typography.bodySmall)
                         Text(t("Quadros por segundo", "Frames per second"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(24, 30, 60).forEach { n -> FilterChip(fps == n, { fps = n }, { Text("$n FPS") }, enabled = !s.active) } }
                         Text(t("Bitrate: ", "Bitrate: ") + "$bitrate Mbps")
@@ -150,7 +151,7 @@ class RekActivity : ComponentActivity() {
     private fun launchCapture(data: Intent?) {
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
-                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("edge", edge).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
+                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {
