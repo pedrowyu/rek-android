@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rek_accessibility_label">REK Control</string>
-    <string name="rek_accessibility_description">Optional accessibility shortcut to pause or resume a screen recording you already started. No reading other apps or recording calls through accessibility.</string>
+    <string name="rek_accessibility_description">Optional REK Control service: accessibility-button pause/resume and REK\'s own floating recording controls. While enabled, Android applies accessibility microphone-sharing rules to REK, which may let it record your own voice during calls. It does not read other apps, perform gestures, or capture other participants\' call audio.</string>
 </resources>

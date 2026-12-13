@@ -1,63 +1,205 @@
 package com.poise.android.rek
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
+import kotlin.math.abs
 
-/** Explicit optional overlay; never hides Android's recording notification. */
-class FloatingControls(private val context: Context, private val pause: () -> Unit, private val stop: () -> Unit,
+/**
+ * Compact in-game recording panel: timer, mic and game-audio indicators, pause, recording-only
+ * mute, stop and minimize-to-bubble. Position is remembered and snaps to the nearest edge.
+ * Hosted as an accessibility overlay when REK Control is enabled, otherwise as an app overlay.
+ * Never hides Android's own recording notification.
+ */
+class FloatingControls(private val context: Context, private val accessibilityOverlay: Boolean,
+                       private val pause: () -> Unit, private val stop: () -> Unit,
                        private val mute: (() -> Unit)?, private val screen: Boolean) {
     private val wm = context.getSystemService(WindowManager::class.java)
-    private var view: LinearLayout? = null
-    private var toggle: Button? = null
-    private var mic: Button? = null
+    private val prefs = context.getSharedPreferences("rek_overlay", Context.MODE_PRIVATE)
+    private val pt = Locale.getDefault().language == "pt"
+    private var root: LinearLayout? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var panel: LinearLayout? = null
+    private var bubble: LinearLayout? = null
+    private var dot: View? = null
+    private var bubbleDot: View? = null
+    private var timer: TextView? = null
+    private var bubbleTimer: TextView? = null
+    private var micChip: TextView? = null
+    private var gameChip: TextView? = null
+    private var toggle: TextView? = null
+    private var minimized = prefs.getBoolean("minimized", false)
+    private var lastText = ""
+
+    private val cyan = Color.parseColor("#00E7EE")
+    private val blue = Color.parseColor("#0055EF")
+    private val red = Color.parseColor("#FF2D55")
+    private val amber = Color.parseColor("#FFB020")
+    private val dim = Color.parseColor("#5A6478")
+
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
-    fun show() {
-        if (view != null) return
-        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
-        params.gravity = Gravity.TOP or Gravity.LEFT; params.x = dp(12); params.y = dp(100)
-        val panel = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-            background = GradientDrawable().apply { setColor(Color.rgb(10, 25, 45)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.rgb(0, 169, 239)) }
-        }
-        val handle = TextView(context).apply { text = "⠿"; textSize = 22f; setTextColor(Color.CYAN); setPadding(dp(8),dp(10),dp(8),dp(10)); contentDescription = "Drag recording controls" }
-        var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f
-        handle.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { startX = params.x; startY = params.y; touchX = event.rawX; touchY = event.rawY; true }
+    private fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat(); if (stroke > 0) setStroke(dp(stroke), strokeColor)
+    }
+    private fun circleDot(size: Int) = View(context).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red) }
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginEnd = dp(6) }
+    }
+    private fun label(text: String, size: Float, color: Int = Color.WHITE, mono: Boolean = false) = TextView(context).apply {
+        this.text = text; textSize = size; setTextColor(color); includeFontPadding = false
+        typeface = if (mono) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+    }
+    private fun button(text: String, description: String, background: Int, action: () -> Unit) = label(text, 15f).apply {
+        contentDescription = description
+        this.background = round(background, 18)
+        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) }
+        setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
+    }
+    private fun chip(text: String) = label(text, 11f).apply {
+        setPadding(dp(8), dp(5), dp(8), dp(5))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun draggable(view: View, onTap: (() -> Unit)?) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f; var moved = false
+        view.setOnTouchListener { _, e ->
+            val p = params ?: return@setOnTouchListener false
+            val r = root ?: return@setOnTouchListener false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startX = p.x; startY = p.y; touchX = e.rawX; touchY = e.rawY; moved = false; true }
                 MotionEvent.ACTION_MOVE -> {
-                    val metrics = context.resources.displayMetrics
-                    params.x = (startX + (event.rawX - touchX).toInt()).coerceIn(0, (metrics.widthPixels - panel.width).coerceAtLeast(0))
-                    params.y = (startY + (event.rawY - touchY).toInt()).coerceIn(0, (metrics.heightPixels - panel.height).coerceAtLeast(0))
-                    runCatching { wm.updateViewLayout(panel, params) }; true
+                    val dx = e.rawX - touchX; val dy = e.rawY - touchY
+                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
+                    if (moved) {
+                        val m = context.resources.displayMetrics
+                        p.x = (startX + dx.toInt()).coerceIn(0, (m.widthPixels - r.width).coerceAtLeast(0))
+                        p.y = (startY + dy.toInt()).coerceIn(0, (m.heightPixels - r.height).coerceAtLeast(0))
+                        runCatching { wm.updateViewLayout(r, p) }
+                    }
+                    true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_UP -> {
+                    if (moved) snap() else onTap?.invoke()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { if (moved) snap(); true }
                 else -> false
             }
         }
-        panel.addView(handle)
-        fun button(label: String, description: String, action: () -> Unit): Button = Button(context).apply {
-            text = label; contentDescription = description; minWidth = dp(44); minimumWidth = dp(44); setOnClickListener { action() }
+    }
+
+    private fun snap() {
+        val p = params ?: return; val r = root ?: return
+        val width = context.resources.displayMetrics.widthPixels
+        p.x = if (p.x + r.width / 2 < width / 2) dp(4) else (width - r.width - dp(4)).coerceAtLeast(0)
+        runCatching { wm.updateViewLayout(r, p) }
+        prefs.edit().putInt("x", p.x).putInt("y", p.y).apply()
+    }
+
+    private fun setMinimized(value: Boolean) {
+        minimized = value
+        panel?.visibility = if (value) View.GONE else View.VISIBLE
+        bubble?.visibility = if (value) View.VISIBLE else View.GONE
+        prefs.edit().putBoolean("minimized", value).apply()
+        root?.post { snap() }
+    }
+
+    fun show() {
+        if (root != null) return
+        val type = if (accessibilityOverlay) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = prefs.getInt("x", dp(8)); p.y = prefs.getInt("y", dp(96))
+        params = p
+
+        val r = LinearLayout(context)
+        val panelView = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(6), dp(6))
+            background = round(Color.argb(235, 0, 0, 0), 26, 1, blue)
         }
-        if (screen) { toggle = button("Ⅱ", "Pause or resume", pause); panel.addView(toggle) }
-        if (mute != null) { mic = button("MIC", "Mute recording microphone", mute); panel.addView(mic) }
-        panel.addView(button("■", "Stop REK", stop))
-        wm.addView(panel, params); view = panel
+        val grip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(6), dp(8))
+            contentDescription = if (pt) "Arraste para mover os controles" else "Drag to move controls"
+        }
+        dot = circleDot(10).also { grip.addView(it) }
+        timer = label("0:00", 15f, mono = true).also { grip.addView(it) }
+        panelView.addView(grip)
+        if (mute != null) micChip = chip("MIC").apply { setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); mute.invoke() } }.also { panelView.addView(it) }
+        gameChip = chip(if (pt) "JOGO" else "GAME").apply { visibility = View.GONE }.also { panelView.addView(it) }
+        if (screen) toggle = button("❚❚", if (pt) "Pausar ou continuar" else "Pause or resume", Color.parseColor("#1A2233"), pause).also { panelView.addView(it) }
+        panelView.addView(button("■", if (pt) "Parar gravação" else "Stop recording", red, stop))
+        panelView.addView(button("–", if (pt) "Minimizar" else "Minimize", Color.TRANSPARENT) { setMinimized(true) })
+
+        val bubbleView = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(12), dp(8))
+            background = round(Color.argb(220, 0, 0, 0), 22, 2, red)
+            contentDescription = if (pt) "Toque para abrir os controles do REK" else "Tap to open REK controls"
+        }
+        bubbleDot = circleDot(8).also { bubbleView.addView(it) }
+        bubbleTimer = label("0:00", 12f, mono = true).also { bubbleView.addView(it) }
+
+        r.addView(panelView); r.addView(bubbleView)
+        panel = panelView; bubble = bubbleView; root = r
+        draggable(grip) { setMinimized(true) }
+        draggable(bubbleView) { setMinimized(false) }
+        setMinimized(minimized)
+        wm.addView(r, p)
     }
-    fun update(paused: Boolean, muted: Boolean) {
-        toggle?.text = if (paused) "▶" else "Ⅱ"
-        mic?.text = if (muted) "OFF" else "MIC"
-        mic?.contentDescription = if (muted) "Unmute recording microphone" else "Mute recording microphone"
+
+    private fun time(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+        else "%d:%02d".format(seconds / 60, seconds % 60)
+
+    /** Called on the main thread about every 250 ms by MicService. */
+    fun render(s: ProbeState) {
+        if (root == null) return
+        val text = time(s.seconds)
+        if (text != lastText) { timer?.text = text; bubbleTimer?.text = text; lastText = text }
+        val blink = s.paused || (System.currentTimeMillis() / 500) % 2 == 0L
+        val dotColor = if (s.paused) amber else red
+        listOfNotNull(dot, bubbleDot).forEach { (it.background as? GradientDrawable)?.setColor(dotColor); it.alpha = if (blink) 1f else 0.35f }
+        toggle?.text = if (s.paused) "▶" else "❚❚"
+        micChip?.let { chip ->
+            when {
+                s.micMuted -> { chip.text = if (pt) "MUDO" else "MUTED"; chip.setTextColor(Color.WHITE); chip.background = round(Color.parseColor("#7A1020"), 12) }
+                s.silenced == true -> { chip.text = "MIC !"; chip.setTextColor(Color.BLACK); chip.background = round(amber, 12) }
+                s.micSource == "-" -> { chip.text = "MIC ×"; chip.setTextColor(Color.WHITE); chip.background = round(dim, 12) }
+                s.inputDb > -50f -> { chip.text = "MIC"; chip.setTextColor(Color.BLACK); chip.background = round(cyan, 12) }
+                else -> { chip.text = "MIC"; chip.setTextColor(cyan); chip.background = round(Color.TRANSPARENT, 12, 1, cyan) }
+            }
+            chip.contentDescription = if (s.micMuted) (if (pt) "Reativar voz na gravação" else "Unmute recording microphone")
+                else (if (pt) "Silenciar voz na gravação" else "Mute recording microphone")
+        }
+        gameChip?.let { chip ->
+            chip.visibility = if (s.hasPlayback) View.VISIBLE else View.GONE
+            val active = (s.playbackDb ?: -120f) > -60f
+            chip.setTextColor(if (active) Color.BLACK else dim)
+            chip.background = if (active) round(cyan, 12) else round(Color.TRANSPARENT, 12, 1, dim)
+        }
+        bubble?.background = round(Color.argb(220, 0, 0, 0), 22, 2, dotColor)
     }
-    fun close() { view?.let { runCatching { wm.removeView(it) } }; view = null; toggle = null; mic = null }
+
+    fun close() {
+        root?.let { runCatching { wm.removeView(it) } }
+        root = null; panel = null; bubble = null; dot = null; bubbleDot = null; timer = null; bubbleTimer = null
+        micChip = null; gameChip = null; toggle = null; params = null
+    }
 }
