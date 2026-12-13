@@ -8,6 +8,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
+import android.content.ComponentName
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +37,8 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 class RekActivity : ComponentActivity() {
+    private var accessibilityEnabled by mutableStateOf(false)
+    private var accessibilityConsent by mutableStateOf(false)
     private var screen by mutableStateOf(true)
     private var micEnabled by mutableStateOf(true)
     private var floating by mutableStateOf(false)
@@ -61,6 +66,15 @@ class RekActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) requestMic() else permissionError = t("Permita notificações para gravar.", "Allow notifications to record.")
     }
+    override fun onResume() {
+        super.onResume()
+        val manager = getSystemService(AccessibilityManager::class.java)
+        val component = ComponentName(this, RekControlAccessibilityService::class.java)
+        accessibilityEnabled = manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+            val service = info.resolveInfo.serviceInfo
+            ComponentName(service.packageName, service.name) == component
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.BLACK
@@ -76,8 +90,16 @@ class RekActivity : ComponentActivity() {
                         Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
                             Text("Record. Relive. Repeat.", color = Color.White) }
                     }
-                    Text(t("Gravador de tela · Beta 02", "Screen recorder · Beta 02"), style = MaterialTheme.typography.titleLarge)
+                    Text(t("Gravador de tela · Beta 03", "Screen recorder · Beta 03"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(t("Acessibilidade · REK Control", "Accessibility · REK Control"), style = MaterialTheme.typography.titleMedium)
+                            Text(if (accessibilityEnabled) t("Ativada pelo Android", "Enabled by Android") else t("Desativada", "Disabled"))
+                            Text(t("Atalho de acessibilidade para pausar e continuar uma gravação de tela já iniciada. A compatibilidade do microfone durante calls ainda é experimental; não captura áudio remoto protegido.", "Accessibility shortcut to pause or resume an existing screen recording. Call microphone compatibility is experimental; protected remote audio is not captured."), style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }, enabled = !s.active) { Text(if (accessibilityEnabled) t("Gerenciar atalho", "Manage shortcut") else t("Configurar acessibilidade", "Set up accessibility")) }
+                        }
+                    }
                     Row { Checkbox(screen, { screen = it; if (!it) micEnabled = true }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
                     Row { Checkbox(micEnabled, { micEnabled = it }, enabled = !s.active && screen); Text(t("Capturar microfone", "Capture microphone"), Modifier.padding(top = 12.dp)) }
                     Row { Checkbox(floating, { enabled -> floating = enabled; if (enabled && !Settings.canDrawOverlays(this@RekActivity)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }, enabled = !s.active); Text(t("Controles flutuantes", "Floating controls"), Modifier.padding(top = 12.dp)) }
@@ -143,6 +165,11 @@ class RekActivity : ComponentActivity() {
                             s.raw?.delete(); s.treated?.delete(); s.video?.delete(); s.internal?.delete(); MicService.state.value = ProbeState()
                         }) { Text(t("Excluir arquivos do teste", "Delete test files")) }
                     }
+                    if (accessibilityConsent) AlertDialog(onDismissRequest = { accessibilityConsent = false },
+                        title = { Text(t("Atalho de acessibilidade REK", "REK accessibility shortcut")) },
+                        text = { Text(t("O serviço recebe apenas o acionamento do botão de acessibilidade para pausar ou continuar uma gravação de tela iniciada por você. Não lê janelas, mensagens ou teclas, não inicia gravações, não coleta nem compartilha dados pela API. O Android pode aplicar regras diferentes ao microfone quando o serviço está ativo; isso não libera áudio remoto protegido. Ative somente se quiser usar o atalho. Você pode desativá-lo nas configurações a qualquer momento.", "The service receives only accessibility shortcut activations to pause or resume a screen recording you started. It does not read windows, messages or keys, start recordings, or collect/share data through this API. Android may apply different microphone sharing rules while enabled; protected remote audio is not unlocked. Enable only if you want this shortcut. Disable it in settings at any time.")) },
+                        confirmButton = { TextButton(onClick = { accessibilityConsent = false; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text(t("Concordo · abrir configurações", "Agree · open settings")) } },
+                        dismissButton = { TextButton(onClick = { accessibilityConsent = false }) { Text(t("Cancelar", "Cancel")) } })
                     Text(t("A captura interna depende das permissões dos apps. Voz remota em chamadas não é garantida. Mantenha a orientação durante a gravação.", "Internal capture depends on app policies. Remote call audio is not guaranteed. Keep orientation fixed during recording."))
                 }
             }

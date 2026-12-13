@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rek_accessibility_label">REK Control</string>
+    <string name="rek_accessibility_description">Atalho opcional de acessibilidade para pausar ou continuar uma gravação de tela já iniciada. Não lê outros apps nem grava chamadas pela acessibilidade.</string>
+</resources>
