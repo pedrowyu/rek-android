@@ -25,7 +25,8 @@ data class ProbeState(
     val micSource: String = "-", val micRestarts: Int = 0, val inCall: Boolean = false,
     val accessibility: Boolean = false, val micPaddedMs: Long = 0, val hasMic: Boolean = false,
     val hasPlayback: Boolean = false, val galleryUri: String? = null, val galleryStatus: String? = null,
-    val guardYields: Int = 0, val callBlocked: Boolean = false
+    val guardYields: Int = 0, val callBlocked: Boolean = false,
+    val shizuku: String? = null
 )
 
 class MicService : Service() {
@@ -51,6 +52,7 @@ class MicService : Service() {
     private var worker: Thread? = null
     private var overlay: FloatingControls? = null
     private var lastNotified: Pair<Boolean, Boolean>? = null
+    @Volatile private var shellLink: IRekShell? = null
     private val main = Handler(Looper.getMainLooper())
     override fun onBind(intent: Intent?) = null
     private fun togglePause() {
@@ -59,6 +61,7 @@ class MicService : Service() {
     private fun toggleMute() {
         if (!running.get() || !hasMic) return
         val muted = !muteWanted.get(); muteWanted.set(muted)
+        runCatching { shellLink?.setMicMuted(muted) }
         state.value = state.value.copy(micMuted = muted)
         refreshNotification(state.value, force = true)
         overlay?.render(state.value)
@@ -103,6 +106,8 @@ class MicService : Service() {
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
+        val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
+        if (useShizuku) ShizukuBridge.bind()
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
         state.value = ProbeState(active = true, message = "Starting", hasMic = mic, hasPlayback = playback && data != null)
         try {
@@ -119,7 +124,7 @@ class MicService : Service() {
         } catch (e: Exception) {
             running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY
         }
-        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, autoGallery) }, "REK capture").also {
+        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, autoGallery, useShizuku) }, "REK capture").also {
             it.priority = Thread.MAX_PRIORITY; it.start()
         }
         return START_NOT_STICKY
@@ -132,7 +137,7 @@ class MicService : Service() {
     }
 
     private fun capture(data: Intent?, micEnabled: Boolean, playbackEnabled: Boolean, preferredSource: String, model: String,
-                        gain: Float, agc: Boolean, settings: VideoSettings, autoGallery: Boolean) {
+                        gain: Float, agc: Boolean, settings: VideoSettings, autoGallery: Boolean, useShizuku: Boolean) {
         var projection: MediaProjection? = null
         var screen: ScreenCapture? = null
         var playback: PlaybackCapture? = null
@@ -188,6 +193,16 @@ class MicService : Service() {
         }
         var galleryUri: String? = null
         var galleryStatus: String? = null
+        // Shizuku (shell) capture: mic in parallel with the app mic, plus call+game+media playback.
+        var shell: IRekShell? = null
+        var shellMicFile: File? = null
+        var shellCallFile: File? = null
+        var shellMicStartNs = 0L
+        var shellCallStartNs = 0L
+        var shellLabel: String? = null
+        var shellMicDb = -120f
+        var shellCallDb: Float? = null
+        fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
@@ -206,7 +221,31 @@ class MicService : Service() {
                 mp.registerCallback(object : MediaProjection.Callback() { override fun onStop() { running.set(false) } }, main)
                 val sc = ScreenCapture(this, mp, File(dir, "${id}_screen.mp4"), settings)
                 screen = sc; sc.start()
-                if (playbackEnabled) {
+                if (useShizuku) {
+                    val sh = ShizukuBridge.await(4000)
+                    if (sh == null) { shellLabel = "unavailable"; diagnostic.note("Shizuku: service not connected (status ${ShizukuBridge.status.value}); normal mode") }
+                    else {
+                        val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
+                        val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
+                        val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND
+                        val mp = mf?.let { ParcelFileDescriptor.open(it, mode) }
+                        val cp = cf?.let { ParcelFileDescriptor.open(it, mode) }
+                        val result = try { sh.start(mp, cp, MicCapture.sourceId(preferredSource), rate) } catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName }
+                        runCatching { mp?.close() }; runCatching { cp?.close() }
+                        diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
+                        val r = kv(result)
+                        shellMicStartNs = r["micStartNs"]?.toLongOrNull() ?: 0
+                        shellCallStartNs = r["callStartNs"]?.toLongOrNull() ?: 0
+                        if (shellMicStartNs > 0) shellMicFile = mf else mf?.delete()
+                        if (shellCallStartNs > 0) shellCallFile = cf else cf?.delete()
+                        if (shellMicStartNs > 0 || shellCallStartNs > 0) { shell = sh; shellLink = sh }
+                        shellLabel = when {
+                            shellMicStartNs > 0 && shellCallStartNs > 0 -> if (r["voiceComm"] == "true") "mic + call" else "mic + game"
+                            shellMicStartNs > 0 -> "mic"; shellCallStartNs > 0 -> "call"; else -> "failed"
+                        }
+                    }
+                }
+                if (playbackEnabled && shellCallFile == null) {
                     playback = runCatching { PlaybackCapture(mp, rate, File(dir, "${id}_internal.wav"), sc.startedNs).also { it.start() } }.getOrNull()
                     playbackStatus = if (playback == null) "Unavailable" else "Capturing permitted media"
                 }
@@ -253,9 +292,9 @@ class MicService : Service() {
                 val sc = screen
                 if (sc != null && pauseWanted.get() != paused) {
                     if (pauseWanted.get()) {
-                        playback?.setPaused(true); sc.pause(); pauseAt = now; paused = true
+                        playback?.setPaused(true); runCatching { shell?.setPaused(true) }; sc.pause(); pauseAt = now; paused = true
                     } else {
-                        sc.resume(); playback?.setPaused(false); val gap = now - pauseAt; pausedMs += gap; micPausedMs += gap; paused = false
+                        sc.resume(); playback?.setPaused(false); runCatching { shell?.setPaused(false) }; val gap = now - pauseAt; pausedMs += gap; micPausedMs += gap; paused = false
                     }
                     pos = 0
                 }
@@ -355,17 +394,24 @@ class MicService : Service() {
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
                         }
                     }
+                    shell?.let { sh ->
+                        val st = kv(runCatching { sh.status() }.getOrDefault(""))
+                        shellMicDb = st["micDb"]?.toFloatOrNull() ?: -120f
+                        shellCallDb = if (shellCallFile != null) st["callDb"]?.toFloatOrNull() else null
+                    }
                     val route = config?.audioDevice ?: m?.record?.routedDevice
                     val status = if (silenced == true) "Silenced by Android" else micStatus
                     if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
-                    val s = ProbeState(active = true, inputDb = input, outputDb = output, route = route?.productName?.toString() ?: "-",
+                    val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellMicDb else output, route = route?.productName?.toString() ?: "-",
                         silenced = silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
                         message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
-                        playbackStatus = playbackStatus, playbackDb = playback?.lastDb, micStatus = status, paused = paused,
+                        playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus, playbackDb = shellCallDb ?: playback?.lastDb,
+                        micStatus = status, paused = paused,
                         screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
-                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled, hasPlayback = playback != null,
-                        guardYields = guard.yields + guard.steals, callBlocked = guard.blocked)
+                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
+                        guardYields = guard.yields + guard.steals, callBlocked = guard.blocked, shizuku = shellLabel,
+                        hasPlayback = playback != null || shellCallFile != null)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -381,13 +427,46 @@ class MicService : Service() {
             internal = playback?.finish()
             runCatching { projection?.stop() }
             runCatching { mic?.shutdown() }; runCatching { denoiser?.close() }
-            val saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
+            var saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
             if (!saved) { raw?.delete(); treated?.delete() }
+            // Shizuku: finish shell files, then keep whichever mic track actually holds audio.
+            var callTrack: File? = internal
+            var callOffset = playback?.offsetUs ?: 0L
+            val sh = shell
+            if (sh != null) {
+                val summary = runCatching { sh.stop() }.getOrElse { "stop failed: " + it.javaClass.simpleName }
+                diagnostic.note("Shizuku stop: $summary")
+                val screenNs = screen?.startedNs ?: 0L
+                shellCallFile?.let { f ->
+                    WavFiles.patch(f, rate)
+                    if (WavFiles.samples(f) > 0) { callTrack = f; internal = f; callOffset = ((shellCallStartNs - screenNs) / 1000).coerceAtLeast(0) }
+                }
+                shellMicFile?.let { f ->
+                    WavFiles.patch(f, rate)
+                    val shellRatio = WavFiles.liveRatio(f, rate)
+                    val appRatio = if (saved) WavFiles.liveRatio(raw, rate) else 0.0
+                    diagnostic.note("Mic audio present: app %.0f%% vs Shizuku %.0f%%".format(java.util.Locale.US, appRatio * 100, shellRatio * 100))
+                    if (shellRatio > appRatio + 0.05) {
+                        val processed = File(dir, "${id}_treated_shizuku.wav")
+                        val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
+                        try {
+                            WavFiles.processVoice(f, processed, rate, frameSize, offline, liveGain, agc)
+                            raw?.delete(); treated?.delete()
+                            raw = f; treated = processed; saved = true
+                            micOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0)
+                            diagnostic.note("Using Shizuku mic track")
+                        } catch (e: Exception) { processed.delete(); diagnostic.note("Shizuku mic processing failed: ${e.javaClass.simpleName}") }
+                        finally { runCatching { offline?.close() } }
+                    } else f.delete()
+                }
+            }
+            shellLink = null
+            if (useShizuku) main.post { ShizukuBridge.unbind() }
             if (screenFile != null) {
-                if (saved || internal != null) {
+                if (saved || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     try {
-                        Mp4Audio.join(screenFile, if (saved) treated else null, internal, rate, micOffset, delay, playback?.offsetUs ?: 0, final, voiceLevel, gameLevel, masterLevel)
+                        Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel)
                         video = final; screenFile.delete()
                     } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
                 } else { video = screenFile; message = "Video saved without audio" }

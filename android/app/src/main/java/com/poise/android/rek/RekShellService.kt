@@ -1,0 +1,305 @@
+package com.poise.android.rek
+
+import android.annotation.SuppressLint
+import android.content.AttributionSource
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.os.SystemClock
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.system.exitProcess
+
+/**
+ * Runs inside Shizuku's user-service process with ADB shell identity (uid 2000), which the user
+ * grants explicitly by starting Shizuku through Wireless debugging. The AOSP Shell package holds
+ * CAPTURE_AUDIO_OUTPUT, RECORD_BACKGROUND_AUDIO and MODIFY_AUDIO_ROUTING, and since Android 14 the
+ * shell may capture USAGE_VOICE_COMMUNICATION playback. That allows:
+ *  - the user's microphone during a call (CAPTURE_AUDIO_OUTPUT bypasses the concurrent-capture
+ *    restriction), with a non-privacy-sensitive source so the call app keeps its microphone;
+ *  - call + game + media playback through an AudioPolicy loopback that keeps playing on the device.
+ *
+ * The AudioPolicy and shell-context technique follows scrcpy (Apache License 2.0,
+ * https://github.com/Genymobile/scrcpy, server/.../audio/AudioPlaybackCapture.java and FakeContext.java).
+ * Nothing here changes routing, volume or what other participants hear.
+ */
+class RekShellService() : IRekShell.Stub() {
+    private var base: Context? = null
+    constructor(context: Context) : this() { base = context }
+
+    private val log = mutableListOf<String>()
+    private var ctx: Context? = null
+    private var mic: ShellStream? = null
+    private var call: ShellStream? = null
+    private var policy: Any? = null
+    private var policyClass: Class<*>? = null
+
+    private fun note(text: String) { synchronized(log) { if (log.size < 30) log.add(text.replace(';', ',').replace('=', ':')) } }
+
+    @Synchronized
+    override fun start(micPfd: ParcelFileDescriptor?, callPfd: ParcelFileDescriptor?, micSource: Int, rate: Int): String {
+        stopStreams()
+        val context = ctx ?: ShellEnv.prepare(base, ::note).also { ctx = it }
+        var micError = ""
+        var callError = ""
+        if (micPfd != null) {
+            try {
+                val record = micRecord(context, micSource, rate)
+                mic = ShellStream("mic", record, ParcelFileDescriptor.AutoCloseOutputStream(micPfd), 1, rate).also { it.start() }
+            } catch (t: Throwable) { micError = describe(t); runCatching { micPfd.close() } }
+        }
+        if (callPfd != null) {
+            try {
+                val record = callRecord(context, rate)
+                call = ShellStream("call", record, ParcelFileDescriptor.AutoCloseOutputStream(callPfd), 2, rate).also { it.start() }
+            } catch (t: Throwable) { callError = describe(t); unregisterPolicy(); runCatching { callPfd.close() } }
+        }
+        return "ok=${if (mic != null || call != null) 1 else 0};uid=${Process.myUid()};sdk=${Build.VERSION.SDK_INT}" +
+            ";micStartNs=${mic?.startNs ?: 0};callStartNs=${call?.startNs ?: 0}" +
+            ";micError=$micError;callError=$callError;voiceComm=${voiceCommunication}"
+    }
+
+    @Synchronized override fun stop(): String {
+        val summary = "micSamples=${mic?.samples ?: 0};callSamples=${call?.samples ?: 0}" +
+            ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0}" +
+            ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};callSignal=${call?.hadSignal ?: false}"
+        stopStreams()
+        return summary + ";log=" + synchronized(log) { log.joinToString(" | ") }
+    }
+
+    override fun status(): String = String.format(Locale.US, "micDb=%.1f;callDb=%.1f;mic=%b;call=%b",
+        mic?.lastDb ?: -120f, call?.lastDb ?: -120f, mic != null, call != null)
+
+    override fun setPaused(paused: Boolean) { mic?.setPaused(paused); call?.setPaused(paused) }
+    override fun setMicMuted(muted: Boolean) { mic?.muted = muted }
+
+    override fun destroy() { runCatching { stop() }; exitProcess(0) }
+
+    private fun stopStreams() {
+        mic?.stop(); mic = null
+        call?.stop(); call = null
+        unregisterPolicy()
+    }
+
+    private fun describe(t: Throwable): String {
+        val root = generateSequence(t) { it.cause }.last()
+        return (root.javaClass.simpleName + ": " + (root.message ?: "")).take(160).replace(';', ',').replace('=', ':')
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun micRecord(context: Context, source: Int, rate: Int): AudioRecord {
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val builder = AudioRecord.Builder().setAudioSource(source)
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
+            .setBufferSizeInBytes(maxOf(min * 4, rate))
+        if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+        if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
+        val r = builder.build()
+        check(r.state == AudioRecord.STATE_INITIALIZED) { "mic AudioRecord not initialized" }
+        return r
+    }
+
+    private var voiceCommunication = false
+
+    /** Loopback of call, game and media playback that keeps playing on the device (Android 13+). */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun callRecord(context: Context, rate: Int): AudioRecord {
+        check(Build.VERSION.SDK_INT >= 33) { "needs Android 13+" }
+        return try { buildPolicyRecord(context, rate, Build.VERSION.SDK_INT >= 34) }
+        catch (t: Throwable) {
+            note("voice-communication loopback failed: ${describe(t)}; retrying without call audio")
+            unregisterPolicy()
+            buildPolicyRecord(context, rate, false)
+        }
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun buildPolicyRecord(context: Context, rate: Int, withCalls: Boolean): AudioRecord {
+        val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
+        val ruleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
+        val ruleBuilder = ruleBuilderClass.getConstructor().newInstance()
+        ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
+            .invoke(ruleBuilder, ruleClass.getField("MIX_ROLE_PLAYERS").getInt(null))
+        val usages = mutableListOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN)
+        if (withCalls) {
+            usages.add(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            ruleBuilderClass.getMethod("voiceCommunicationCaptureAllowed", Boolean::class.javaPrimitiveType).invoke(ruleBuilder, true)
+        }
+        val matchUsage = ruleClass.getField("RULE_MATCH_ATTRIBUTE_USAGE").getInt(null)
+        val addRule = ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
+        usages.forEach { addRule.invoke(ruleBuilder, matchUsage, AudioAttributes.Builder().setUsage(it).build()) }
+        val rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
+
+        val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
+        val mixBuilderClass = Class.forName("android.media.audiopolicy.AudioMix\$Builder")
+        val mixBuilder = mixBuilderClass.getConstructor(ruleClass).newInstance(rule)
+        mixBuilderClass.getMethod("setFormat", AudioFormat::class.java).invoke(mixBuilder, AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build())
+        mixBuilderClass.getMethod("setRouteFlags", Int::class.javaPrimitiveType)
+            .invoke(mixBuilder, mixClass.getField("ROUTE_FLAG_LOOP_BACK_RENDER").getInt(null))
+        val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)
+
+        val pClass = Class.forName("android.media.audiopolicy.AudioPolicy")
+        val pBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
+        val pBuilder = pBuilderClass.getConstructor(Context::class.java).newInstance(context)
+        pBuilderClass.getMethod("addMix", mixClass).invoke(pBuilder, mix)
+        val p = pBuilderClass.getMethod("build").invoke(pBuilder)
+        val register = AudioManager::class.java.getDeclaredMethod("registerAudioPolicyStatic", pClass).apply { isAccessible = true }
+        val result = register.invoke(null, p) as Int
+        check(result == 0) { "registerAudioPolicy returned $result" }
+        policy = p; policyClass = pClass
+        voiceCommunication = withCalls
+        return pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as AudioRecord
+    }
+
+    private fun unregisterPolicy() {
+        val p = policy ?: return
+        policy = null
+        runCatching {
+            AudioManager::class.java.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", policyClass).apply { isAccessible = true }.invoke(null, p)
+        }.onFailure { note("unregister policy failed: ${describe(it)}") }
+    }
+}
+
+/** Writes one capture to a 16-bit mono PCM stream, padded with silence to stay on the timeline. */
+internal class ShellStream(private val name: String, private val record: AudioRecord, private val out: OutputStream,
+                           private val channels: Int, private val rate: Int) {
+    private val running = AtomicBoolean(false)
+    @Volatile var muted = false
+    @Volatile var lastDb = -120f
+        private set
+    @Volatile var samples = 0L
+        private set
+    @Volatile var error: String? = null
+        private set
+    @Volatile var hadSignal = false
+        private set
+    var startNs = 0L
+        private set
+    private var aligner = TimelineAligner(rate)
+    @Volatile private var paused = false
+    @Volatile private var pausedAt = 0L
+    @Volatile private var pausedTotal = 0L
+    private var thread: Thread? = null
+
+    fun paddedMs() = aligner.padded * 1000 / rate
+
+    @Synchronized fun setPaused(value: Boolean) {
+        if (paused == value) return
+        val now = SystemClock.elapsedRealtime()
+        if (value) pausedAt = now else pausedTotal += now - pausedAt
+        paused = value
+    }
+
+    fun start() {
+        record.startRecording()
+        check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "$name did not start" }
+        startNs = SystemClock.elapsedRealtimeNanos()
+        val startMs = SystemClock.elapsedRealtime()
+        running.set(true)
+        thread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val input = ShortArray(rate / 50 * channels)
+            val bytes = ByteBuffer.allocate(input.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            val silence = ByteArray(rate / 10 * 2)
+            var nextAlign = 0L
+            try {
+                while (running.get()) {
+                    val n = record.read(input, 0, input.size, AudioRecord.READ_NON_BLOCKING)
+                    if (n < 0) { error = "read $n"; break }
+                    if (n > 0) {
+                        val frames = n / channels
+                        bytes.clear()
+                        var energy = 0.0
+                        for (f in 0 until frames) {
+                            var v = 0
+                            for (c in 0 until channels) v += input[f * channels + c]
+                            val s = if (muted) 0 else v / channels
+                            energy += s.toDouble() * s
+                            bytes.putShort(s.toShort())
+                        }
+                        val db = AudioMath.db((kotlin.math.sqrt(energy / frames.coerceAtLeast(1)) / 32768.0).toFloat())
+                        lastDb = db
+                        if (db > -70f) hadSignal = true
+                        if (!paused) { out.write(bytes.array(), 0, frames * 2); aligner.advance(frames.toLong()); samples += frames }
+                    } else Thread.sleep(5)
+                    val now = SystemClock.elapsedRealtime()
+                    if (!paused && now >= nextAlign) {
+                        var missing = aligner.pad(now - startMs - pausedTotal)
+                        while (missing > 0) {
+                            val k = minOf(missing, (silence.size / 2).toLong()).toInt()
+                            out.write(silence, 0, k * 2); aligner.advance(k.toLong(), true); missing -= k
+                        }
+                        nextAlign = now + 100
+                    }
+                }
+            } catch (t: Throwable) { error = t.javaClass.simpleName }
+        }, "REK shell $name").also { it.start() }
+    }
+
+    fun stop() {
+        running.set(false)
+        runCatching { thread?.join(2000) }
+        runCatching { record.stop() }; runCatching { record.release() }
+        runCatching { out.flush() }; runCatching { out.close() }
+    }
+}
+
+/** Minimal app environment for the shell process (after scrcpy's Workarounds/FakeContext). */
+internal object ShellEnv {
+    const val SHELL_PACKAGE = "com.android.shell"
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi")
+    fun prepare(base: Context?, note: (String) -> Unit): Context {
+        val atClass = Class.forName("android.app.ActivityThread")
+        var thread = runCatching { atClass.getMethod("currentActivityThread").invoke(null) }.getOrNull()
+        if (thread == null) {
+            thread = runCatching {
+                val t = atClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                atClass.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, t)
+                atClass.getDeclaredField("mSystemThread").apply { isAccessible = true }.setBoolean(t, true)
+                t
+            }.onFailure { note("ActivityThread: ${it.javaClass.simpleName}") }.getOrNull()
+        }
+        val system = base ?: runCatching { atClass.getDeclaredMethod("getSystemContext").invoke(thread) as Context }
+            .onFailure { note("system context: ${it.javaClass.simpleName}") }.getOrThrow()
+        val context = ShellContext(system)
+        if (thread != null) {
+            runCatching {
+                val bindClass = Class.forName("android.app.ActivityThread\$AppBindData")
+                val bind = bindClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                bindClass.getDeclaredField("appInfo").apply { isAccessible = true }.set(bind, ApplicationInfo().apply { packageName = SHELL_PACKAGE })
+                val field = atClass.getDeclaredField("mBoundApplication").apply { isAccessible = true }
+                if (field.get(thread) == null) field.set(thread, bind)
+            }.onFailure { note("app info: ${it.javaClass.simpleName}") }
+            runCatching {
+                val app = android.app.Instrumentation.newApplication(android.app.Application::class.java, context)
+                val field = atClass.getDeclaredField("mInitialApplication").apply { isAccessible = true }
+                if (field.get(thread) == null) field.set(thread, app)
+            }.onFailure { note("app context: ${it.javaClass.simpleName}") }
+        }
+        return context
+    }
+}
+
+/** Context that identifies as the shell package so permission and app-op checks match uid 2000. */
+@SuppressLint("NewApi")
+internal class ShellContext(base: Context) : ContextWrapper(base) {
+    override fun getPackageName(): String = ShellEnv.SHELL_PACKAGE
+    override fun getOpPackageName(): String = ShellEnv.SHELL_PACKAGE
+    override fun getAttributionSource(): AttributionSource =
+        AttributionSource.Builder(Process.myUid()).setPackageName(ShellEnv.SHELL_PACKAGE).build()
+    override fun getApplicationContext(): Context = this
+    override fun createPackageContext(packageName: String, flags: Int): Context = this
+}

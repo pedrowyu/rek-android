@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta10 (compiled in CI; not validated on device)
+- Beta 09 test (A54): no source delivered the user's voice during the Discord call, with or without the USB headset. Ordinary apps are blocked there on this phone.
+- New optional advanced mode with Shizuku (user-started through Wireless debugging; ADB shell permissions; no root, Knox untouched):
+  - RekShellService runs as shell (uid 2000). The AOSP Shell package holds CAPTURE_AUDIO_OUTPUT, RECORD_BACKGROUND_AUDIO and MODIFY_AUDIO_ROUTING; since Android 14 shell may capture USAGE_VOICE_COMMUNICATION.
+  - Mic captured by the shell in parallel with the app mic; after recording REK keeps the track that actually holds audio and applies AI denoise + gain offline.
+  - Call + game + media playback captured through an AudioPolicy loopback that keeps playing on the device (technique from scrcpy, Apache-2.0). Friends' voices included when Android allows it.
+  - Pause and recording-only mute forwarded to the shell; live meters; report shows shell start/stop results and which mic track was used.
+- Shizuku drawer with status, permission request and setup steps.
+
 ## 0.1.0-beta09 (compiled in CI; not validated on device)
 - Beta 08 test (A54, built-in mic, Discord call): DEFAULT delivered frames but 0% audio (silenced); VOICE_RECOGNITION delivered real audio (35% non-zero in a 3 s segment). First evidence of the user's voice during a call.
 - Call chain now VOICE_RECOGNITION > DEFAULT > MIC; the source that delivered audio in a call is remembered per phone and tried first next time.

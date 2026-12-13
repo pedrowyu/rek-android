@@ -56,6 +56,7 @@ class RekActivity : ComponentActivity() {
     private var agc by mutableStateOf(true)
     private var model by mutableStateOf("Off")
     private var autoGallery by mutableStateOf(true)
+    private var useShizuku by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
     private var gallerySaving by mutableStateOf(false)
     private val pt get() = Locale.getDefault().language == "pt"
@@ -72,7 +73,7 @@ class RekActivity : ComponentActivity() {
         if (granted) requestMic() else permissionError = t("Permita notificações para gravar.", "Allow notifications to record.")
     }
 
-    override fun onResume() { super.onResume(); accessibilityEnabled = RekControlAccessibilityService.isEnabled(this) }
+    override fun onResume() { super.onResume(); accessibilityEnabled = RekControlAccessibilityService.isEnabled(this); ShizukuBridge.refresh() }
     override fun onPause() { super.onPause(); saveSettings() }
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
@@ -89,18 +90,20 @@ class RekActivity : ComponentActivity() {
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
         autoGallery = p.getBoolean("autoGallery", true)
+        useShizuku = p.getBoolean("shizuku", false)
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
             .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
-            .putBoolean("autoGallery", autoGallery).apply()
+            .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadSettings()
+        ShizukuBridge.init()
         window.statusBarColor = android.graphics.Color.BLACK
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
@@ -115,6 +118,7 @@ class RekActivity : ComponentActivity() {
                         Hero(s)
                         if (s.active || s.finalizing) LiveCard(s)
                         Result(s)
+                        ShizukuDrawer(s)
                         CallDrawer(s)
                         VideoDrawer(s)
                         MixDrawer(s)
@@ -138,7 +142,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 09", Rek.Sky)
+            Badge("BETA 10", Rek.Sky)
         }
     }
 
@@ -171,7 +175,7 @@ class RekActivity : ComponentActivity() {
                     Pill(t("Jogo", "Game"), playbackEnabled && screen, screen, Modifier.weight(1f)) { playbackEnabled = !playbackEnabled }
                     Pill(t("Painel", "Panel"), floating, modifier = Modifier.weight(1f)) { toggleFloating(!floating) }
                 }
-                Text("${resolution}p · $fps FPS · " + if (autoGallery) t("salva na galeria", "saves to gallery") else t("só no app", "app only"),
+                Text("${resolution}p · $fps FPS · " + (if (useShizuku) "Shizuku · " else "") + if (autoGallery) t("salva na galeria", "saves to gallery") else t("só no app", "app only"),
                     color = Rek.Sub, fontSize = 12.sp)
             }
             if (permissionError.isNotEmpty()) Text(permissionError, color = Rek.Red, fontSize = 13.sp, textAlign = TextAlign.Center)
@@ -185,7 +189,8 @@ class RekActivity : ComponentActivity() {
             if (s.hasMic) Meter(t("Sua voz", "Your voice"), if (s.micMuted) null else s.outputDb, Rek.Cyan,
                 when { s.micMuted -> t("mutada", "muted"); s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
                        s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null })
-            if (s.hasPlayback) Meter(t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
+            if (s.hasPlayback) Meter(if (s.shizuku?.contains("call") == true) t("Jogo + call", "Game + call") else t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
+            s.shizuku?.let { Badge("Shizuku: $it", if (it == "failed" || it == "unavailable") Rek.Amber else Rek.Green) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.inCall) Badge(t("Call detectada", "Call detected"), Rek.Cyan)
                 if (s.inCall) Badge(if (s.accessibility) "REK Control ✓" else t("REK Control desligado", "REK Control off"), if (s.accessibility) Rek.Green else Rek.Amber)
@@ -224,6 +229,41 @@ class RekActivity : ComponentActivity() {
                 Text(t("Apagar arquivos do app (a cópia da galeria fica)", "Delete app files (gallery copy stays)"), color = Rek.Sub, fontSize = 13.sp)
             }
         }
+    }
+
+    @Composable private fun ShizukuDrawer(s: ProbeState) {
+        val status by ShizukuBridge.status.collectAsState()
+        val ready = status == ShizukuBridge.Status.READY
+        val badge = when (status) {
+            ShizukuBridge.Status.READY -> (if (useShizuku) t("ligado", "on") else t("pronto", "ready")) to Rek.Green
+            ShizukuBridge.Status.NEEDS_PERMISSION -> t("falta permissão", "needs permission") to Rek.Amber
+            ShizukuBridge.Status.DENIED -> t("negado", "denied") to Rek.Red
+            ShizukuBridge.Status.UNSUPPORTED -> t("atualize", "update") to Rek.Amber
+            ShizukuBridge.Status.NOT_RUNNING -> t("desligado", "off") to Rek.Sub
+        }
+        Drawer("shizuku", t("Modo avançado (Shizuku)", "Advanced mode (Shizuku)"), t("Sua voz e a voz da call, sem root", "Your voice and call audio, no root"), badge = badge) {
+            Text(t("O Shizuku empresta ao REK as permissões de depuração (ADB) que você mesmo libera pela Depuração sem fio. Com elas o Android permite gravar seu microfone durante a call e o áudio da call (voz dos amigos), sem cortar o que você ouve. Não é root e não mexe no Knox.",
+                "Shizuku lends REK the debugging (ADB) permissions you grant through Wireless debugging. With them Android allows recording your mic during calls and the call audio (friends' voices) without muting what you hear. Not root, Knox untouched."), color = Rek.Text, fontSize = 14.sp)
+            when (status) {
+                ShizukuBridge.Status.READY -> Toggle(t("Usar Shizuku nas gravações", "Use Shizuku for recordings"),
+                    t("Grava jogo + call pelo Shizuku e escolhe a melhor faixa de voz", "Records game + call through Shizuku and picks the best voice track"), useShizuku, !s.active) { useShizuku = it }
+                ShizukuBridge.Status.NEEDS_PERMISSION -> ActionButton(t("Permitir o REK no Shizuku", "Allow REK in Shizuku"), Modifier.fillMaxWidth(), primary = true) { ShizukuBridge.requestPermission() }
+                ShizukuBridge.Status.DENIED -> Text(t("Permissão negada. Abra o app Shizuku › Apps autorizados e ative o REK.", "Permission denied. Open Shizuku › Authorized apps and enable REK."), color = Rek.Red, fontSize = 13.sp)
+                ShizukuBridge.Status.UNSUPPORTED -> Text(t("Atualize o Shizuku para a versão 13 ou mais nova.", "Update Shizuku to version 13 or newer."), color = Rek.Amber, fontSize = 13.sp)
+                ShizukuBridge.Status.NOT_RUNNING -> Text(t("Como ligar:\n1. Instale o Shizuku (Play Store).\n2. Ative as Opções do desenvolvedor: Configurações › Sobre o telefone › Informações do software › toque 7x em Número de compilação.\n3. No Shizuku, toque em Parear (Depuração sem fio) e siga as instruções. Precisa estar no Wi-Fi.\n4. Toque em Iniciar no Shizuku e volte ao REK.\nDepois de reiniciar o celular, abra o Shizuku e toque em Iniciar de novo.",
+                    "How to start:\n1. Install Shizuku (Play Store).\n2. Enable Developer options: Settings › About phone › Software information › tap Build number 7 times.\n3. In Shizuku, tap Pairing (Wireless debugging) and follow the steps. Wi-Fi required.\n4. Tap Start in Shizuku and come back to REK.\nAfter a reboot, open Shizuku and tap Start again."), color = Rek.Sub, fontSize = 13.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionButton(t("Abrir Shizuku", "Open Shizuku"), Modifier.weight(1f)) { openShizuku() }
+                ActionButton(t("Verificar", "Check again"), Modifier.weight(1f)) { ShizukuBridge.refresh() }
+            }
+            if (ready) Text(t("Com o Shizuku o REK grava a voz de quem está na call. Avise todos antes de gravar.", "With Shizuku REK records the voices of people on the call. Tell everyone before recording."), color = Rek.Amber, fontSize = 12.sp)
+        }
+    }
+
+    private fun openShizuku() {
+        val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        runCatching { startActivity(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"))) }
     }
 
     @Composable private fun CallDrawer(s: ProbeState) {
@@ -369,7 +409,8 @@ class RekActivity : ComponentActivity() {
                 .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
-                .putExtra("masterMix", masterMix).putExtra("autoGallery", autoGallery))
+                .putExtra("masterMix", masterMix).putExtra("autoGallery", autoGallery)
+                .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {
