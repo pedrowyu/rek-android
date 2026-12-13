@@ -138,7 +138,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 07", Rek.Sky)
+            Badge("BETA 08", Rek.Sky)
         }
     }
 
@@ -279,9 +279,9 @@ class RekActivity : ComponentActivity() {
             SectionTitle(t("Isolamento de ruído (IA)", "Noise isolation (AI)"))
             Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
             SectionTitle(t("Fonte do microfone", "Microphone source"))
-            Segmented(listOf("MIC" to "MIC", "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
-            Text(t("Esta fonte vale fora de calls. Durante uma call o REK troca sozinho para VR (exigência do Android para apps de acessibilidade) e usa o mesmo microfone da call, como o fone USB.",
-                "This source applies outside calls. During a call REK switches to VR automatically (Android's rule for accessibility apps) and uses the call's microphone, such as a USB headset."), color = Rek.Sub, fontSize = 12.sp)
+            Segmented(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão", "Default"), "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
+            Text(t("Esta fonte vale fora de calls. Durante uma call o REK troca sozinho para Padrão, depois VR e MIC, até achar a que o Android libera.",
+                "This source applies outside calls. During a call REK switches automatically to Default, then VR and MIC, until Android lets one through."), color = Rek.Sub, fontSize = 12.sp)
         }
     }
 

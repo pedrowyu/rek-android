@@ -262,7 +262,7 @@ class MicService : Service() {
                 if (m != null) {
                     // Reopen after a failure or silencing, with backoff; the gap is padded below.
                     if (m.record == null && reopenAt in 0..now) {
-                        reopenAt = try { m.open(recovery.source, if (wasInCall) callDevice else null); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
+                        reopenAt = try { m.open(recovery.source); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
                         catch (e: Exception) {
                             diagnostic.note("reopen ${recovery.source} failed: ${e.javaClass.simpleName}")
                             if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
@@ -323,7 +323,6 @@ class MicService : Service() {
                         val configs = runCatching { manager.activeRecordingConfigurations }.getOrDefault(emptyList())
                             .filter { it.clientAudioSessionId !in ours && it.clientAudioSource in CallGuard.USER_SOURCES }
                         val others = configs.associate { it.clientAudioSessionId to it.isClientSilenced }
-                        val previousDevice = callDevice?.type
                         callDevice = if (!inCall) null else configs.firstOrNull { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION }?.audioDevice
                             ?: configs.firstOrNull()?.audioDevice ?: communicationInput(manager)
                         val callChanged = recovery.setCall(inCall)
@@ -334,8 +333,8 @@ class MicService : Service() {
                             m.close(); pos = 0; reopenAt = release
                             micStatus = if (release == Long.MAX_VALUE) "Off for this call (protecting call mic)" else "Waiting for call app"
                         } else if (m.record == null && guard.mayRelease(others)) { reopenAt = now; micStatus = "Reconnecting" }
-                        else if (m.record != null && (callChanged || (inCall && callDevice != null && callDevice?.type != previousDevice && m.preferredType != callDevice?.type))) {
-                            diagnostic.note("reopen on ${recovery.source}, device type ${callDevice?.type ?: "default"} (call=$inCall)")
+                        else if (m.record != null && callChanged) {
+                            diagnostic.note("reopen on ${recovery.source} (call=$inCall, call app device ${callDevice?.type ?: "?"})")
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to ${recovery.source}"
                         }
                     }
@@ -345,7 +344,7 @@ class MicService : Service() {
                     val tickMs = (now - lastTick).coerceAtLeast(1)
                     val delivered = tickRead.toDouble() / (rate * tickMs / 1000.0)
                     val dead = silenced == true || (inCall && m?.record != null && lastTick > 0 && (tickNonZero == 0L || delivered < 0.5))
-                    val key = if (m?.record == null) "" else "${m?.sourceName} | dev ${m?.preferredType ?: "default"} | call=$inCall"
+                    val key = if (m?.record == null) "" else "${m?.sourceName} | dev ${(m?.configuration()?.audioDevice ?: m?.record?.routedDevice)?.type ?: "?"} | call=$inCall"
                     if (key != segKey) { flushSegment(now); segKey = key; segStart = now; segRead = 0; segNonZero = 0; segSilenced = 0; segTicks = 0 }
                     segRead += tickRead; segNonZero += tickNonZero; segTicks++; if (dead) segSilenced++
                     tickRead = 0; tickNonZero = 0; lastTick = now

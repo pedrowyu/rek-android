@@ -33,6 +33,7 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
         fun sourceId(name: String) = when (name) {
             "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
             "VOICE_RECOGNITION" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            "DEFAULT" -> MediaRecorder.AudioSource.DEFAULT
             else -> MediaRecorder.AudioSource.MIC
         }
     }
@@ -41,12 +42,13 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
     /** @param preferred input device to share with the call app (only REK's own record is routed). */
     fun open(name: String, preferred: AudioDeviceInfo? = null) {
         close()
-        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+        // 16-bit PCM like Glip: the most widely shared input format (Beta 07 used float).
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { "No microphone buffer for $rate Hz" }
         val builder = AudioRecord.Builder().setAudioSource(sourceId(name)).setAudioFormat(AudioFormat.Builder()
-            .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+            .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             // ~640 ms of headroom so DSP hiccups do not drop samples.
-            .setBufferSizeInBytes(maxOf(min, frameSize * 64 * 4))
+            .setBufferSizeInBytes(maxOf(min, frameSize * 64 * 2))
         // Explicitly non-private: REK must never pre-empt the call app's microphone.
         if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
         val r = builder.build()
@@ -65,8 +67,14 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
     var preferredType: Int? = null
         private set
 
-    fun read(buffer: FloatArray, offset: Int, length: Int): Int =
-        record?.read(buffer, offset, length, AudioRecord.READ_NON_BLOCKING) ?: AudioRecord.ERROR_INVALID_OPERATION
+    private var scratch = ShortArray(0)
+    fun read(buffer: FloatArray, offset: Int, length: Int): Int {
+        val r = record ?: return AudioRecord.ERROR_INVALID_OPERATION
+        if (scratch.size < length) scratch = ShortArray(length)
+        val n = r.read(scratch, 0, length, AudioRecord.READ_NON_BLOCKING)
+        for (i in 0 until n.coerceAtLeast(0)) buffer[offset + i] = scratch[i] / 32768f
+        return n
+    }
 
     fun configuration(): AudioRecordingConfiguration? = runCatching { record?.activeRecordingConfiguration }.getOrNull()
 

@@ -73,7 +73,7 @@ class TimelineAligner(private val rate: Int, triggerMs: Long = 300, cushionMs: L
  * away from Discord/WhatsApp, which would change what friends hear.
  */
 object MicSources {
-    val SAFE = listOf("MIC", "VOICE_RECOGNITION", "UNPROCESSED")
+    val SAFE = listOf("MIC", "VOICE_RECOGNITION", "UNPROCESSED", "DEFAULT")
     fun chain(preferred: String, unprocessedSupported: Boolean): List<String> =
         (listOf(preferred) + SAFE).distinct().filter { it in SAFE && (it != "UNPROCESSED" || unprocessedSupported) }
             .ifEmpty { listOf("MIC") }
@@ -83,7 +83,11 @@ object MicSources {
      * VOICE_RECOGNITION (or HOTWORD, which apps cannot use). Beta 06 on the Galaxy A54 recorded
      * silence with MIC for the whole Discord call, so calls always start with VOICE_RECOGNITION.
      */
-    fun callChain(unprocessedSupported: Boolean): List<String> = chain("VOICE_RECOGNITION", unprocessedSupported)
+    fun callChain(unprocessedSupported: Boolean): List<String> =
+        // Beta 07 on the A54: VOICE_RECOGNITION and MIC delivered 0% of frames during a Discord call.
+        // Public reverse engineering of Glip (RootEncoder issue #2067) shows DEFAULT is the source that
+        // shares the mic with VOICE_COMMUNICATION apps when an accessibility service is connected.
+        listOf("DEFAULT", "VOICE_RECOGNITION", "MIC") + if (unprocessedSupported) listOf("UNPROCESSED") else emptyList()
 }
 
 /**

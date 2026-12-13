@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta08 (compiled in CI; not validated on device)
+- Beta 07 test: during the Discord call VOICE_RECOGNITION and MIC on the USB headset delivered 0% of frames.
+- Call chain is now DEFAULT > VOICE_RECOGNITION > MIC, following public reverse engineering of Glip (RootEncoder issue #2067): with an accessibility service connected, DEFAULT shares the mic with VOICE_COMMUNICATION apps.
+- Microphone captured as 16-bit PCM (Glip's format) instead of float.
+- REK no longer forces its record onto the call's input device; the report shows the routed device per segment.
+- "Default" source selectable in the UI.
+
 ## 0.1.0-beta07 (compiled in CI; not validated on device)
 - Beta 06 test (Galaxy A54, Discord, USB headset): Discord connected and friends heard the user, but the recording was digital silence for the whole call (27–66 s). REK used MIC on the built-in mic while Discord used the USB headset.
 - AOSP audio policy (AudioPolicyService::updateUidStates_l) allows an accessibility app next to a privacy-sensitive call only with source VOICE_RECOGNITION while its process is top/foreground-service. During calls REK now switches to a call chain starting with VOICE_RECOGNITION.
