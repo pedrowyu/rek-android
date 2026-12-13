@@ -82,7 +82,15 @@ class RekActivity : ComponentActivity() {
         setContent {
             val s by MicService.state.collectAsState()
             val cyan = Color(0xFF00E7EE)
-            MaterialTheme(colorScheme = darkColorScheme(primary = cyan, background = Color.Black, surface = Color(0xFF15171D))) {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = cyan, onPrimary = Color.Black,
+                background = Color.Black, onBackground = Color(0xFFF4F6FA),
+                surface = Color(0xFF15171D), onSurface = Color(0xFFF4F6FA),
+                surfaceVariant = Color(0xFF222632), onSurfaceVariant = Color(0xFFD4D9E3),
+                secondaryContainer = Color(0xFF123E85), onSecondaryContainer = Color.White,
+                outline = Color(0xFF8993A6)
+            )) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
                 Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF1018CE), Color(0xFF0055EF), Color(0xFF00A9EF))), RoundedCornerShape(20.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -90,7 +98,7 @@ class RekActivity : ComponentActivity() {
                         Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
                             Text("Record. Relive. Repeat.", color = Color.White) }
                     }
-                    Text(t("Gravador de tela · Beta 03", "Screen recorder · Beta 03"), style = MaterialTheme.typography.titleLarge)
+                    Text(t("Gravador de tela · Beta 04", "Screen recorder · Beta 04"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -173,6 +181,7 @@ class RekActivity : ComponentActivity() {
                     Text(t("A captura interna depende das permissões dos apps. Voz remota em chamadas não é garantida. Mantenha a orientação durante a gravação.", "Internal capture depends on app policies. Remote call audio is not guaranteed. Keep orientation fixed during recording."))
                 }
             }
+        }
         }
     }
     private fun requestPermissionsForTest() {
