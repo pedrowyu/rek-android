@@ -39,19 +39,19 @@ object Mp4Audio {
         companion object { const val BLOCK = 65536 }
     }
     fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
-             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f) {
+             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f, duckDb: Float = 0f) {
         val audio = File(target.parentFile, target.name + ".aac.m4a")
         try {
             require(mic != null || internal != null)
             val voice = mic?.let { Pcm(it, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()) }
             try {
                 val game = internal?.let { Pcm(it, internalOffsetUs * rate / 1_000_000L, 0) }
-                try { encode(voice, game, rate, audio, voiceMix, gameMix, master) } finally { game?.close() }
+                try { encode(voice, game, rate, audio, voiceMix, gameMix, master, duckDb) } finally { game?.close() }
             } finally { voice?.close() }
             mux(video, audio, target)
         } finally { audio.delete() }
     }
-    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float) {
+    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float, duckDb: Float) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
         var started = false
@@ -64,6 +64,7 @@ object Mp4Audio {
             val out = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             writer = out
             val info = MediaCodec.BufferInfo()
+            val ducker = if (voice != null && game != null && duckDb > 0.1f) Ducker(rate, duckDb) else null
             val end = maxOf(voice?.end ?: 0, game?.end ?: 0)
             var position = 0L
             var sentEos = false
@@ -81,7 +82,8 @@ object Mp4Audio {
                         for (j in 0 until n) {
                             val v = voice?.at(position + j) ?: 0
                             val g = game?.at(position + j) ?: 0
-                            b.putShort(MixMath.sample(v, g, voiceMix, gameMix, master))
+                            val duck = ducker?.next(v * voiceMix / 32768f) ?: 1f
+                            b.putShort(MixMath.sample(v, g, voiceMix, gameMix * duck, master))
                         }
                         val pts = position * 1_000_000L / rate
                         codec.queueInputBuffer(i, 0, n * 2, pts, if (n == 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)

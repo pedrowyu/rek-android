@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.os.Binder
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -46,8 +47,21 @@ class RekShellService() : IRekShell.Stub() {
 
     private fun note(text: String) { synchronized(log) { if (log.size < 30) log.add(text.replace(';', ',').replace('=', ':')) } }
 
+    /**
+     * Beta 11 on the A54: the call loopback failed with "null cannot be cast to AudioRecord" because
+     * start() runs on a Binder thread called by the REK app, so AudioPolicy checked the *app's*
+     * MODIFY_AUDIO_ROUTING permission (Binder.getCallingUid) instead of the shell's. Every call that
+     * touches audio policy now clears the calling identity first.
+     */
+    private inline fun <T> asShell(block: () -> T): T {
+        val token = Binder.clearCallingIdentity()
+        try { return block() } finally { Binder.restoreCallingIdentity(token) }
+    }
+
     @Synchronized
-    override fun start(micSource: Int, rate: Int, wantMic: Boolean, wantCall: Boolean): String {
+    override fun start(micSource: Int, rate: Int, wantMic: Boolean, wantCall: Boolean): String = asShell { startAsShell(micSource, rate, wantMic, wantCall) }
+
+    private fun startAsShell(micSource: Int, rate: Int, wantMic: Boolean, wantCall: Boolean): String {
         stopStreams()
         queues.forEach { it.clear() }
         val context = try { ctx ?: ShellEnv.prepare(base, ::note).also { ctx = it } }
@@ -71,7 +85,9 @@ class RekShellService() : IRekShell.Stub() {
             ";micError=$micError;callError=$callError;voiceComm=${voiceCommunication}"
     }
 
-    @Synchronized override fun stop(): String {
+    @Synchronized override fun stop(): String = asShell { stopAsShell() }
+
+    private fun stopAsShell(): String {
         val summary = "micSamples=${mic?.samples ?: 0};callSamples=${call?.samples ?: 0}" +
             ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0}" +
             ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};callSignal=${call?.hadSignal ?: false}" +
@@ -165,7 +181,8 @@ class RekShellService() : IRekShell.Stub() {
         check(result == 0) { "registerAudioPolicy returned $result" }
         policy = p; policyClass = pClass
         voiceCommunication = withCalls
-        return pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as AudioRecord
+        val sink = pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as? AudioRecord
+        return checkNotNull(sink) { "AudioPolicy refused the loopback sink (policy not ready)" }
     }
 
     private fun unregisterPolicy() {

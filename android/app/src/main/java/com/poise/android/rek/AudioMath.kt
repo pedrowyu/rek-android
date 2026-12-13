@@ -26,7 +26,8 @@ class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
         if (samples.isEmpty()) return samples
         val level = AudioMath.db(AudioMath.rms(samples))
         val cap = maxDb.coerceIn(0f, 30f)
-        val target = if (!automatic) cap else if (level < -60f) 0f else (-20f - level).coerceIn(0f, cap)
+        // AGC target -16 dBFS (Beta 12; was -20) so the user's voice sits closer to Discord's levelled voices.
+        val target = if (!automatic) cap else if (level < -60f) 0f else (-16f - level).coerceIn(0f, cap)
         agcDb = if (automatic) agcDb + (target - agcDb) * (if (target < agcDb) 0.25f else 0.025f) else target
         val makeup = AudioMath.linear(agcDb)
         val start = if (lastMakeup.isNaN()) makeup else lastMakeup

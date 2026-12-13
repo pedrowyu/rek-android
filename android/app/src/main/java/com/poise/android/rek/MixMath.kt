@@ -9,3 +9,32 @@ object MixMath {
         return (kotlin.math.sign(x) * y * 32767f).toInt().coerceIn(-32767, 32767).toShort()
     }
 }
+
+/**
+ * Voice priority ("ducking"), recording only: while the user's voice is active the game/call track
+ * is lowered by [depthDb], then restored smoothly. Discord levels friends' voices loudly, so the
+ * user's own voice sounded quieter in Beta 11 recordings (same as the Samsung recorder).
+ */
+class Ducker(rate: Int, depthDb: Float, thresholdDb: Float = -40f,
+             attackMs: Float = 15f, releaseMs: Float = 400f, holdMs: Float = 250f) {
+    private val duck = AudioMath.linear(-depthDb.coerceIn(0f, 24f))
+    private val threshold = AudioMath.linear(thresholdDb)
+    private val envUp = 1f - kotlin.math.exp(-1f / (0.005f * rate))
+    private val envDown = 1f - kotlin.math.exp(-1f / (0.120f * rate))
+    private val attack = 1f - kotlin.math.exp(-1f / (attackMs / 1000f * rate))
+    private val release = 1f - kotlin.math.exp(-1f / (releaseMs / 1000f * rate))
+    private val holdSamples = (holdMs / 1000f * rate).toInt()
+    private var env = 0f
+    private var hold = 0
+    var gain = 1f
+        private set
+    /** @param voice current voice sample in -1..1; returns the gain to apply to the game/call track. */
+    fun next(voice: Float): Float {
+        val a = kotlin.math.abs(voice)
+        env += (a - env) * (if (a > env) envUp else envDown)
+        if (env > threshold) hold = holdSamples else if (hold > 0) hold--
+        val target = if (hold > 0) duck else 1f
+        gain += (target - gain) * (if (target < gain) attack else release)
+        return gain
+    }
+}

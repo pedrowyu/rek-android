@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta12 (compiled in CI; not validated on device)
+- Beta 11 test (A54, Discord call, Shizuku): the shell microphone worked during the call — first time the user's voice is recorded in a call. The call loopback failed ("null cannot be cast to AudioRecord"): start() ran on a Binder thread, so AudioPolicy checked the REK app's permissions instead of the shell's. Shell calls now clear the calling identity.
+- Voice priority (ducking), recording only: while the user talks the game/call track drops by a configurable amount (default 6 dB).
+- AGC target raised from -20 to -16 dBFS.
+- Mixer: "Game and call (friends)" label; voice priority slider; longer Shizuku error text.
+
 ## 0.1.0-beta11 (compiled in CI; not validated on device)
 - Beta 10 test: Shizuku connected but both shell captures failed to start ("Shizuku: failed"). Likely cause: the app passed file descriptors of files in its private storage to the shell process, which SELinux may refuse.
 - Shell audio now stays in memory in the shell process and the app drains it over Binder every 20 ms into WAV files; no file descriptors cross processes.

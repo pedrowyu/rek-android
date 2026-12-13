@@ -43,6 +43,8 @@ class MicService : Service() {
         @Volatile var voiceLevel = 1f
         @Volatile var gameLevel = 0.65f
         @Volatile var masterLevel = 1f
+        /** Voice priority: dB the game/call track is lowered while the user talks (applied at mix). */
+        @Volatile var duckDb = 6f
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -104,6 +106,7 @@ class MicService : Service() {
         voiceLevel = intent.getFloatExtra("voiceMix", 1f)
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
         masterLevel = intent.getFloatExtra("masterMix", 1f)
+        duckDb = intent.getFloatExtra("duck", 6f)
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
@@ -260,8 +263,8 @@ class MicService : Service() {
                         val why = listOf(r["envError"], r["micError"], r["callError"], r["error"]).firstOrNull { !it.isNullOrBlank() }
                         shellLabel = when {
                             shellMicStartNs > 0 && shellCallStartNs > 0 -> if (r["voiceComm"] == "true") "mic + call" else "mic + game"
-                            shellMicStartNs > 0 -> "mic" + (r["callError"]?.takeIf { it.isNotBlank() }?.let { " (call: ${it.take(60)})" } ?: "")
-                            shellCallStartNs > 0 -> "call" + (r["micError"]?.takeIf { it.isNotBlank() }?.let { " (mic: ${it.take(60)})" } ?: "")
+                            shellMicStartNs > 0 -> "mic" + (r["callError"]?.takeIf { it.isNotBlank() }?.let { " (call: ${it.take(110)})" } ?: "")
+                            shellCallStartNs > 0 -> "call" + (r["micError"]?.takeIf { it.isNotBlank() }?.let { " (mic: ${it.take(110)})" } ?: "")
                             else -> "failed: " + (why?.take(90) ?: "unknown")
                         }
                     }
@@ -489,7 +492,7 @@ class MicService : Service() {
                 if (saved || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     try {
-                        Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel)
+                        Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel, duckDb)
                         video = final; screenFile.delete()
                     } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
                 } else { video = screenFile; message = "Video saved without audio" }

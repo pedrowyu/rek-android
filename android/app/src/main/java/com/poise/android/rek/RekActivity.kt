@@ -51,6 +51,7 @@ class RekActivity : ComponentActivity() {
     private var voiceMix by mutableStateOf(1f)
     private var gameMix by mutableStateOf(0.65f)
     private var masterMix by mutableStateOf(1f)
+    private var duck by mutableStateOf(6f)
     private var source by mutableStateOf("MIC")
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
@@ -86,6 +87,7 @@ class RekActivity : ComponentActivity() {
         bitrate = p.getInt("bitrate", 8).coerceIn(2, 24)
         voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1.5f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1.5f)
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
+        duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
@@ -95,7 +97,7 @@ class RekActivity : ComponentActivity() {
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix)
+            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
             .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
     }
@@ -142,7 +144,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 11", Rek.Sky)
+            Badge("BETA 12", Rek.Sky)
         }
     }
 
@@ -303,10 +305,13 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun MixDrawer(s: ProbeState) {
         fun pct(v: Float) = "${(v * 100).toInt()}%"
-        Drawer("mix", t("Volumes", "Volumes"), t("Voz ", "Voice ") + pct(voiceMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Geral ", "Master ") + pct(masterMix)) {
+        Drawer("mix", t("Volumes", "Volumes"), t("Voz ", "Voice ") + pct(voiceMix) + t(" · Jogo/call ", " · Game/call ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
             Level(t("Sua voz", "Your voice"), pct(voiceMix), voiceMix, 0f..1.5f) { voiceMix = it; MicService.voiceLevel = it }
-            Level(t("Áudio do jogo", "Game audio"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled) { gameMix = it; MicService.gameLevel = it }
+            Level(t("Jogo e call (amigos)", "Game and call (friends)"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled) { gameMix = it; MicService.gameLevel = it }
             Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
+            Level(t("Destaque da sua voz", "Voice priority"), if (duck < 0.5f) t("desligado", "off") else "-${duck.toInt()} dB", duck, 0f..12f, steps = 11,
+                hint = t("Enquanto você fala, o jogo e a call abaixam esse tanto na gravação, para a sua voz aparecer. Seus amigos não são afetados.",
+                    "While you talk, game and call drop by this much in the recording so your voice stands out. Friends are not affected.")) { duck = it; MicService.duckDb = it }
             Text(t("Os volumes podem ser mudados durante a gravação; valem para o vídeo final. Acima de 100% há proteção contra estouro.",
                 "Volumes can be changed while recording and apply to the final video. Above 100% clipping protection kicks in."), color = Rek.Sub, fontSize = 12.sp)
         }
@@ -411,7 +416,7 @@ class RekActivity : ComponentActivity() {
                 .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
-                .putExtra("masterMix", masterMix).putExtra("autoGallery", autoGallery)
+                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoGallery", autoGallery)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
