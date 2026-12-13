@@ -1,0 +1,45 @@
+name: Poise baseline build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/baseline.yml'
+      - 'android/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout REK
+        uses: actions/checkout@v4
+      - name: Checkout pinned Poise baseline
+        uses: actions/checkout@v4
+        with:
+          repository: chabandou/poise-android
+          ref: 2014cd0d06b2effa24b1ab1c95013f785f38dc80
+          path: baseline
+          persist-credentials: false
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android build dependencies
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
+      - name: Build original Poise and run unit tests
+        working-directory: baseline
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - name: Upload reference APK (not REK)
+        uses: actions/upload-artifact@v4
+        with:
+          name: poise-baseline-debug-not-rek
+          path: baseline/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
