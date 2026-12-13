@@ -1,0 +1,79 @@
+package com.poise.android.rek
+
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
+import android.os.Build
+import java.util.concurrent.Executors
+
+/**
+ * One microphone AudioRecord that can be reopened with another safe source. Never changes the
+ * audio mode, routing or volume, so the call app keeps its own microphone path untouched.
+ */
+class MicCapture(private val rate: Int, private val frameSize: Int) {
+    private val callbacks = Executors.newSingleThreadExecutor()
+    var record: AudioRecord? = null
+        private set
+    var sourceName = "-"
+        private set
+    /** Silencing reported by AudioRecordingCallback; null until Android reports anything. */
+    @Volatile var silencedByCallback: Boolean? = null
+        private set
+    private val callback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+            val id = record?.audioSessionId ?: return
+            configs.firstOrNull { it.clientAudioSessionId == id }?.let { silencedByCallback = it.isClientSilenced }
+        }
+    }
+
+    companion object {
+        fun sourceId(name: String) = when (name) {
+            "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
+            "VOICE_RECOGNITION" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            else -> MediaRecorder.AudioSource.MIC
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun open(name: String) {
+        close()
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+        check(min > 0) { "No microphone buffer for $rate Hz" }
+        val builder = AudioRecord.Builder().setAudioSource(sourceId(name)).setAudioFormat(AudioFormat.Builder()
+            .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+            // ~640 ms of headroom so DSP hiccups do not drop samples.
+            .setBufferSizeInBytes(maxOf(min, frameSize * 64 * 4))
+        // Explicitly non-private: REK must never pre-empt the call app's microphone.
+        if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
+        val r = builder.build()
+        try {
+            check(r.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
+            silencedByCallback = null
+            r.registerAudioRecordingCallback(callbacks, callback)
+            r.startRecording()
+            check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord did not start" }
+        } catch (e: Exception) {
+            runCatching { r.unregisterAudioRecordingCallback(callback) }; r.release(); throw e
+        }
+        record = r; sourceName = name
+    }
+
+    fun read(buffer: FloatArray, offset: Int, length: Int): Int =
+        record?.read(buffer, offset, length, AudioRecord.READ_NON_BLOCKING) ?: AudioRecord.ERROR_INVALID_OPERATION
+
+    fun configuration(): AudioRecordingConfiguration? = runCatching { record?.activeRecordingConfiguration }.getOrNull()
+
+    /** Silenced if either the polled configuration or the callback says so. */
+    fun silenced(): Boolean? = configuration()?.isClientSilenced ?: silencedByCallback
+
+    fun close() {
+        val r = record ?: return
+        record = null
+        runCatching { r.unregisterAudioRecordingCallback(callback) }
+        runCatching { r.stop() }; runCatching { r.release() }
+    }
+
+    fun shutdown() { close(); callbacks.shutdown() }
+}

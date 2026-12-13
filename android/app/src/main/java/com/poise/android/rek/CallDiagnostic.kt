@@ -16,6 +16,10 @@ class CallDiagnostic {
     private var maxPlayback = -120f
     private val modes = linkedSetOf<Int>()
     private val routes = linkedSetOf<Int>()
+    private val notes = mutableListOf<String>()
+    private var droppedNotes = 0
+    /** Technical event (source switches, restarts, padding). Bounded; never audio content. */
+    fun note(text: String) { if (notes.size < 40) notes.add(text) else droppedNotes++ }
     fun observe(inputDb: Float, outputDb: Float, n: Int) {
         if (n <= 0) return
         inputEnergy += 10.0.pow(inputDb / 10.0) * n
@@ -33,7 +37,7 @@ class CallDiagnostic {
     private fun level(energy: Double) = if (samples == 0L) "n/a" else "%.1f dBFS".format(Locale.US, 10 * log10((energy / samples).coerceAtLeast(1e-12)))
     fun report(device: String, sdk: Int, source: Int, model: String, gain: Float, rate: Int, seconds: Long,
                result: String, playbackSaved: Boolean, micStatus: String): String = buildString {
-        appendLine("REK Call diagnostic | Beta 02")
+        appendLine("REK Call diagnostic | Beta 05")
         appendLine("Device: $device | API $sdk")
         appendLine("Source: $source | Model requested: $model | Max gain: $gain dB | Rate: $rate")
         appendLine("Duration (s): $seconds | Result: $result | Mic: $micStatus")
@@ -45,5 +49,7 @@ class CallDiagnostic {
         appendLine("Input device types: " + routes.joinToString())
         appendLine("Playback saved: $playbackSaved | Highest observed frame RMS: $maxPlayback dBFS")
         appendLine("Playback level cannot identify remote call audio. Muted/paused mic frames excluded from RMS.")
+        if (notes.isNotEmpty()) { appendLine("Events:"); notes.forEach { appendLine("- $it") } }
+        if (droppedNotes > 0) appendLine("- ($droppedNotes more events omitted)")
     }
 }

@@ -21,7 +21,10 @@ data class ProbeState(
     val video: File? = null, val internal: File? = null, val audioMode: String = "-",
     val playbackStatus: String = "-", val playbackDb: Float? = null,
     val micStatus: String = "-", val paused: Boolean = false, val screenReady: Boolean = false,
-    val finalizing: Boolean = false, val micMuted: Boolean = false, val report: String? = null
+    val finalizing: Boolean = false, val micMuted: Boolean = false, val report: String? = null,
+    val micSource: String = "-", val micRestarts: Int = 0, val inCall: Boolean = false,
+    val accessibility: Boolean = false, val micPaddedMs: Long = 0, val hasMic: Boolean = false,
+    val hasPlayback: Boolean = false
 )
 
 class MicService : Service() {
@@ -31,6 +34,7 @@ class MicService : Service() {
         const val PAUSE = "rek.mic.PAUSE"
         const val MUTE = "rek.mic.MUTE"
         const val CHANNEL = "rek_recording"
+        const val LIMIT_MS = 600_000L
         val state = MutableStateFlow(ProbeState())
     }
     private val running = AtomicBoolean(false)
@@ -40,6 +44,7 @@ class MicService : Service() {
     private var hasScreen = false
     private var worker: Thread? = null
     private var overlay: FloatingControls? = null
+    private var lastNotified: Pair<Boolean, Boolean>? = null
     private val main = Handler(Looper.getMainLooper())
     override fun onBind(intent: Intent?) = null
     private fun togglePause() {
@@ -49,17 +54,26 @@ class MicService : Service() {
         if (!running.get() || !hasMic) return
         val muted = !muteWanted.get(); muteWanted.set(muted)
         state.value = state.value.copy(micMuted = muted)
-        getSystemService(NotificationManager::class.java).notify(2301, notification(state.value.paused, hasScreen))
-        overlay?.update(state.value.paused, muted)
+        refreshNotification(state.value, force = true)
+        overlay?.render(state.value)
     }
-    private fun notification(paused: Boolean, screen: Boolean): Notification {
+    private fun refreshNotification(s: ProbeState, force: Boolean = false) {
+        val key = s.paused to muteWanted.get()
+        if (!force && key == lastNotified) return
+        lastNotified = key
+        runCatching { getSystemService(NotificationManager::class.java).notify(2301, notification(s.paused, hasScreen, s.seconds)) }
+    }
+    private fun notification(paused: Boolean, screen: Boolean, seconds: Long = 0): Notification {
         fun action(code: Int, name: String) = PendingIntent.getService(this, code,
             Intent(this, MicService::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 3, Intent(this, RekActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_wave)
             .setContentTitle("REK • " + if (paused) "Pausado / Paused" else "Gravando / Recording")
             .setOngoing(true).setContentIntent(open).setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_stop, "Parar / Stop", action(1, STOP))
+        if (!paused) builder.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - seconds * 1000)
+        else builder.setContentText("%d:%02d".format(seconds / 60, seconds % 60))
         if (screen) builder.addAction(R.drawable.ic_wave, if (paused) "Continuar / Resume" else "Pausar / Pause", action(2, PAUSE))
         if (hasMic) builder.addAction(R.drawable.ic_wave, if (muteWanted.get()) "Ativar voz / Unmute" else "Mutar voz / Mute", action(4, MUTE))
         return builder.build()
@@ -76,39 +90,44 @@ class MicService : Service() {
         val gain = intent.getFloatExtra("gain", 12f)
         val agc = intent.getBooleanExtra("agc", true)
         val model = intent.getStringExtra("model") ?: "Off"
-        val source = when (intent.getStringExtra("source")) {
-            "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
-            "VOICE_RECOGNITION" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
-            else -> MediaRecorder.AudioSource.MIC
-        }
+        val source = intent.getStringExtra("source")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264")
         val voiceMix = intent.getFloatExtra("voiceMix", 1f)
         val gameMix = intent.getFloatExtra("gameMix", 0.65f)
-        pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null
-        state.value = ProbeState(active = true, message = "Starting")
+        pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
+        state.value = ProbeState(active = true, message = "Starting", hasMic = mic, hasPlayback = playback && data != null)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "REK recording", NotificationManager.IMPORTANCE_LOW))
             var type = if (data != null) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
             if (mic) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (Build.VERSION.SDK_INT >= 30) startForeground(2301, notification(false, data != null), type)
             else startForeground(2301, notification(false, data != null))
-            if (intent.getBooleanExtra("floating", false) && Settings.canDrawOverlays(this)) {
-                overlay = FloatingControls(this, ::togglePause, { running.set(false) }, if (mic) ::toggleMute else null, data != null)
-                runCatching { overlay?.show() }
+            val a11y = RekControlAccessibilityService.instance
+            if (intent.getBooleanExtra("floating", false) && (a11y != null || Settings.canDrawOverlays(this))) {
+                overlay = FloatingControls(a11y ?: this, a11y != null, ::togglePause, { running.set(false) }, if (mic) ::toggleMute else null, data != null)
+                runCatching { overlay?.show() }.onFailure { overlay = null }
             }
         } catch (e: Exception) {
             running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY
         }
-        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, voiceMix, gameMix) }, "REK capture").also { it.start() }
+        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, voiceMix, gameMix) }, "REK capture").also {
+            it.priority = Thread.MAX_PRIORITY; it.start()
+        }
         return START_NOT_STICKY
     }
-    @android.annotation.SuppressLint("MissingPermission")
-    private fun capture(data: Intent?, micEnabled: Boolean, playbackEnabled: Boolean, source: Int, model: String,
+
+    private fun modeName(mode: Int) = when (mode) {
+        AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"; AudioManager.MODE_IN_CALL -> "IN_CALL"
+        AudioManager.MODE_NORMAL -> "NORMAL"; AudioManager.MODE_RINGTONE -> "RINGTONE"
+        else -> mode.toString()
+    }
+
+    private fun capture(data: Intent?, micEnabled: Boolean, playbackEnabled: Boolean, preferredSource: String, model: String,
                         gain: Float, agc: Boolean, settings: VideoSettings, voiceMix: Float, gameMix: Float) {
         var projection: MediaProjection? = null
         var screen: ScreenCapture? = null
         var playback: PlaybackCapture? = null
-        var record: AudioRecord? = null
+        var mic: MicCapture? = null
         var denoiser: Denoiser? = null
         var rawWriter: WavWriter? = null
         var treatedWriter: WavWriter? = null
@@ -131,6 +150,15 @@ class MicService : Service() {
         val dir = File(filesDir, "recordings").apply { mkdirs() }
         val id = System.currentTimeMillis()
         val diagnostic = CallDiagnostic()
+        val unprocessed = manager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+        val recovery = MicRecovery(MicSources.chain(preferredSource, unprocessed))
+        var aligner: TimelineAligner? = null
+        var micStartMs = 0L
+        var micPausedMs = 0L
+        var reopenAt = -1L
+        val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
+        diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
+        diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
         try {
             if (micEnabled) {
                 denoiser = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } }
@@ -152,83 +180,123 @@ class MicService : Service() {
                 }
             }
             if (micEnabled) {
-                try {
-                    val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-                    check(min > 0)
-                    val r = AudioRecord.Builder().setAudioSource(source).setAudioFormat(AudioFormat.Builder()
-                        .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
-                        .setBufferSizeInBytes(maxOf(min, frameSize * 32)).build()
-                    record = r
-                    check(r.state == AudioRecord.STATE_INITIALIZED)
-                    r.startRecording()
-                    check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                val m = MicCapture(rate, frameSize)
+                mic = m
+                var opened = false
+                while (!opened) {
+                    try { m.open(recovery.source); opened = true }
+                    catch (e: Exception) {
+                        diagnostic.note("open ${recovery.source} failed: ${e.javaClass.simpleName}")
+                        if (recovery.onFailure("open failed") == null) break
+                    }
+                }
+                if (opened) {
+                    micStartMs = SystemClock.elapsedRealtime()
                     micOffset = screen?.let { ((SystemClock.elapsedRealtimeNanos() - it.startedNs) / 1000L).coerceAtLeast(0L) } ?: 0
                     val rf = File(dir, "${id}_original.wav"); raw = rf; rawWriter = WavWriter(rf, rate)
                     val tf = File(dir, "${id}_treated.wav"); treated = tf; treatedWriter = WavWriter(tf, rate)
+                    aligner = TimelineAligner(rate)
                     if (micStatus == "Starting") micStatus = "Capturing"
-                } catch (e: Exception) {
-                    runCatching { record?.release() }; record = null
-                    micStatus = "Unavailable: " + e.javaClass.simpleName
-                    if (screen == null) throw e
+                } else {
+                    m.shutdown(); mic = null
+                    micStatus = "Unavailable: microphone could not be opened"
+                    if (screen == null) throw IllegalStateException(micStatus)
                 }
             }
             val started = SystemClock.elapsedRealtime()
             var nextUpdate = 0L
+            var nextAlign = 0L
             var lastRead = started
-            val processor = MicGain(gain, agc)
+            val processor = MicGain(gain, agc, rate)
             val frame = FloatArray(frameSize)
+            val zeros = FloatArray(frameSize)
             var pos = 0
             var input = -120f
             var output = -120f
+            var silenced: Boolean? = null
             while (running.get()) {
                 val now = SystemClock.elapsedRealtime()
                 val elapsed = now - started - pausedMs - if (paused) now - pauseAt else 0L
-                if (elapsed >= 600000L || now - started >= 900000L) break
+                if (elapsed >= LIMIT_MS || now - started >= LIMIT_MS + 300_000L) { message = "Saved (10-minute beta limit)"; break }
                 val sc = screen
                 if (sc != null && pauseWanted.get() != paused) {
                     if (pauseWanted.get()) {
                         playback?.setPaused(true); sc.pause(); pauseAt = now; paused = true
                     } else {
-                        sc.resume(); playback?.setPaused(false); pausedMs += now - pauseAt; paused = false
+                        sc.resume(); playback?.setPaused(false); val gap = now - pauseAt; pausedMs += gap; micPausedMs += gap; paused = false
                     }
                     pos = 0
-                    val pausedNow = paused
-                    main.post { getSystemService(NotificationManager::class.java).notify(2301, notification(pausedNow, true)); overlay?.update(pausedNow, muteWanted.get()) }
                 }
-                val r = record
-                if (r != null) {
-                    val n = r.read(frame, pos, frame.size - pos, AudioRecord.READ_NON_BLOCKING)
-                    if (n > 0) { pos += n; lastRead = now }
-                    else if (n < 0 || now - lastRead > 5000) {
-                        micStatus = "Unavailable: no microphone frames"
-                        runCatching { r.stop() }; runCatching { r.release() }; record = null; pos = 0
-                        if (screen == null) break
-                    } else Thread.sleep(4)
-                    if (pos == frame.size) {
-                        if (!paused) {
-                            val muted = muteWanted.get()
-                            input = if (muted) -120f else AudioMath.db(AudioMath.rms(frame))
-                            val recorded = if (muted) FloatArray(frame.size) else frame
-                            rawWriter?.write(recorded)
-                            val filtered = denoiser?.processFrame(recorded) ?: recorded
-                            val processed = if (muted) FloatArray(frame.size) else processor.process(filtered)
-                            treatedWriter?.write(processed)
-                            output = AudioMath.db(AudioMath.rms(processed)); count += frame.size
-                            if (!muted) diagnostic.observe(input, output, frame.size)
+                val m = mic
+                if (m != null) {
+                    // Reopen after a failure or silencing, with backoff; the gap is padded below.
+                    if (m.record == null && reopenAt in 0..now) {
+                        reopenAt = try { m.open(recovery.source); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
+                        catch (e: Exception) {
+                            diagnostic.note("reopen ${recovery.source} failed: ${e.javaClass.simpleName}")
+                            if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
                         }
-                        pos = 0
+                    }
+                    if (m.record != null) {
+                        val n = m.read(frame, pos, frame.size - pos)
+                        if (n > 0) { pos += n; lastRead = now }
+                        else if (n < 0 || now - lastRead > 3000) {
+                            val reason = if (n < 0) "read error $n" else "no frames for 3 s"
+                            m.close(); pos = 0
+                            reopenAt = if (recovery.onFailure(reason) == null) { micStatus = "Unavailable: $reason"; -1L } else now + recovery.backoffMs()
+                            if (reopenAt >= 0) micStatus = "Reconnecting ($reason)"
+                        } else Thread.sleep(3)
+                        if (pos == frame.size) {
+                            if (!paused) {
+                                val muted = muteWanted.get()
+                                input = if (muted) -120f else AudioMath.db(AudioMath.rms(frame))
+                                val recorded = if (muted) zeros else frame
+                                rawWriter?.write(recorded)
+                                val filtered = denoiser?.processFrame(recorded) ?: recorded
+                                val processed = if (muted) zeros else processor.process(filtered)
+                                treatedWriter?.write(processed)
+                                aligner?.advance(frame.size.toLong())
+                                output = AudioMath.db(AudioMath.rms(processed)); count += frame.size
+                                if (!muted) diagnostic.observe(input, output, frame.size)
+                            }
+                            pos = 0
+                        }
+                    } else Thread.sleep(10)
+                    // Keep the mic track on the video timeline across stalls and reconnects.
+                    val al = aligner
+                    if (al != null && !paused && now >= nextAlign) {
+                        var missing = al.pad(now - micStartMs - micPausedMs)
+                        if (missing > 0) diagnostic.note("padded ${missing * 1000 / rate} ms of mic silence")
+                        while (missing > 0) {
+                            val k = minOf(missing, frameSize.toLong()).toInt()
+                            val z = if (k == frameSize) zeros else FloatArray(k)
+                            rawWriter?.write(z); treatedWriter?.write(z); al.advance(k.toLong(), true); count += k; missing -= k
+                        }
+                        nextAlign = now + 100
                     }
                 } else Thread.sleep(20)
                 if (now >= nextUpdate) {
-                    val config = runCatching { record?.activeRecordingConfiguration }.getOrNull()
-                    val route = config?.audioDevice ?: record?.routedDevice
-                    val status = if (config?.isClientSilenced == true) "Silenced by Android" else micStatus
-                    if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, config?.isClientSilenced, route?.type, playback?.lastDb)
-                    state.value = ProbeState(active = true, inputDb = input, outputDb = output, route = route?.productName?.toString() ?: "-",
-                        silenced = config?.isClientSilenced, seconds = elapsed.coerceAtLeast(0) / 1000,
-                        message = if (paused) "Paused" else "Recording",
-                        audioMode = when(manager.mode) { AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"; AudioManager.MODE_IN_CALL -> "IN_CALL"; AudioManager.MODE_NORMAL -> "NORMAL"; else -> manager.mode.toString() },
-                        playbackStatus = playbackStatus, playbackDb = playback?.lastDb, micStatus = status, paused = paused, screenReady = sc != null, micMuted = muteWanted.get())
+                    val config = mic?.configuration()
+                    silenced = mic?.silenced()
+                    val inCall = manager.mode == AudioManager.MODE_IN_COMMUNICATION || manager.mode == AudioManager.MODE_IN_CALL
+                    if (m != null && m.record != null && !paused && !muteWanted.get()) {
+                        recovery.onSilenced(silenced == true, now, inCall)?.let { next ->
+                            diagnostic.note("silenced during call; trying $next")
+                            m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
+                        }
+                    }
+                    val route = config?.audioDevice ?: m?.record?.routedDevice
+                    val status = if (silenced == true) "Silenced by Android" else micStatus
+                    if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
+                    val s = ProbeState(active = true, inputDb = input, outputDb = output, route = route?.productName?.toString() ?: "-",
+                        silenced = silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
+                        message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
+                        playbackStatus = playbackStatus, playbackDb = playback?.lastDb, micStatus = status, paused = paused,
+                        screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: "-",
+                        micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
+                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled, hasPlayback = playback != null)
+                    state.value = s
+                    main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
                 }
             }
@@ -240,7 +308,7 @@ class MicService : Service() {
             val screenFile = screen?.finish()
             internal = playback?.finish()
             runCatching { projection?.stop() }
-            runCatching { record?.stop() }; runCatching { record?.release() }; runCatching { denoiser?.close() }
+            runCatching { mic?.shutdown() }; runCatching { denoiser?.close() }
             val saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
             if (!saved) { raw?.delete(); treated?.delete() }
             if (screenFile != null) {
@@ -252,8 +320,11 @@ class MicService : Service() {
                     } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
                 } else { video = screenFile; message = "Video saved without audio" }
             }
+            recovery.log.forEach { diagnostic.note(it) }
+            diagnostic.note("Mic padded total: ${(aligner?.padded ?: 0) * 1000 / rate} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: false}")
+            diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
             val last = state.value
-            val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, source, model, gain, rate, last.seconds, message, internal != null, last.micStatus)
+            val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
             main.post {
                 worker = null
                 state.value = last.copy(active = false, finalizing = false, paused = false, screenReady = false, message = message,

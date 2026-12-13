@@ -9,20 +9,34 @@ import kotlin.math.abs
 /** Encodes the recorded PCM to AAC and interleaves it with the existing H264 track.
  * Timing uses monotonic start offsets and model delay; drift is not yet corrected. */
 object Mp4Audio {
-    private class Pcm(file: File, private val offset: Long, private val trim: Long) : AutoCloseable {
+    /** Block-cached 16-bit PCM reader. Beta 04 issued two read() syscalls per sample, which made
+     *  finalizing a 10-minute recording take minutes; this reads 64K samples per syscall. */
+    internal class Pcm(file: File, private val offset: Long, private val trim: Long) : AutoCloseable {
         private val input = RandomAccessFile(file, "r")
-        val end = offset + ((input.length() - 44) / 2 - trim).coerceAtLeast(0)
-        private var cursor = 0L
-        init { input.seek(44 + trim * 2) }
+        private val total = ((input.length() - 44) / 2 - trim).coerceAtLeast(0)
+        val end = offset + total
+        private val bytes = ByteArray(BLOCK * 2)
+        private val block = ShortArray(BLOCK)
+        private var blockStart = -1L
+        private var blockLength = 0
         fun at(index: Long): Int {
             if (index < offset || index >= end) return 0
             val target = index - offset
-            if (cursor != target) input.seek(44 + (trim + target) * 2)
-            cursor = target + 1
-            val lo = input.read(); val hi = input.read()
-            return if (lo < 0 || hi < 0) 0 else ((hi shl 8) or lo).toShort().toInt()
+            if (blockStart < 0 || target < blockStart || target >= blockStart + blockLength) load(target)
+            val i = (target - blockStart).toInt()
+            return if (i in 0 until blockLength) block[i].toInt() else 0
+        }
+        private fun load(target: Long) {
+            blockStart = target
+            input.seek(44 + (trim + target) * 2)
+            val wanted = (minOf(BLOCK.toLong(), total - target) * 2).toInt()
+            var read = 0
+            while (read < wanted) { val n = input.read(bytes, read, wanted - read); if (n < 0) break; read += n }
+            blockLength = read / 2
+            ByteBuffer.wrap(bytes, 0, blockLength * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(block, 0, blockLength)
         }
         override fun close() = input.close()
+        companion object { const val BLOCK = 65536 }
     }
     fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
              delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f) {
