@@ -12,3 +12,5 @@ Obter consentimento para gravar a sessão e avisar participantes. Usar conteúdo
 6. Testar interrupções, encerramento de projeção e arquivo final.
 
 Critério de sucesso inicial: fonte local audível e estável; se o Android entregar silêncio, exibir diagnóstico, não prometer recuperação. O gravador privilegiado da Samsung não comprova acesso equivalente por apps comuns.
+## Beta 05
+Compare each scenario with REK Control on and off. Send the shared diagnostic: it lists the source chain, silencing checks, restarts and padded milliseconds. "Silenced checks 0 / N" with audible mic RMS during a call is the evidence that call capture works on this device.

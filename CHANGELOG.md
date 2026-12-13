@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.0-beta05 (compiled in CI; not validated on device)
+- Call mode: microphone reopened automatically after errors or missing frames, with backoff.
+- When Android silences the mic during a call, REK tries the other safe sources (MIC, VOICE_RECOGNITION, UNPROCESSED) once. VOICE_COMMUNICATION and CAMCORDER are never used, so the call app keeps its microphone.
+- AudioRecord marked non-privacy-sensitive and monitored with AudioRecordingCallback.
+- Mic and internal-audio tracks padded with silence across stalls so they stay in sync with the video.
+- Smooth per-sample limiter replaces frame-level gain steps (less distortion at high gain).
+- MP4 finalization reads PCM in 64K-sample blocks instead of two syscalls per sample.
+- New floating controls: timer, mic and game-audio indicators, pause, recording-only mute, stop, minimize to bubble, remembered position with edge snap. Hosted as an accessibility overlay when REK Control is enabled.
+- Notification shows a running chronometer.
+- Call-mode card in the main screen; settings persist between launches.
+- Diagnostic report lists source switches, restarts, padding and accessibility state.
+
+## 0.1.0-beta04
+- AMOLED contrast fix (Material3 Surface + explicit colors).
+
 ## 0.1.0-alpha06 (unvalidated)
 - Fix Material3 opt-in; add call diagnostics, video settings, independent mixer, and gradient header.
 - Accessibility research documented; no remote call capture guarantee.
