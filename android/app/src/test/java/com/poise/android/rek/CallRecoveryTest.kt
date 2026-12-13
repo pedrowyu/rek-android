@@ -64,10 +64,11 @@ class CallRecoveryTest {
     }
 
     @Test fun callsSwitchToVoiceRecognitionChain() {
-        assertEquals(listOf("DEFAULT", "VOICE_RECOGNITION", "MIC"), MicSources.callChain(false))
+        assertEquals(listOf("VOICE_RECOGNITION", "DEFAULT", "MIC"), MicSources.callChain(false))
+        assertEquals(listOf("DEFAULT", "VOICE_RECOGNITION", "MIC"), MicSources.callChain(false, "DEFAULT"))
         val r = MicRecovery(MicSources.chain("MIC", false), callChain = MicSources.callChain(false))
         assertEquals("MIC", r.source)
-        assertTrue(r.setCall(true)); assertEquals("DEFAULT", r.source)
+        assertTrue(r.setCall(true)); assertEquals("VOICE_RECOGNITION", r.source)
         assertFalse(r.setCall(true))
         assertTrue(r.setCall(false)); assertEquals("MIC", r.source)
     }
@@ -95,5 +96,17 @@ class CallRecoveryTest {
                 assertEquals(0, pcm.at(pcm.end))
             }
         } finally { f.delete() }
+    }
+
+    @Test fun returnsToSourceThatWorkedAndWaitsLongerOnIt() {
+        val r = MicRecovery(listOf("MIC"), callChain = listOf("VOICE_RECOGNITION", "DEFAULT", "MIC"))
+        r.setCall(true)
+        assertNull(r.onSilenced(false, 0, inCall = true))
+        assertEquals("VOICE_RECOGNITION", r.proven)
+        assertNull(r.onSilenced(true, 1000, inCall = true))
+        assertNull(r.onSilenced(true, 9000, inCall = true))
+        assertEquals("DEFAULT", r.onSilenced(true, 10_100, inCall = true))
+        assertNull(r.onSilenced(true, 10_200, inCall = true))
+        assertEquals("VOICE_RECOGNITION", r.onSilenced(true, 16_300, inCall = true))
     }
 }

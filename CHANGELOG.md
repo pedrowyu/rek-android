@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta09 (compiled in CI; not validated on device)
+- Beta 08 test (A54, built-in mic, Discord call): DEFAULT delivered frames but 0% audio (silenced); VOICE_RECOGNITION delivered real audio (35% non-zero in a 3 s segment). First evidence of the user's voice during a call.
+- Call chain now VOICE_RECOGNITION > DEFAULT > MIC; the source that delivered audio in a call is remembered per phone and tried first next time.
+- A source that delivered audio in the current call gets 3x more time before rotating, and rotation returns to it.
+
 ## 0.1.0-beta08 (compiled in CI; not validated on device)
 - Beta 07 test: during the Discord call VOICE_RECOGNITION and MIC on the USB headset delivered 0% of frames.
 - Call chain is now DEFAULT > VOICE_RECOGNITION > MIC, following public reverse engineering of Glip (RootEncoder issue #2067): with an accessibility service connected, DEFAULT shares the mic with VOICE_COMMUNICATION apps.

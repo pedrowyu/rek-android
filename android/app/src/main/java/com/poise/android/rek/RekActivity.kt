@@ -138,7 +138,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 08", Rek.Sky)
+            Badge("BETA 09", Rek.Sky)
         }
     }
 
@@ -280,8 +280,8 @@ class RekActivity : ComponentActivity() {
             Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             Segmented(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão", "Default"), "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
-            Text(t("Esta fonte vale fora de calls. Durante uma call o REK troca sozinho para Padrão, depois VR e MIC, até achar a que o Android libera.",
-                "This source applies outside calls. During a call REK switches automatically to Default, then VR and MIC, until Android lets one through."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Esta fonte vale fora de calls. Durante uma call o REK usa VR, depois Padrão e MIC, e lembra qual funcionou no seu celular.",
+                "This source applies outside calls. During a call REK uses VR, then Default and MIC, and remembers which one worked on your phone."), color = Rek.Sub, fontSize = 12.sp)
         }
     }
 

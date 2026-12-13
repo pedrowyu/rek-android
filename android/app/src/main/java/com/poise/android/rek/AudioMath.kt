@@ -83,11 +83,14 @@ object MicSources {
      * VOICE_RECOGNITION (or HOTWORD, which apps cannot use). Beta 06 on the Galaxy A54 recorded
      * silence with MIC for the whole Discord call, so calls always start with VOICE_RECOGNITION.
      */
-    fun callChain(unprocessedSupported: Boolean): List<String> =
-        // Beta 07 on the A54: VOICE_RECOGNITION and MIC delivered 0% of frames during a Discord call.
-        // Public reverse engineering of Glip (RootEncoder issue #2067) shows DEFAULT is the source that
-        // shares the mic with VOICE_COMMUNICATION apps when an accessibility service is connected.
-        listOf("DEFAULT", "VOICE_RECOGNITION", "MIC") + if (unprocessedSupported) listOf("UNPROCESSED") else emptyList()
+    /**
+     * Beta 08 on the A54 (built-in mic, Discord call): DEFAULT delivered frames but 0% audio;
+     * VOICE_RECOGNITION delivered real audio. Glip (RootEncoder issue #2067) uses VOICE_RECOGNITION
+     * with headsets and DEFAULT without. [first] is the source that last worked in a call on this phone.
+     */
+    fun callChain(unprocessedSupported: Boolean, first: String? = null): List<String> =
+        (listOfNotNull(first?.takeIf { it in SAFE }) + listOf("VOICE_RECOGNITION", "DEFAULT", "MIC") +
+            if (unprocessedSupported) listOf("UNPROCESSED") else emptyList()).distinct()
 }
 
 /**
@@ -105,6 +108,9 @@ class MicRecovery(private val userChain: List<String>, private val maxRestarts: 
     private var failuresOnSource = 0
     private var silencedSince = -1L
     private var rotations = 0
+    /** Source that delivered live audio during the current call; REK returns to it and waits longer. */
+    var proven: String? = null
+        private set
     val source get() = chain[index]
     val log = mutableListOf<String>()
 
@@ -129,14 +135,21 @@ class MicRecovery(private val userChain: List<String>, private val maxRestarts: 
 
     /** Reports whether the recorded audio is dead; returns a new source when one should be tried. */
     fun onSilenced(silenced: Boolean, nowMs: Long, inCall: Boolean): String? {
-        if (!silenced) { silencedSince = -1; rotations = 0; return null }
+        if (!silenced) {
+            silencedSince = -1; rotations = 0
+            if (inCall && proven != source) { proven = source; log.add("$source delivers audio in call") }
+            return null
+        }
         if (silencedSince < 0) silencedSince = nowMs
         if (!inCall || chain.size < 2 || restarts >= maxRestarts) return null
-        val limit = (silencedLimitMs shl rotations.coerceAtMost(3)).coerceAtMost(20_000L)
+        val base = if (source == proven) silencedLimitMs * 3 else silencedLimitMs
+        val limit = (base shl rotations.coerceAtMost(3)).coerceAtMost(20_000L)
         if (nowMs - silencedSince < limit) return null
         silencedSince = nowMs
         log.add("$source dead for ${limit / 1000} s")
-        index = (index + 1) % chain.size; restarts++; rotations++; failuresOnSource = 0
+        val back = proven?.let { chain.indexOf(it) } ?: -1
+        index = if (back >= 0 && back != index) back else (index + 1) % chain.size
+        restarts++; rotations++; failuresOnSource = 0
         log.add("restart #$restarts -> $source (silenced)")
         return source
     }

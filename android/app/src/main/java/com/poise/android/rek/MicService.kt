@@ -160,7 +160,8 @@ class MicService : Service() {
         val id = System.currentTimeMillis()
         val diagnostic = CallDiagnostic()
         val unprocessed = manager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        val recovery = MicRecovery(MicSources.chain(preferredSource, unprocessed), callChain = MicSources.callChain(unprocessed))
+        val recovery = MicRecovery(MicSources.chain(preferredSource, unprocessed), callChain = MicSources.callChain(unprocessed,
+            getSharedPreferences("rek_runtime", MODE_PRIVATE).getString("callSource", null)))
         var aligner: TimelineAligner? = null
         var micStartMs = 0L
         var micPausedMs = 0L
@@ -397,6 +398,8 @@ class MicService : Service() {
                 catch (e: Exception) { galleryStatus = "failed: " + e.javaClass.simpleName }
             }
             diagnostic.note("Call guard: ${guard.yields} yields, ${guard.steals} silenced-call releases, blocked=${guard.blocked}")
+            recovery.proven?.let { getSharedPreferences("rek_runtime", MODE_PRIVATE).edit().putString("callSource", it).apply() }
+            diagnostic.note("Source that worked in this call: ${recovery.proven ?: "none"}")
             recovery.log.forEach { diagnostic.note(it) }
             diagnostic.note("Mic padded total: ${(aligner?.padded ?: 0) * 1000 / rate} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: false}")
             diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
