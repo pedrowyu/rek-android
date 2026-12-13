@@ -2,40 +2,41 @@ package com.poise.android.rek
 
 import android.Manifest
 import android.app.Activity
-import android.media.projection.MediaProjectionManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityManager
-import android.content.ComponentName
-import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
-import com.poise.android.R
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.poise.android.R
 import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
 
-@OptIn(ExperimentalMaterial3Api::class)
 class RekActivity : ComponentActivity() {
     private var accessibilityEnabled by mutableStateOf(false)
     private var accessibilityConsent by mutableStateOf(false)
@@ -49,30 +50,31 @@ class RekActivity : ComponentActivity() {
     private var bitrate by mutableStateOf(8)
     private var voiceMix by mutableStateOf(1f)
     private var gameMix by mutableStateOf(0.65f)
+    private var masterMix by mutableStateOf(1f)
     private var source by mutableStateOf("MIC")
+    private var gain by mutableStateOf(12f)
+    private var agc by mutableStateOf(true)
+    private var model by mutableStateOf("Off")
+    private var autoGallery by mutableStateOf(true)
+    private var permissionError by mutableStateOf("")
+    private var gallerySaving by mutableStateOf(false)
+    private val pt get() = Locale.getDefault().language == "pt"
+    private fun t(a: String, b: String) = if (pt) a else b
+
     private val projectionPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) launchCapture(result.data)
         else permissionError = t("Captura de tela cancelada.", "Screen capture cancelled.")
     }
-    private var gain by mutableStateOf(12f)
-    private var agc by mutableStateOf(true)
-    private var model by mutableStateOf("Off")
-    private var permissionError by mutableStateOf("")
-    private val pt get() = Locale.getDefault().language == "pt"
-    private fun t(a: String, b: String) = if (pt) a else b
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) begin() else permissionError = t("Permissão de microfone negada.", "Microphone permission denied.")
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) requestMic() else permissionError = t("Permita notificações para gravar.", "Allow notifications to record.")
     }
-    override fun onResume() {
-        super.onResume()
-        accessibilityEnabled = RekControlAccessibilityService.isEnabled(this)
-    }
+
+    override fun onResume() { super.onResume(); accessibilityEnabled = RekControlAccessibilityService.isEnabled(this) }
     override fun onPause() { super.onPause(); saveSettings() }
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
-    /** Settings persist between launches (Beta 05). Invalid stored values fall back to defaults. */
     private fun loadSettings() {
         val p = prefs
         screen = p.getBoolean("screen", true); micEnabled = p.getBoolean("mic", true); floating = p.getBoolean("floating", false)
@@ -81,17 +83,21 @@ class RekActivity : ComponentActivity() {
         resolution = p.getInt("resolution", 1080).takeIf { it in listOf(480, 720, 1080, 1440) } ?: 1080
         fps = p.getInt("fps", 30).takeIf { it in listOf(24, 30, 60) } ?: 30
         bitrate = p.getInt("bitrate", 8).coerceIn(2, 24)
-        voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1f)
+        voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1.5f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1.5f)
+        masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
+        autoGallery = p.getBoolean("autoGallery", true)
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putString("source", source)
-            .putFloat("gain", gain).putBoolean("agc", agc).putString("model", model).apply()
+            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix)
+            .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
+            .putBoolean("autoGallery", autoGallery).apply()
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadSettings()
@@ -99,115 +105,247 @@ class RekActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
-            val cyan = Color(0xFF00E7EE)
-            MaterialTheme(colorScheme = darkColorScheme(
-                primary = cyan, onPrimary = Color.Black,
-                background = Color.Black, onBackground = Color(0xFFF4F6FA),
-                surface = Color(0xFF15171D), onSurface = Color(0xFFF4F6FA),
-                surfaceVariant = Color(0xFF222632), onSurfaceVariant = Color(0xFFD4D9E3),
-                secondaryContainer = Color(0xFF123E85), onSecondaryContainer = Color.White,
-                outline = Color(0xFF8993A6)
-            )) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
-                Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF1018CE), Color(0xFF0055EF), Color(0xFF00A9EF))), RoundedCornerShape(20.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(64.dp))
-                        Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
-                            Text("Record. Relive. Repeat.", color = Color.White) }
+            MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Sky, onPrimary = Color.Black, background = Rek.Black,
+                onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
+                onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
+                Surface(Modifier.fillMaxSize(), color = Rek.Black, contentColor = Rek.Text) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Header()
+                        Hero(s)
+                        if (s.active || s.finalizing) LiveCard(s)
+                        Result(s)
+                        CallDrawer(s)
+                        VideoDrawer(s)
+                        MixDrawer(s)
+                        VoiceDrawer(s)
+                        SaveDrawer(s)
+                        DiagnosticDrawer(s)
+                        Text(t("A captura interna depende das permissões dos apps. Avise os participantes antes de gravar uma chamada.",
+                            "Internal capture depends on app policies. Tell participants before recording a call."),
+                            color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
                     }
-                    Text(t("Gravador de tela · Beta 05", "Screen recorder · Beta 05"), style = MaterialTheme.typography.titleLarge)
-                    Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
-                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1426), contentColor = Color(0xFFF4F6FA))) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(t("Modo call · Discord, WhatsApp, voz do jogo", "Call mode · Discord, WhatsApp, game voice"), style = MaterialTheme.typography.titleMedium)
-                            Text((if (accessibilityEnabled) "● " else "○ ") + t("REK Control (acessibilidade): ", "REK Control (accessibility): ") + if (accessibilityEnabled) t("ativado", "enabled") else t("desativado", "disabled"),
-                                color = if (accessibilityEnabled) Color(0xFF00E7EE) else Color(0xFFFFB020))
-                            Text(t("Sua voz: durante uma chamada o Android só divide o microfone com serviços de acessibilidade. Sem o REK Control, a sua voz tende a ficar muda na gravação.", "Your voice: during a call Android only shares the microphone with accessibility services. Without REK Control your voice is likely to be silent in the recording."), style = MaterialTheme.typography.bodySmall)
-                            Text(t("Voz dos amigos: entra apenas se o app tocar o áudio como mídia ou jogo (comum em chats de voz de jogos). Discord e WhatsApp usam áudio de chamada, que apps comuns não podem capturar.", "Friends' voices: included only when the app plays them as media or game audio (common for in-game voice chat). Discord and WhatsApp use call audio, which ordinary apps cannot capture."), style = MaterialTheme.typography.bodySmall)
-                            Text(t("Se o Android silenciar o microfone, o REK tenta outra fonte segura e mantém o vídeo sincronizado. Nada muda no áudio que seus amigos ouvem.", "If Android silences the mic, REK tries another safe source and keeps the video in sync. Nothing changes in what your friends hear."), style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = { if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }, enabled = !s.active) { Text(if (accessibilityEnabled) t("Gerenciar REK Control", "Manage REK Control") else t("Ativar REK Control", "Enable REK Control")) }
-                            if (!accessibilityEnabled) Text(t("APK instalado manualmente: se a opção aparecer bloqueada, abra Informações do app REK › ⋮ › Permitir configurações restritas, e então volte aqui. Faça isso só para apps em que você confia.", "Sideloaded APK: if the option is greyed out, open REK App info › ⋮ › Allow restricted settings, then come back. Only do this for apps you trust."), style = MaterialTheme.typography.bodySmall, color = Color(0xFFD4D9E3))
-                            if (!accessibilityEnabled) TextButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }, enabled = !s.active) { Text(t("Abrir informações do app", "Open app info")) }
-                        }
-                    }
-                    Row { Checkbox(screen, { screen = it; if (!it) micEnabled = true }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
-                    Row { Checkbox(micEnabled, { micEnabled = it }, enabled = !s.active && screen); Text(t("Capturar microfone", "Capture microphone"), Modifier.padding(top = 12.dp)) }
-                    Row { Checkbox(floating, { enabled -> floating = enabled; if (enabled && !accessibilityEnabled && !Settings.canDrawOverlays(this@RekActivity)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }, enabled = !s.active); Text(t("Controles flutuantes", "Floating controls"), Modifier.padding(top = 12.dp)) }
-                    if (screen) {
-                        Text(t("Resolução", "Resolution"), style = MaterialTheme.typography.titleMedium)
-                        Column { listOf(listOf(480, 720), listOf(1080, 1440)).forEach { group -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { group.forEach { n -> FilterChip(resolution == n, { resolution = n }, { Text("${n}p") }, enabled = !s.active) } } } }
-                        Text(t("1440p pode ampliar a imagem sem ganhar detalhes. Depende do encoder.", "1440p may upscale without adding detail. Encoder support required."), style = MaterialTheme.typography.bodySmall)
-                        Text(t("Quadros por segundo", "Frames per second"))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(24, 30, 60).forEach { n -> FilterChip(fps == n, { fps = n }, { Text("$n FPS") }, enabled = !s.active) } }
-                        Text(t("Codec de vídeo", "Video codec"))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("H264", "H265").forEach { c -> FilterChip(codec == c, { codec = c }, { Text(c) }, enabled = !s.active) } }
-                        Text(t("Bitrate: ", "Bitrate: ") + "$bitrate Mbps")
-                        Slider(bitrate.toFloat(), { bitrate = it.toInt() }, enabled = !s.active, valueRange = 2f..24f, steps = 21)
-                        Row { Checkbox(playbackEnabled, { playbackEnabled = it }, enabled = !s.active); Text(t("Áudio interno permitido", "Allowed internal audio"), Modifier.padding(top = 12.dp)) }
-                        Text(t("Mixer · voz: ", "Mixer · voice: ") + "${(voiceMix * 100).toInt()}%")
-                        Slider(voiceMix, { voiceMix = it }, enabled = !s.active)
-                        if (playbackEnabled) { Text(t("Mixer · jogo/mídia: ", "Mixer · game/media: ") + "${(gameMix * 100).toInt()}%"); Slider(gameMix, { gameMix = it }, enabled = !s.active) }
-                    }
-                    Divider()
-                    Text(t("REK Voice", "REK Voice"), style = MaterialTheme.typography.titleLarge)
-                    Text(t("Ganho máximo: ", "Maximum gain: ") + "+${gain.toInt()} dB")
-                    Slider(value = gain, onValueChange = { gain = it }, valueRange = 0f..30f, enabled = !s.active)
-                    Row { Checkbox(agc, { agc = it }, enabled = !s.active); Text(t("Ganho automático", "Automatic gain"), Modifier.padding(top = 12.dp)) }
-                    Text(t("Fonte de microfone", "Microphone source"))
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { listOf("MIC", "UNPROCESSED", "VOICE_RECOGNITION").forEach { option -> FilterChip(source == option, { source = option }, { Text(if (option == "VOICE_RECOGNITION") "VR" else option) }, enabled = !s.active) } }
-                    Text(t("VR = reconhecimento de voz; não é a voz remota da chamada. Em chamadas, o REK alterna entre MIC, VR e UNPROCESSED se o Android silenciar a fonte escolhida.", "VR = voice recognition; not remote call audio. During calls REK rotates MIC, VR and UNPROCESSED if Android silences the chosen source."), style = MaterialTheme.typography.bodySmall)
-                    Text(t("Modelo de isolamento", "Isolation model"))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Off", "DF3", "GTCRN").forEach { option ->
-                            FilterChip(selected = model == option, onClick = { model = option }, enabled = !s.active,
-                                label = { Text(option) })
-                        }
-                    }
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text(t("Entrada", "Input") + ": %.1f dBFS".format(s.inputDb))
-                            LinearProgressIndicator(progress = ((s.inputDb + 60f) / 60f).coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
-                            Text(t("Tratado", "Processed") + ": %.1f dBFS".format(s.outputDb))
-                            LinearProgressIndicator(progress = ((s.outputDb + 60f) / 60f).coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
-                            Text(t("Rota: ", "Route: ") + s.route)
-                            Text(t("Silenciado pelo Android: ", "Silenced by Android: ") + when(s.silenced) { true -> t("Sim", "Yes"); false -> t("Não", "No"); null -> t("Desconhecido", "Unknown") })
-                            Text(t("Modo de áudio: ", "Audio mode: ") + s.audioMode)
-                            Text(t("Áudio interno: ", "Internal audio: ") + s.playbackStatus)
-                            if (s.playbackDb != null) Text("%.1f dBFS".format(s.playbackDb))
-                            if (s.silenced == true) Text(t("O sistema silenciou a entrada; ganho não recupera áudio ausente.", "Android muted the input; gain cannot restore missing audio."), color = MaterialTheme.colorScheme.error)
-                            Text(t("Microfone: ", "Microphone: ") + s.micStatus)
-                            Text(t("Fonte ativa: ", "Active source: ") + s.micSource + " · " + t("reinícios: ", "restarts: ") + s.micRestarts + (if (s.micPaddedMs > 0) " · " + t("lacunas preenchidas: ", "gaps filled: ") + "${s.micPaddedMs} ms" else ""))
-                            if (s.inCall) Text(t("Chamada detectada pelo Android", "Call detected by Android") + if (s.accessibility) " · REK Control ✓" else t(" · REK Control desativado", " · REK Control off"), color = Color(0xFF00E7EE))
-                            if (s.micMuted) Text(t("Voz silenciada apenas na gravação; a call não foi alterada.", "Voice muted in recording only; call unchanged."))
-                            Text("${s.seconds}s · ${s.message}")
-                        }
-                    }
-                    if (permissionError.isNotEmpty()) Text(permissionError, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = { if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest() },
-                        modifier = Modifier.fillMaxWidth(), enabled = !s.finalizing) { Text(if (s.finalizing) t("Salvando", "Saving") else if (s.active) t("Parar gravação", "Stop recording") else t("Iniciar gravação", "Start recording")) }
-                    if (s.active && !s.finalizing && s.micStatus != "Off") OutlinedButton(onClick = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }, modifier = Modifier.fillMaxWidth()) { Text(if (s.micMuted) t("Reativar voz na gravação", "Unmute recording mic") else t("Silenciar voz na gravação", "Mute recording mic")) }
-                    if (s.active && s.screenReady && !s.finalizing) OutlinedButton(onClick = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.PAUSE)) }, modifier = Modifier.fillMaxWidth()) { Text(if (s.paused) t("Continuar", "Resume") else t("Pausar", "Pause")) }
-                    if (!s.active) {
-                        s.report?.let { report -> OutlinedButton(onClick = { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) }, modifier = Modifier.fillMaxWidth()) { Text(t("Enviar diagnóstico da call", "Share call diagnostic")) } }
-                        s.video?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar vídeo MP4", "Share MP4 video")) } }
-                        s.internal?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar áudio interno WAV", "Share internal audio WAV")) } }
-                        s.raw?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar original WAV", "Share original WAV")) } }
-                        s.treated?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar tratado WAV", "Share processed WAV")) } }
-                        if (s.raw != null || s.treated != null || s.video != null || s.internal != null) TextButton(onClick = {
-                            s.raw?.delete(); s.treated?.delete(); s.video?.delete(); s.internal?.delete(); MicService.state.value = ProbeState()
-                        }) { Text(t("Excluir arquivos do teste", "Delete test files")) }
-                    }
-                    if (accessibilityConsent) AlertDialog(onDismissRequest = { accessibilityConsent = false },
-                        title = { Text(t("Atalho de acessibilidade REK", "REK accessibility shortcut")) },
-                        text = { Text(t("O REK Control recebe apenas o acionamento do botão de acessibilidade (pausar/continuar) e exibe os controles flutuantes do próprio REK. Não lê janelas, mensagens ou teclas, não executa gestos, não inicia gravações e não coleta nem compartilha dados pela API de acessibilidade. Com ele ativo, o Android aplica ao REK as regras de microfone de serviços de acessibilidade, o que pode permitir gravar a sua própria voz durante chamadas. Isso não libera o áudio dos outros participantes. Avise quem estiver na chamada antes de gravar. Você pode desativá-lo a qualquer momento.", "REK Control only receives accessibility-button presses (pause/resume) and shows REK's own floating controls. It does not read windows, messages or keys, perform gestures, start recordings, or collect/share data through the accessibility API. While enabled, Android applies accessibility-service microphone rules to REK, which may allow recording your own voice during calls. It does not unlock other participants' audio. Tell people on the call before recording. You can disable it at any time.")) },
-                        confirmButton = { TextButton(onClick = { accessibilityConsent = false; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text(t("Concordo · abrir configurações", "Agree · open settings")) } },
-                        dismissButton = { TextButton(onClick = { accessibilityConsent = false }) { Text(t("Cancelar", "Cancel")) } })
-                    Text(t("A captura interna depende das permissões dos apps. Voz remota em chamadas não é garantida. Mantenha a orientação durante a gravação.", "Internal capture depends on app policies. Remote call audio is not guaranteed. Keep orientation fixed during recording."))
+                    if (accessibilityConsent) ConsentDialog()
                 }
             }
         }
+    }
+
+    @Composable private fun Header() {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
+            Column(Modifier.weight(1f)) {
+                Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
+                Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
+            }
+            Badge("BETA 06", Rek.Sky)
         }
+    }
+
+    @Composable private fun Hero(s: ProbeState) {
+        val status = when {
+            s.finalizing -> t("Salvando vídeo…", "Saving video…")
+            s.active && s.paused -> t("Pausado", "Paused")
+            s.active -> t("Gravando", "Recording")
+            else -> t("Pronto para gravar", "Ready to record")
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(24.dp)).padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(if (s.active) clock(s.seconds) else status, fontFamily = Rek.Display, fontWeight = FontWeight.Bold,
+                fontSize = if (s.active) 40.sp else 24.sp, color = if (s.active && !s.paused) Rek.Text else Rek.Sub)
+            if (s.active) Text(status, color = if (s.paused) Rek.Amber else Rek.Red, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            RecordButton(s.active, s.finalizing, s.paused) {
+                if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest()
+            }
+            if (s.active && !s.finalizing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (s.screenReady) ActionButton(if (s.paused) t("Continuar", "Resume") else t("Pausar", "Pause"), Modifier.weight(1f)) {
+                        startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.PAUSE)) }
+                    if (s.hasMic) ActionButton(if (s.micMuted) t("Ativar voz", "Unmute voice") else t("Mutar voz", "Mute voice"), Modifier.weight(1f)) {
+                        startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }
+                }
+            } else if (!s.active) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill(t("Tela", "Screen"), screen, modifier = Modifier.weight(1f)) { screen = !screen; if (!screen) micEnabled = true }
+                    Pill("Mic", micEnabled, screen, Modifier.weight(1f)) { micEnabled = !micEnabled }
+                    Pill(t("Jogo", "Game"), playbackEnabled && screen, screen, Modifier.weight(1f)) { playbackEnabled = !playbackEnabled }
+                    Pill(t("Painel", "Panel"), floating, modifier = Modifier.weight(1f)) { toggleFloating(!floating) }
+                }
+                Text("${resolution}p · $fps FPS · " + if (autoGallery) t("salva na galeria", "saves to gallery") else t("só no app", "app only"),
+                    color = Rek.Sub, fontSize = 12.sp)
+            }
+            if (permissionError.isNotEmpty()) Text(permissionError, color = Rek.Red, fontSize = 13.sp, textAlign = TextAlign.Center)
+        }
+    }
+
+    @Composable private fun LiveCard(s: ProbeState) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(t("Ao vivo", "Live"))
+            if (s.hasMic) Meter(t("Sua voz", "Your voice"), if (s.micMuted) null else s.outputDb, Rek.Cyan,
+                when { s.micMuted -> t("mutada", "muted"); s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
+                       s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null })
+            if (s.hasPlayback) Meter(t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (s.inCall) Badge(t("Call detectada", "Call detected"), Rek.Cyan)
+                if (s.inCall) Badge(if (s.accessibility) "REK Control ✓" else t("REK Control desligado", "REK Control off"), if (s.accessibility) Rek.Green else Rek.Amber)
+            }
+            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f, hint = t("Ajustável durante a gravação.", "Adjustable while recording.")) {
+                gain = it; MicService.liveGain = it }
+        }
+    }
+
+    @Composable private fun Result(s: ProbeState) {
+        if (s.active || (s.video == null && s.raw == null && s.internal == null)) return
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Blue.copy(alpha = 0.55f), RoundedCornerShape(20.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle(t("Última gravação", "Last recording"))
+            Text("${clock(s.seconds)} · " + friendlyMessage(s.message), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            s.video?.let { video ->
+                when {
+                    s.galleryUri != null -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Badge(t("Salvo na galeria ✓", "Saved to gallery ✓"), Rek.Green)
+                        Text(t("Filmes › REK", "Movies › REK"), color = Rek.Sub, fontSize = 12.sp)
+                    }
+                    s.galleryStatus?.startsWith("failed") == true -> Text(t("Falha ao salvar na galeria: ", "Gallery save failed: ") + s.galleryStatus, color = Rek.Red, fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (s.galleryUri == null) ActionButton(if (gallerySaving) t("Salvando…", "Saving…") else t("Salvar na galeria", "Save to gallery"), Modifier.weight(1f), primary = true, enabled = !gallerySaving) { saveToGallery(video) }
+                    else ActionButton(t("Abrir vídeo", "Open video"), Modifier.weight(1f), primary = true) { open(Uri.parse(s.galleryUri)) }
+                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f)) { share(video) }
+                }
+            }
+            Drawer("files", t("Faixas separadas", "Separate tracks"), t("Voz original, voz tratada e áudio interno (WAV)", "Original voice, processed voice and internal audio (WAV)")) {
+                s.treated?.let { ActionButton(t("Voz tratada", "Processed voice"), Modifier.fillMaxWidth()) { share(it) } }
+                s.raw?.let { ActionButton(t("Voz original", "Original voice"), Modifier.fillMaxWidth()) { share(it) } }
+                s.internal?.let { ActionButton(t("Áudio interno", "Internal audio"), Modifier.fillMaxWidth()) { share(it) } }
+            }
+            TextButton(onClick = { s.raw?.delete(); s.treated?.delete(); s.video?.delete(); s.internal?.delete(); MicService.state.value = ProbeState() }) {
+                Text(t("Apagar arquivos do app (a cópia da galeria fica)", "Delete app files (gallery copy stays)"), color = Rek.Sub, fontSize = 13.sp)
+            }
+        }
+    }
+
+    @Composable private fun CallDrawer(s: ProbeState) {
+        Drawer("call", t("Modo call", "Call mode"), t("Discord, WhatsApp e chat de voz de jogos", "Discord, WhatsApp and in-game voice"),
+            badge = if (accessibilityEnabled) "REK Control ✓" to Rek.Green else t("desligado", "off") to Rek.Amber, initiallyOpen = !accessibilityEnabled) {
+            Text(t("Sua voz: durante uma chamada, o Android só divide o microfone com serviços de acessibilidade. Ative o REK Control para a sua voz entrar na gravação.",
+                "Your voice: during a call Android only shares the microphone with accessibility services. Enable REK Control so your voice is recorded."), color = Rek.Text, fontSize = 14.sp)
+            Text(t("Proteção da call: quando o Discord ou o WhatsApp abre o microfone, o REK solta o dele por alguns segundos para a call conectar e só depois volta. Se perceber que está atrapalhando a call, o REK desliga a própria voz até a call terminar.",
+                "Call protection: when Discord or WhatsApp opens the microphone, REK releases its own for a few seconds so the call can connect, then comes back. If it detects it is interfering, REK turns its voice track off until the call ends."), color = Rek.Sub, fontSize = 13.sp)
+            Text(t("Voz dos amigos: entra apenas se o app tocar o áudio como mídia ou jogo. O áudio de chamada do Discord e do WhatsApp não pode ser capturado por apps comuns.",
+                "Friends' voices: included only when the app plays them as media or game audio. Discord and WhatsApp call audio cannot be captured by ordinary apps."), color = Rek.Sub, fontSize = 13.sp)
+            ActionButton(if (accessibilityEnabled) t("Gerenciar REK Control", "Manage REK Control") else t("Ativar REK Control", "Enable REK Control"), Modifier.fillMaxWidth(), primary = !accessibilityEnabled, enabled = !s.active) {
+                if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }
+            if (!accessibilityEnabled) {
+                Text(t("Opção bloqueada? Por ter sido instalado fora da Play Store, abra Informações do app › ⋮ › Permitir configurações restritas e volte aqui.",
+                    "Option greyed out? Because the app was sideloaded, open App info › ⋮ › Allow restricted settings and come back."), color = Rek.Sub, fontSize = 12.sp)
+                ActionButton(t("Abrir informações do app", "Open app info"), Modifier.fillMaxWidth(), enabled = !s.active) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            }
+        }
+    }
+
+    @Composable private fun VideoDrawer(s: ProbeState) {
+        Drawer("video", t("Vídeo", "Video"), "${resolution}p · $fps FPS · $codec · $bitrate Mbps") {
+            SectionTitle(t("Resolução", "Resolution"))
+            Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p", 1440 to "1440p"), resolution, !s.active) { resolution = it }
+            SectionTitle(t("Quadros por segundo", "Frame rate"))
+            Segmented(listOf(24 to "24", 30 to "30", 60 to "60"), fps, !s.active) { fps = it }
+            SectionTitle("Codec")
+            Segmented(listOf("H264" to "H.264", "H265" to "H.265"), codec, !s.active) { codec = it }
+            Level(t("Qualidade (bitrate)", "Quality (bitrate)"), "$bitrate Mbps", bitrate.toFloat(), 2f..24f, !s.active, steps = 21,
+                hint = t("Mais alto = vídeo mais nítido e arquivo maior.", "Higher = sharper video and bigger file.")) { bitrate = it.toInt() }
+        }
+    }
+
+    @Composable private fun MixDrawer(s: ProbeState) {
+        fun pct(v: Float) = "${(v * 100).toInt()}%"
+        Drawer("mix", t("Volumes", "Volumes"), t("Voz ", "Voice ") + pct(voiceMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Geral ", "Master ") + pct(masterMix)) {
+            Level(t("Sua voz", "Your voice"), pct(voiceMix), voiceMix, 0f..1.5f) { voiceMix = it; MicService.voiceLevel = it }
+            Level(t("Áudio do jogo", "Game audio"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled) { gameMix = it; MicService.gameLevel = it }
+            Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
+            Text(t("Os volumes podem ser mudados durante a gravação; valem para o vídeo final. Acima de 100% há proteção contra estouro.",
+                "Volumes can be changed while recording and apply to the final video. Above 100% clipping protection kicks in."), color = Rek.Sub, fontSize = 12.sp)
+        }
+    }
+
+    @Composable private fun VoiceDrawer(s: ProbeState) {
+        Drawer("voice", t("Microfone e IA", "Microphone & AI"), "+${gain.toInt()} dB · " + (if (agc) "AGC · " else "") + t("IA ", "AI ") + model + " · " + source) {
+            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f,
+                hint = t("Aumenta só a voz da gravação; seus amigos não são afetados. Com ganho automático, este é o limite máximo.",
+                    "Boosts the recorded voice only; friends are not affected. With automatic gain this is the maximum.")) { gain = it; MicService.liveGain = it }
+            Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra fala baixa e alta", "Evens out quiet and loud speech"), agc, !s.active) { agc = it }
+            SectionTitle(t("Isolamento de ruído (IA)", "Noise isolation (AI)"))
+            Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
+            SectionTitle(t("Fonte do microfone", "Microphone source"))
+            Segmented(listOf("MIC" to "MIC", "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
+            Text(t("Se o Android silenciar a fonte escolhida durante uma call, o REK tenta as outras automaticamente.",
+                "If Android silences the chosen source during a call, REK tries the others automatically."), color = Rek.Sub, fontSize = 12.sp)
+        }
+    }
+
+    @Composable private fun SaveDrawer(s: ProbeState) {
+        Drawer("save", t("Salvar e controles", "Saving & controls"), (if (autoGallery) t("Galeria automática", "Auto gallery") else t("Só no app", "App only")) + " · " + (if (floating) t("painel ligado", "panel on") else t("painel desligado", "panel off"))) {
+            Toggle(t("Salvar na galeria automaticamente", "Save to gallery automatically"), t("Vídeo final com voz + jogo em Filmes › REK", "Final video with voice + game in Movies › REK"), autoGallery, !s.active) { autoGallery = it }
+            Toggle(t("Painel flutuante", "Floating panel"), t("Cronômetro, pausar, mutar e parar por cima do jogo", "Timer, pause, mute and stop over your game"), floating, !s.active) { toggleFloating(it) }
+        }
+    }
+
+    @Composable private fun DiagnosticDrawer(s: ProbeState) {
+        Drawer("diag", t("Diagnóstico", "Diagnostics"), t("Rota, modo de áudio e relatório da call", "Route, audio mode and call report")) {
+            listOf(t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
+                t("Rota", "Route") to s.route, t("Modo de áudio", "Audio mode") to s.audioMode,
+                t("Silenciado pelo Android", "Silenced by Android") to when (s.silenced) { true -> t("sim", "yes"); false -> t("não", "no"); null -> "—" },
+                t("Áudio interno", "Internal audio") to s.playbackStatus,
+                t("Reinícios / proteções", "Restarts / guards") to "${s.micRestarts} / ${s.guardYields}",
+                t("Lacunas preenchidas", "Gaps filled") to "${s.micPaddedMs} ms").forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(k, color = Rek.Sub, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(v, color = Rek.Text, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
+                }
+            }
+            s.report?.let { report -> ActionButton(t("Enviar relatório da call", "Share call report"), Modifier.fillMaxWidth()) {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) } }
+        }
+    }
+
+    @Composable private fun ConsentDialog() {
+        AlertDialog(onDismissRequest = { accessibilityConsent = false }, containerColor = Rek.Card, titleContentColor = Rek.Text, textContentColor = Rek.Text,
+            title = { Text("REK Control", fontFamily = Rek.Display, fontWeight = FontWeight.Bold) },
+            text = { Text(t("O REK Control recebe apenas o acionamento do botão de acessibilidade (pausar/continuar) e exibe os controles flutuantes do próprio REK. Não lê janelas, mensagens ou teclas, não executa gestos, não inicia gravações e não coleta nem compartilha dados pela API de acessibilidade. Com ele ativo, o Android aplica ao REK as regras de microfone de serviços de acessibilidade, o que pode permitir gravar a sua própria voz durante chamadas. Isso não libera o áudio dos outros participantes. Avise quem estiver na chamada antes de gravar. Você pode desativá-lo a qualquer momento.",
+                "REK Control only receives accessibility-button presses (pause/resume) and shows REK's own floating controls. It does not read windows, messages or keys, perform gestures, start recordings, or collect/share data through the accessibility API. While enabled, Android applies accessibility-service microphone rules to REK, which may allow recording your own voice during calls. It does not unlock other participants' audio. Tell people on the call before recording. You can disable it at any time.")) },
+            confirmButton = { TextButton(onClick = { accessibilityConsent = false; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text(t("Concordo · abrir configurações", "Agree · open settings"), color = Rek.Cyan) } },
+            dismissButton = { TextButton(onClick = { accessibilityConsent = false }) { Text(t("Cancelar", "Cancel"), color = Rek.Sub) } })
+    }
+
+    private fun friendlyMessage(m: String) = when {
+        m.startsWith("Saved (10-minute") -> t("limite de 10 min da beta", "10-minute beta limit")
+        m == "Saved" -> t("salvo", "saved")
+        m.startsWith("Audio mux failed") -> t("vídeo salvo sem áudio (falha na mixagem)", "video saved without audio (mix failed)")
+        m.startsWith("Video saved without audio") -> t("vídeo salvo sem áudio", "video saved without audio")
+        else -> m
+    }
+
+    private fun toggleFloating(enabled: Boolean) {
+        floating = enabled
+        if (enabled && !accessibilityEnabled && !Settings.canDrawOverlays(this))
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+    }
+    private fun saveToGallery(video: File) {
+        if (gallerySaving) return
+        gallerySaving = true
+        thread(name = "REK gallery") {
+            val result = runCatching { GalleryExport.saveVideo(this, video).toString() }
+            runOnUiThread {
+                gallerySaving = false
+                MicService.state.value = MicService.state.value.copy(galleryUri = result.getOrNull(),
+                    galleryStatus = if (result.isSuccess) "saved" else "failed: " + (result.exceptionOrNull()?.javaClass?.simpleName ?: "?"))
+            }
+        }
+    }
+    private fun open(uri: Uri) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
     }
     private fun requestPermissionsForTest() {
         permissionError = ""
@@ -227,7 +365,11 @@ class RekActivity : ComponentActivity() {
         saveSettings()
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
-                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this))).putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
+                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source)
+                .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
+                .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
+                .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
+                .putExtra("masterMix", masterMix).putExtra("autoGallery", autoGallery))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {

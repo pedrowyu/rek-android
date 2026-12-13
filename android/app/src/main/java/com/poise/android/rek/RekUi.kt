@@ -1,0 +1,182 @@
+package com.poise.android.rek
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.poise.android.R
+
+/** REK palette and shared building blocks for the Beta 06 interface. */
+object Rek {
+    val Black = Color(0xFF000000)
+    val Card = Color(0xFF0B0E15)
+    val CardHigh = Color(0xFF121722)
+    val Line = Color(0xFF1C2332)
+    val Text = Color(0xFFF4F6FA)
+    val Sub = Color(0xFF8E98AB)
+    val Indigo = Color(0xFF1018CE)
+    val Blue = Color(0xFF0055EF)
+    val Sky = Color(0xFF00A9EF)
+    val Cyan = Color(0xFF00E7EE)
+    val Red = Color(0xFFFF2D55)
+    val Amber = Color(0xFFFFB020)
+    val Green = Color(0xFF2BD98A)
+    val Brand = Brush.horizontalGradient(listOf(Indigo, Blue, Sky, Cyan))
+    val Display = FontFamily(Font(R.font.rajdhani_bold, FontWeight.Bold), Font(R.font.rajdhani_semibold, FontWeight.SemiBold))
+}
+
+fun clock(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    else "%02d:%02d".format(seconds / 60, seconds % 60)
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier) =
+    Text(text.uppercase(), modifier = modifier, color = Rek.Sub, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
+
+@Composable
+fun Badge(text: String, color: Color) {
+    Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).padding(horizontal = 9.dp, vertical = 3.dp))
+}
+
+/** Collapsible "drawer" card: title, one-line summary of current values, optional status badge. */
+@Composable
+fun Drawer(key: String, title: String, summary: String, badge: Pair<String, Color>? = null,
+           initiallyOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable(key) { mutableStateOf(initiallyOpen) }
+    val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
+        .border(1.dp, if (open) Rek.Blue.copy(alpha = 0.55f) else Rek.Line, RoundedCornerShape(20.dp))) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = title) { open = !open }.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Rek.Text)
+                    badge?.let { Badge(it.first, it.second) }
+                }
+                Text(summary, color = Rek.Sub, fontSize = 13.sp, maxLines = 1)
+            }
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = Rek.Sky, modifier = Modifier.rotate(turn))
+        }
+        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        }
+    }
+}
+
+/** Pill toggle; selected pills use the brand gradient. */
+@Composable
+fun Pill(label: String, selected: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(modifier.alpha(if (enabled) 1f else 0.45f).clip(shape)
+        .then(if (selected) Modifier.background(Rek.Brand) else Modifier.background(Rek.CardHigh).border(1.dp, Rek.Line, shape))
+        .clickable(enabled = enabled, role = Role.Button) { onClick() }.padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center) {
+        Text(label, color = if (selected) Color.White else Rek.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: Boolean, onSelect: (T) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (value, label) -> Pill(label, value == selected, enabled, Modifier.weight(1f)) { onSelect(value) } }
+    }
+}
+
+@Composable
+fun Toggle(title: String, detail: String? = null, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            detail?.let { Text(it, color = Rek.Sub, fontSize = 12.sp) }
+        }
+        Switch(checked, onChange, enabled = enabled, colors = SwitchDefaults.colors(checkedThumbColor = Color.White,
+            checkedTrackColor = Rek.Blue, uncheckedThumbColor = Rek.Sub, uncheckedTrackColor = Rek.CardHigh, uncheckedBorderColor = Rek.Line))
+    }
+}
+
+@Composable
+fun Level(title: String, value: String, current: Float, range: ClosedFloatingPointRange<Float> = 0f..1f, enabled: Boolean = true,
+          steps: Int = 0, hint: String? = null, onChange: (Float) -> Unit) {
+    Column {
+        Row(Modifier.fillMaxWidth()) {
+            Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(value, color = Rek.Cyan, fontSize = 15.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
+        }
+        Slider(current, onChange, enabled = enabled, valueRange = range, steps = steps, colors = SliderDefaults.colors(
+            thumbColor = Color.White, activeTrackColor = Rek.Sky, inactiveTrackColor = Rek.Line,
+            activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
+        hint?.let { Text(it, color = Rek.Sub, fontSize = 12.sp) }
+    }
+}
+
+/** Horizontal level meter (-60..0 dBFS). */
+@Composable
+fun Meter(label: String, db: Float?, color: Color, note: String? = null) {
+    val target = (((db ?: -120f) + 60f) / 60f).coerceIn(0f, 1f)
+    val level by animateFloatAsState(target, animationSpec = tween(180), label = "meter")
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, color = Rek.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(note ?: if (db == null || db <= -119f) "—" else "%.0f dB".format(db), color = Rek.Sub, fontSize = 12.sp)
+        }
+        Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Rek.Line)) {
+            Box(Modifier.fillMaxWidth(level).fillMaxHeight().clip(RoundedCornerShape(50)).background(Brush.horizontalGradient(listOf(Rek.Blue, color))))
+        }
+    }
+}
+
+/** Big record button: red dot when idle, stop square while recording, spinner while saving. */
+@Composable
+fun RecordButton(active: Boolean, finalizing: Boolean, paused: Boolean, onClick: () -> Unit) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val glow by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "glow")
+    Box(Modifier.size(112.dp).clip(CircleShape)
+        .background(Brush.sweepGradient(listOf(Rek.Indigo, Rek.Blue, Rek.Sky, Rek.Cyan, Rek.Indigo)))
+        .alpha(if (active && !paused) glow.coerceAtLeast(0.6f) else 1f)
+        .clickable(enabled = !finalizing, role = Role.Button) { onClick() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(100.dp).clip(CircleShape).background(Rek.Black), contentAlignment = Alignment.Center) {
+            when {
+                finalizing -> CircularProgressIndicator(color = Rek.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+                active -> Box(Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(Rek.Red))
+                else -> Box(Modifier.size(44.dp).clip(CircleShape).background(Rek.Red))
+            }
+        }
+    }
+}
+
+@Composable
+fun ActionButton(text: String, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(modifier.alpha(if (enabled) 1f else 0.45f).clip(shape)
+        .then(if (primary) Modifier.background(Rek.Brand) else Modifier.background(Rek.CardHigh).border(1.dp, Rek.Line, shape))
+        .clickable(enabled = enabled, role = Role.Button) { onClick() }.padding(horizontal = 14.dp, vertical = 13.dp),
+        contentAlignment = Alignment.Center) {
+        Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}

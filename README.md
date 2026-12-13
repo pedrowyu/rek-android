@@ -2,7 +2,7 @@
 
 Gravador de tela Android em desenvolvimento, inspirado na experiência do Glip e no motor de áudio do [Poise Android](https://github.com/chabandou/poise-android).
 
-**Estado:** Beta 05 — compila no GitHub Actions; captura durante chamadas ainda não validada em aparelho real. Consulte [Beta 05](docs/BETA-05.md).
+**Estado:** Beta 06 — compila no GitHub Actions; captura durante chamadas ainda não validada em aparelho real. Consulte [Beta 06](docs/BETA-06.md) e [Beta 05](docs/BETA-05.md).
 
 ## Prioridade
 Samsung Galaxy A54 (SM-A546E), Android 16 / One UI 8.5, fone com fio, Discord e WhatsApp. Compensar a voz baixa do usuário na gravação sem alterar o áudio da chamada. Capturar apenas fontes autorizadas pelo Android e com ciência dos participantes.

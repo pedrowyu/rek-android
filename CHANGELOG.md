@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-beta06 (compiled in CI; not validated on device)
+- Call guard: REK releases its microphone when Discord/WhatsApp opens theirs (2.5 s grace) and when the phone enters call mode, then reopens. If the call app is reported silenced while REK captures, REK backs off and, after 3 attempts, stays off until the call ends. Addresses Beta 03 report: Discord stuck connecting and friends unable to hear the user.
+- Hotword listeners (e.g. Bixby) and REK's own internal-audio capture are ignored by the guard.
+- Save to gallery: automatic (default) or manual button; final MP4 with voice + game goes to Movies/REK.
+- Master recording volume in addition to voice and game volumes; levels up to 150% with clipping protection; adjustable during recording.
+- Mic sensitivity adjustable live during recording.
+- New interface: header, large record button with timer, quick toggles, live meters, collapsible drawers (Call mode, Video, Volumes, Microphone & AI, Saving & controls, Diagnostics), last-recording card.
+
 ## 0.1.0-beta05 (compiled in CI; not validated on device)
 - Call mode: microphone reopened automatically after errors or missing frames, with backoff.
 - When Android silences the mic during a call, REK tries the other safe sources (MIC, VOICE_RECOGNITION, UNPROCESSED) once. VOICE_COMMUNICATION and CAMCORDER are never used, so the call app keeps its microphone.

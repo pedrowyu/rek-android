@@ -34,6 +34,8 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
         private set
     @Volatile var hadSignal = false
         private set
+    @Volatile var sessionId = -1
+        private set
 
     @android.annotation.SuppressLint("MissingPermission")
     fun start() {
@@ -50,6 +52,7 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
                 .setBufferSizeInBytes(maxOf(min, rate / 2 * 4)).build()
             record = r
             check(r.state == AudioRecord.STATE_INITIALIZED)
+            sessionId = r.audioSessionId
             r.startRecording()
             check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             val startMs = SystemClock.elapsedRealtime()

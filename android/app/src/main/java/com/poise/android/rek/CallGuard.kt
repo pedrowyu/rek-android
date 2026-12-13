@@ -1,0 +1,53 @@
+package com.poise.android.rek
+
+/**
+ * Protects the call app's microphone. Beta 03 kept REK's AudioRecord open while Discord joined a
+ * voice channel; on the user's Galaxy A54 Discord then stalled while connecting and friends could
+ * not hear the user. The guard makes REK step aside:
+ *  - when another app starts capturing (or the phone enters call mode), REK releases its
+ *    microphone and reopens only after a grace period, so the call app opens its input first;
+ *  - if the call app is reported silenced while REK captures, REK releases again with a longer
+ *    backoff and, after [maxSteals], stays off until the call app stops capturing.
+ * Friends hearing the user always wins over the recording. Pure logic, unit tested.
+ */
+class CallGuard(private val graceMs: Long = 2500, private val stealBackoffMs: Long = 10_000, private val maxSteals: Int = 3) {
+    companion object {
+        /** DEFAULT, MIC, CAMCORDER, VOICE_RECOGNITION, VOICE_COMMUNICATION, UNPROCESSED, VOICE_PERFORMANCE.
+         *  Excludes REMOTE_SUBMIX (REK's own internal audio) and system hotword listeners such as Bixby. */
+        val USER_SOURCES = setOf(0, 1, 5, 6, 7, 9, 10)
+    }
+    private var primed = false
+    private var known = emptySet<Int>()
+    var steals = 0
+        private set
+    var yields = 0
+        private set
+    /** True when REK gave up for this call; reopen only after other captures end. */
+    var blocked = false
+        private set
+
+    /**
+     * @param others other apps' active captures: session id to "silenced by Android" (null if unknown)
+     * @return time at which REK may reopen its microphone if it must release it now, else null
+     */
+    fun evaluate(now: Long, others: Map<Int, Boolean?>, micOpen: Boolean, enteredCall: Boolean): Long? {
+        val sessions = others.keys
+        if (!primed) { primed = true; known = sessions; return null }
+        val appeared = sessions.any { it !in known }
+        known = sessions
+        if (!micOpen) return null
+        if (others.values.any { it == true }) {
+            steals++
+            if (steals > maxSteals) { blocked = true; return Long.MAX_VALUE }
+            return now + stealBackoffMs
+        }
+        if (appeared || enteredCall) { yields++; return now + graceMs }
+        return null
+    }
+
+    /** Called while REK's mic is closed; true when a blocked guard may reopen. */
+    fun mayRelease(others: Map<Int, Boolean?>): Boolean {
+        if (blocked && others.isEmpty()) { blocked = false; steals = 0; return true }
+        return false
+    }
+}

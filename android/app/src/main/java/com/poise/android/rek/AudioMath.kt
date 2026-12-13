@@ -15,7 +15,7 @@ object AudioMath {
  * which produced audible gain steps ("pumping") at high gain; this version changes gain smoothly
  * and still guarantees no output sample exceeds [ceiling].
  */
-class MicGain(private val maxDb: Float, private val automatic: Boolean,
+class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
               sampleRate: Int = 48000, private val ceiling: Float = 0.95f, releaseMs: Float = 80f) {
     private var agcDb = 0f
     private var lastMakeup = Float.NaN

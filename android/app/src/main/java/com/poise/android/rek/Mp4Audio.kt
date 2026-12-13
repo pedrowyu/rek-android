@@ -39,19 +39,19 @@ object Mp4Audio {
         companion object { const val BLOCK = 65536 }
     }
     fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
-             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f) {
+             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f) {
         val audio = File(target.parentFile, target.name + ".aac.m4a")
         try {
             require(mic != null || internal != null)
             val voice = mic?.let { Pcm(it, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()) }
             try {
                 val game = internal?.let { Pcm(it, internalOffsetUs * rate / 1_000_000L, 0) }
-                try { encode(voice, game, rate, audio, voiceMix, gameMix) } finally { game?.close() }
+                try { encode(voice, game, rate, audio, voiceMix, gameMix, master) } finally { game?.close() }
             } finally { voice?.close() }
             mux(video, audio, target)
         } finally { audio.delete() }
     }
-    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float) {
+    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
         var started = false
@@ -81,7 +81,7 @@ object Mp4Audio {
                         for (j in 0 until n) {
                             val v = voice?.at(position + j) ?: 0
                             val g = game?.at(position + j) ?: 0
-                            b.putShort(MixMath.sample(v, g, voiceMix, gameMix))
+                            b.putShort(MixMath.sample(v, g, voiceMix, gameMix, master))
                         }
                         val pts = position * 1_000_000L / rate
                         codec.queueInputBuffer(i, 0, n * 2, pts, if (n == 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)

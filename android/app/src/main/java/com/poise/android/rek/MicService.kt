@@ -24,7 +24,8 @@ data class ProbeState(
     val finalizing: Boolean = false, val micMuted: Boolean = false, val report: String? = null,
     val micSource: String = "-", val micRestarts: Int = 0, val inCall: Boolean = false,
     val accessibility: Boolean = false, val micPaddedMs: Long = 0, val hasMic: Boolean = false,
-    val hasPlayback: Boolean = false
+    val hasPlayback: Boolean = false, val galleryUri: String? = null, val galleryStatus: String? = null,
+    val guardYields: Int = 0, val callBlocked: Boolean = false
 )
 
 class MicService : Service() {
@@ -36,6 +37,11 @@ class MicService : Service() {
         const val CHANNEL = "rek_recording"
         const val LIMIT_MS = 600_000L
         val state = MutableStateFlow(ProbeState())
+        /** Adjustable while recording: sensitivity applies live, levels apply when the MP4 is mixed. */
+        @Volatile var liveGain = 12f
+        @Volatile var voiceLevel = 1f
+        @Volatile var gameLevel = 0.65f
+        @Volatile var masterLevel = 1f
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -92,8 +98,11 @@ class MicService : Service() {
         val model = intent.getStringExtra("model") ?: "Off"
         val source = intent.getStringExtra("source")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264")
-        val voiceMix = intent.getFloatExtra("voiceMix", 1f)
-        val gameMix = intent.getFloatExtra("gameMix", 0.65f)
+        voiceLevel = intent.getFloatExtra("voiceMix", 1f)
+        gameLevel = intent.getFloatExtra("gameMix", 0.65f)
+        masterLevel = intent.getFloatExtra("masterMix", 1f)
+        liveGain = gain
+        val autoGallery = intent.getBooleanExtra("autoGallery", true)
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
         state.value = ProbeState(active = true, message = "Starting", hasMic = mic, hasPlayback = playback && data != null)
         try {
@@ -110,7 +119,7 @@ class MicService : Service() {
         } catch (e: Exception) {
             running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY
         }
-        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, voiceMix, gameMix) }, "REK capture").also {
+        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, autoGallery) }, "REK capture").also {
             it.priority = Thread.MAX_PRIORITY; it.start()
         }
         return START_NOT_STICKY
@@ -123,7 +132,7 @@ class MicService : Service() {
     }
 
     private fun capture(data: Intent?, micEnabled: Boolean, playbackEnabled: Boolean, preferredSource: String, model: String,
-                        gain: Float, agc: Boolean, settings: VideoSettings, voiceMix: Float, gameMix: Float) {
+                        gain: Float, agc: Boolean, settings: VideoSettings, autoGallery: Boolean) {
         var projection: MediaProjection? = null
         var screen: ScreenCapture? = null
         var playback: PlaybackCapture? = null
@@ -156,6 +165,10 @@ class MicService : Service() {
         var micStartMs = 0L
         var micPausedMs = 0L
         var reopenAt = -1L
+        val guard = CallGuard()
+        var wasInCall = false
+        var galleryUri: String? = null
+        var galleryStatus: String? = null
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
@@ -253,6 +266,7 @@ class MicService : Service() {
                                 val recorded = if (muted) zeros else frame
                                 rawWriter?.write(recorded)
                                 val filtered = denoiser?.processFrame(recorded) ?: recorded
+                                processor.maxDb = liveGain
                                 val processed = if (muted) zeros else processor.process(filtered)
                                 treatedWriter?.write(processed)
                                 aligner?.advance(frame.size.toLong())
@@ -279,6 +293,21 @@ class MicService : Service() {
                     val config = mic?.configuration()
                     silenced = mic?.silenced()
                     val inCall = manager.mode == AudioManager.MODE_IN_COMMUNICATION || manager.mode == AudioManager.MODE_IN_CALL
+                    // Call guard: let Discord/WhatsApp open the microphone first and never keep it silenced.
+                    if (m != null) {
+                        val ours = setOfNotNull(m.record?.audioSessionId, playback?.sessionId)
+                        val others = runCatching { manager.activeRecordingConfigurations }.getOrDefault(emptyList())
+                            .filter { it.clientAudioSessionId !in ours && it.clientAudioSource in CallGuard.USER_SOURCES }
+                            .associate { it.clientAudioSessionId to it.isClientSilenced }
+                        val release = guard.evaluate(now, others, m.record != null, inCall && !wasInCall)
+                        if (release != null) {
+                            val why = if (others.values.any { it == true }) "call app silenced" else "call app opened mic"
+                            diagnostic.note("guard: $why; REK mic released" + if (release == Long.MAX_VALUE) " until call ends" else " for ${release - now} ms")
+                            m.close(); pos = 0; reopenAt = release
+                            micStatus = if (release == Long.MAX_VALUE) "Off for this call (protecting call mic)" else "Waiting for call app"
+                        } else if (m.record == null && guard.mayRelease(others)) { reopenAt = now; micStatus = "Reconnecting" }
+                    }
+                    wasInCall = inCall
                     if (m != null && m.record != null && !paused && !muteWanted.get()) {
                         recovery.onSilenced(silenced == true, now, inCall)?.let { next ->
                             diagnostic.note("silenced during call; trying $next")
@@ -294,7 +323,8 @@ class MicService : Service() {
                         playbackStatus = playbackStatus, playbackDb = playback?.lastDb, micStatus = status, paused = paused,
                         screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
-                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled, hasPlayback = playback != null)
+                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled, hasPlayback = playback != null,
+                        guardYields = guard.yields + guard.steals, callBlocked = guard.blocked)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -315,11 +345,17 @@ class MicService : Service() {
                 if (saved || internal != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     try {
-                        Mp4Audio.join(screenFile, if (saved) treated else null, internal, rate, micOffset, delay, playback?.offsetUs ?: 0, final, voiceMix, gameMix)
+                        Mp4Audio.join(screenFile, if (saved) treated else null, internal, rate, micOffset, delay, playback?.offsetUs ?: 0, final, voiceLevel, gameLevel, masterLevel)
                         video = final; screenFile.delete()
                     } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
                 } else { video = screenFile; message = "Video saved without audio" }
             }
+            val finished = video
+            if (autoGallery && finished != null) {
+                try { galleryUri = GalleryExport.saveVideo(this, finished).toString(); galleryStatus = "saved" }
+                catch (e: Exception) { galleryStatus = "failed: " + e.javaClass.simpleName }
+            }
+            diagnostic.note("Call guard: ${guard.yields} yields, ${guard.steals} silenced-call releases, blocked=${guard.blocked}")
             recovery.log.forEach { diagnostic.note(it) }
             diagnostic.note("Mic padded total: ${(aligner?.padded ?: 0) * 1000 / rate} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: false}")
             diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
@@ -328,7 +364,7 @@ class MicService : Service() {
             main.post {
                 worker = null
                 state.value = last.copy(active = false, finalizing = false, paused = false, screenReady = false, message = message,
-                    raw = if (saved) raw else null, treated = if (saved) treated else null, internal = internal, video = video, micMuted = false, report = report,
+                    raw = if (saved) raw else null, treated = if (saved) treated else null, internal = internal, video = video, micMuted = false, report = report, galleryUri = galleryUri, galleryStatus = galleryStatus,
                     playbackStatus = if (playbackEnabled && data != null && internal == null) "Unavailable or no data" else playbackStatus)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             }

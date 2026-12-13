@@ -1,0 +1,39 @@
+package com.poise.android.rek
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class CallGuardTest {
+    @Test fun capturesAlreadyRunningAtStartDoNotTriggerYield() {
+        val g = CallGuard()
+        assertNull(g.evaluate(0, mapOf(7 to false), micOpen = true, enteredCall = false))
+        assertNull(g.evaluate(250, mapOf(7 to false), micOpen = true, enteredCall = false))
+    }
+
+    @Test fun yieldsWhenCallAppOpensMicOrCallStarts() {
+        val g = CallGuard(graceMs = 2500)
+        g.evaluate(0, emptyMap(), true, false)
+        assertEquals(1250L + 2500, g.evaluate(1250, mapOf(42 to false), micOpen = true, enteredCall = false))
+        assertNull(g.evaluate(1500, mapOf(42 to false), micOpen = false, enteredCall = false))
+        val h = CallGuard(graceMs = 2500)
+        h.evaluate(0, emptyMap(), true, false)
+        assertEquals(100L + 2500, h.evaluate(100, emptyMap(), micOpen = true, enteredCall = true))
+    }
+
+    @Test fun releasesWhenCallAppIsSilencedThenBlocksUntilCallEnds() {
+        val g = CallGuard(stealBackoffMs = 10_000, maxSteals = 2)
+        g.evaluate(0, mapOf(42 to false), true, false)
+        assertEquals(10_100L, g.evaluate(100, mapOf(42 to true), true, false))
+        assertEquals(20_200L, g.evaluate(10_200, mapOf(42 to true), true, false))
+        assertEquals(Long.MAX_VALUE, g.evaluate(20_300, mapOf(42 to true), true, false))
+        assertTrue(g.blocked)
+        assertFalse(g.mayRelease(mapOf(42 to false)))
+        assertTrue(g.mayRelease(emptyMap()))
+        assertFalse(g.blocked)
+    }
+
+    @Test fun masterVolumeScalesMix() {
+        assertEquals(5000, MixMath.sample(10000, 0, 1f, 1f, 0.5f).toInt())
+        assertEquals(0, MixMath.sample(10000, 9000, 1f, 1f, 0f).toInt())
+    }
+}
