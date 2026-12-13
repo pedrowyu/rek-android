@@ -13,6 +13,8 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
     private var worker: Thread? = null
     private var record: AudioRecord? = null
     @Volatile private var valid = false
+    @Volatile var lastDb: Float? = null
+        private set
     @Volatile var offsetUs = 0L
         private set
 
@@ -43,7 +45,7 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
                         while (running.get()) {
                             val n = r.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
                             if (n < 0) break
-                            if (n > 0) { writer.write(if (n == buffer.size) buffer else buffer.copyOf(n)); samples += n }
+                            if (n > 0) { val frame = if (n == buffer.size) buffer else buffer.copyOf(n); lastDb = AudioMath.db(AudioMath.rms(frame)); writer.write(frame); samples += n }
                             else Thread.sleep(5)
                         }
                         valid = samples > 0

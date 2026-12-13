@@ -25,17 +25,17 @@ object Mp4Audio {
         override fun close() = input.close()
     }
     fun join(video: File, mic: File, internal: File?, rate: Int, micOffsetUs: Long,
-             delaySamples: Int, internalOffsetUs: Long, target: File) {
+             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f) {
         val audio = File(target.parentFile, target.name + ".aac.m4a")
         try {
             Pcm(mic, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()).use { voice ->
                 val game = internal?.let { Pcm(it, internalOffsetUs * rate / 1_000_000L, 0) }
-                try { encode(voice, game, rate, audio) } finally { game?.close() }
+                try { encode(voice, game, rate, audio, voiceMix, gameMix) } finally { game?.close() }
             }
             mux(video, audio, target)
         } finally { audio.delete() }
     }
-    private fun encode(voice: Pcm, game: Pcm?, rate: Int, file: File) {
+    private fun encode(voice: Pcm, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
         var started = false
@@ -65,7 +65,7 @@ object Mp4Audio {
                         for (j in 0 until n) {
                             val v = voice.at(position + j)
                             val g = game?.at(position + j) ?: 0
-                            b.putShort((v + g * 0.65f).toInt().coerceIn(-32767,32767).toShort())
+                            b.putShort(MixMath.sample(v, g, voiceMix, gameMix))
                         }
                         val pts = position * 1_000_000L / rate
                         codec.queueInputBuffer(i, 0, n * 2, pts, if (n == 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)

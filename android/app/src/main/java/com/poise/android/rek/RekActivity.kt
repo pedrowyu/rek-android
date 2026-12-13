@@ -18,22 +18,35 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.Alignment
+import com.poise.android.R
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 class RekActivity : ComponentActivity() {
     private var screen by mutableStateOf(true)
+    private var playbackEnabled by mutableStateOf(true)
+    private var edge by mutableStateOf(1920)
+    private var fps by mutableStateOf(30)
+    private var bitrate by mutableStateOf(8)
+    private var voiceMix by mutableStateOf(1f)
+    private var gameMix by mutableStateOf(0.65f)
+    private var source by mutableStateOf("MIC")
     private val projectionPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) launchCapture(result.data)
         else permissionError = t("Captura de tela cancelada.", "Screen capture cancelled.")
     }
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
-    private var model by mutableStateOf("DF3")
-    private var unprocessed by mutableStateOf(false)
+    private var model by mutableStateOf("Off")
     private var permissionError by mutableStateOf("")
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
@@ -45,20 +58,42 @@ class RekActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.BLACK
+        window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
             val cyan = Color(0xFF00E7EE)
             MaterialTheme(colorScheme = darkColorScheme(primary = cyan, background = Color.Black, surface = Color(0xFF15171D))) {
                 Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("REK", style = MaterialTheme.typography.headlineLarge, color = cyan)
-                    Text(t("Tela + áudio · Alpha 02", "Screen + audio · Alpha 02"))
+                    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF1018CE), Color(0xFF0055EF), Color(0xFF00A9EF))), RoundedCornerShape(20.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(64.dp))
+                        Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
+                            Text("Record. Relive. Repeat.", color = Color.White) }
+                    }
+                    Text(t("Gravador de tela · Alpha 06", "Screen recorder · Alpha 06"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
-                    Row { Checkbox(screen, { screen = it }, enabled = !s.active); Text(t("Gravar tela (30 FPS)", "Record screen (30 FPS)"), Modifier.padding(top = 12.dp)) }
+                    Row { Checkbox(screen, { screen = it }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
+                    if (screen) {
+                        Text(t("Resolução (lado maior)", "Resolution (long edge)"), style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(1280, 1920, 2400).forEach { n -> FilterChip(edge == n, { edge = n }, { Text("$n px") }, enabled = !s.active) } }
+                        Text(t("Quadros por segundo", "Frames per second"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(24, 30, 60).forEach { n -> FilterChip(fps == n, { fps = n }, { Text("$n FPS") }, enabled = !s.active) } }
+                        Text(t("Bitrate: ", "Bitrate: ") + "$bitrate Mbps")
+                        Slider(bitrate.toFloat(), { bitrate = it.toInt() }, enabled = !s.active, valueRange = 2f..24f, steps = 21)
+                        Row { Checkbox(playbackEnabled, { playbackEnabled = it }, enabled = !s.active); Text(t("Áudio interno permitido", "Allowed internal audio"), Modifier.padding(top = 12.dp)) }
+                        Text(t("Mixer · voz: ", "Mixer · voice: ") + "${(voiceMix * 100).toInt()}%")
+                        Slider(voiceMix, { voiceMix = it }, enabled = !s.active)
+                        if (playbackEnabled) { Text(t("Mixer · jogo/mídia: ", "Mixer · game/media: ") + "${(gameMix * 100).toInt()}%"); Slider(gameMix, { gameMix = it }, enabled = !s.active) }
+                    }
+                    Divider()
+                    Text(t("REK Voice", "REK Voice"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Ganho máximo: ", "Maximum gain: ") + "+${gain.toInt()} dB")
                     Slider(value = gain, onValueChange = { gain = it }, valueRange = 0f..30f, enabled = !s.active)
                     Row { Checkbox(agc, { agc = it }, enabled = !s.active); Text(t("Ganho automático", "Automatic gain"), Modifier.padding(top = 12.dp)) }
-                    Row { Checkbox(unprocessed, { unprocessed = it }, enabled = !s.active); Text(t("Fonte UNPROCESSED (experimental)", "UNPROCESSED source (experimental)"), Modifier.padding(top = 12.dp)) }
+                    Text(t("Fonte de microfone", "Microphone source"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { listOf("MIC", "UNPROCESSED", "VOICE_RECOGNITION").forEach { option -> FilterChip(source == option, { source = option }, { Text(if (option == "VOICE_RECOGNITION") "VR" else option) }, enabled = !s.active) } }
+                    Text(t("VR = reconhecimento de voz; não é a voz remota da chamada.", "VR = voice recognition; not remote call audio."))
                     Text(t("Modelo de isolamento", "Isolation model"))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Off", "DF3", "GTCRN").forEach { option ->
@@ -74,6 +109,10 @@ class RekActivity : ComponentActivity() {
                             LinearProgressIndicator(progress = ((s.outputDb + 60f) / 60f).coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
                             Text(t("Rota: ", "Route: ") + s.route)
                             Text(t("Silenciado pelo Android: ", "Silenced by Android: ") + when(s.silenced) { true -> t("Sim", "Yes"); false -> t("Não", "No"); null -> t("Desconhecido", "Unknown") })
+                            Text(t("Modo de áudio: ", "Audio mode: ") + s.audioMode)
+                            Text(t("Áudio interno: ", "Internal audio: ") + s.playbackStatus)
+                            if (s.playbackDb != null) Text("%.1f dBFS".format(s.playbackDb))
+                            if (s.silenced == true) Text(t("O sistema silenciou a entrada; ganho não recupera áudio ausente.", "Android muted the input; gain cannot restore missing audio."), color = MaterialTheme.colorScheme.error)
                             Text("${s.seconds}s · ${s.message}")
                         }
                     }
@@ -111,7 +150,7 @@ class RekActivity : ComponentActivity() {
     private fun launchCapture(data: Intent?) {
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
-                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("unprocessed", unprocessed))
+                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("edge", edge).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {
