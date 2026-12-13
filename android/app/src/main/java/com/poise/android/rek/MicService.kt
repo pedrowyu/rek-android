@@ -202,6 +202,9 @@ class MicService : Service() {
         var shellLabel: String? = null
         var shellMicDb = -120f
         var shellCallDb: Float? = null
+        val pullRunning = AtomicBoolean(false)
+        var puller: Thread? = null
+        var pullError: String? = null
         fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
@@ -227,21 +230,39 @@ class MicService : Service() {
                     else {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
-                        val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND
-                        val mp = mf?.let { ParcelFileDescriptor.open(it, mode) }
-                        val cp = cf?.let { ParcelFileDescriptor.open(it, mode) }
-                        val result = try { sh.start(mp, cp, MicCapture.sourceId(preferredSource), rate) } catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName }
-                        runCatching { mp?.close() }; runCatching { cp?.close() }
+                        val result = try { sh.start(MicCapture.sourceId(preferredSource), rate, mf != null, cf != null) }
+                            catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName + ": " + (e.message ?: "").replace(';', ',').replace('=', ':') }
                         diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
                         val r = kv(result)
                         shellMicStartNs = r["micStartNs"]?.toLongOrNull() ?: 0
                         shellCallStartNs = r["callStartNs"]?.toLongOrNull() ?: 0
                         if (shellMicStartNs > 0) shellMicFile = mf else mf?.delete()
                         if (shellCallStartNs > 0) shellCallFile = cf else cf?.delete()
-                        if (shellMicStartNs > 0 || shellCallStartNs > 0) { shell = sh; shellLink = sh }
+                        if (shellMicStartNs > 0 || shellCallStartNs > 0) {
+                            shell = sh; shellLink = sh
+                            val targets = arrayOf(shellMicFile, shellCallFile)
+                            pullRunning.set(true)
+                            puller = Thread({
+                                val outs = targets.map { f -> f?.let { java.io.FileOutputStream(it, true) } }
+                                fun pull(): Boolean {
+                                    var got = false
+                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) { o.write(b); got = true } } }
+                                    return got
+                                }
+                                try {
+                                    while (pullRunning.get()) if (!pull()) Thread.sleep(20)
+                                    var guard = 0
+                                    while (pull() && guard++ < 2000) Unit
+                                } catch (e: Exception) { pullError = e.javaClass.simpleName }
+                                finally { outs.forEach { runCatching { it?.close() } } }
+                            }, "REK shizuku pull").also { it.start() }
+                        }
+                        val why = listOf(r["envError"], r["micError"], r["callError"], r["error"]).firstOrNull { !it.isNullOrBlank() }
                         shellLabel = when {
                             shellMicStartNs > 0 && shellCallStartNs > 0 -> if (r["voiceComm"] == "true") "mic + call" else "mic + game"
-                            shellMicStartNs > 0 -> "mic"; shellCallStartNs > 0 -> "call"; else -> "failed"
+                            shellMicStartNs > 0 -> "mic" + (r["callError"]?.takeIf { it.isNotBlank() }?.let { " (call: ${it.take(60)})" } ?: "")
+                            shellCallStartNs > 0 -> "call" + (r["micError"]?.takeIf { it.isNotBlank() }?.let { " (mic: ${it.take(60)})" } ?: "")
+                            else -> "failed: " + (why?.take(90) ?: "unknown")
                         }
                     }
                 }
@@ -435,7 +456,9 @@ class MicService : Service() {
             val sh = shell
             if (sh != null) {
                 val summary = runCatching { sh.stop() }.getOrElse { "stop failed: " + it.javaClass.simpleName }
-                diagnostic.note("Shizuku stop: $summary")
+                pullRunning.set(false)
+                runCatching { puller?.join(5000) }
+                diagnostic.note("Shizuku stop: $summary" + (pullError?.let { " | pull error: $it" } ?: ""))
                 val screenNs = screen?.startedNs ?: 0L
                 shellCallFile?.let { f ->
                     WavFiles.patch(f, rate)

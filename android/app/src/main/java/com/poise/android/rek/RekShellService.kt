@@ -10,7 +10,6 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import java.io.OutputStream
@@ -43,26 +42,29 @@ class RekShellService() : IRekShell.Stub() {
     private var call: ShellStream? = null
     private var policy: Any? = null
     private var policyClass: Class<*>? = null
+    private val queues = arrayOf(ByteQueue(), ByteQueue())
 
     private fun note(text: String) { synchronized(log) { if (log.size < 30) log.add(text.replace(';', ',').replace('=', ':')) } }
 
     @Synchronized
-    override fun start(micPfd: ParcelFileDescriptor?, callPfd: ParcelFileDescriptor?, micSource: Int, rate: Int): String {
+    override fun start(micSource: Int, rate: Int, wantMic: Boolean, wantCall: Boolean): String {
         stopStreams()
-        val context = ctx ?: ShellEnv.prepare(base, ::note).also { ctx = it }
+        queues.forEach { it.clear() }
+        val context = try { ctx ?: ShellEnv.prepare(base, ::note).also { ctx = it } }
+            catch (t: Throwable) { return "ok=0;envError=${describe(t)};uid=${Process.myUid()}" }
         var micError = ""
         var callError = ""
-        if (micPfd != null) {
+        if (wantMic) {
             try {
                 val record = micRecord(context, micSource, rate)
-                mic = ShellStream("mic", record, ParcelFileDescriptor.AutoCloseOutputStream(micPfd), 1, rate).also { it.start() }
-            } catch (t: Throwable) { micError = describe(t); runCatching { micPfd.close() } }
+                mic = ShellStream("mic", record, queues[0], 1, rate).also { it.start() }
+            } catch (t: Throwable) { micError = describe(t) }
         }
-        if (callPfd != null) {
+        if (wantCall) {
             try {
                 val record = callRecord(context, rate)
-                call = ShellStream("call", record, ParcelFileDescriptor.AutoCloseOutputStream(callPfd), 2, rate).also { it.start() }
-            } catch (t: Throwable) { callError = describe(t); unregisterPolicy(); runCatching { callPfd.close() } }
+                call = ShellStream("call", record, queues[1], 2, rate).also { it.start() }
+            } catch (t: Throwable) { callError = describe(t); unregisterPolicy() }
         }
         return "ok=${if (mic != null || call != null) 1 else 0};uid=${Process.myUid()};sdk=${Build.VERSION.SDK_INT}" +
             ";micStartNs=${mic?.startNs ?: 0};callStartNs=${call?.startNs ?: 0}" +
@@ -72,13 +74,16 @@ class RekShellService() : IRekShell.Stub() {
     @Synchronized override fun stop(): String {
         val summary = "micSamples=${mic?.samples ?: 0};callSamples=${call?.samples ?: 0}" +
             ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0}" +
-            ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};callSignal=${call?.hadSignal ?: false}"
+            ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};callSignal=${call?.hadSignal ?: false}" +
+            ";micDropped=${queues[0].dropped};callDropped=${queues[1].dropped}"
         stopStreams()
         return summary + ";log=" + synchronized(log) { log.joinToString(" | ") }
     }
 
     override fun status(): String = String.format(Locale.US, "micDb=%.1f;callDb=%.1f;mic=%b;call=%b",
         mic?.lastDb ?: -120f, call?.lastDb ?: -120f, mic != null, call != null)
+
+    override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
     override fun setPaused(paused: Boolean) { mic?.setPaused(paused); call?.setPaused(paused) }
     override fun setMicMuted(muted: Boolean) { mic?.muted = muted }
@@ -170,6 +175,35 @@ class RekShellService() : IRekShell.Stub() {
             AudioManager::class.java.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", policyClass).apply { isAccessible = true }.invoke(null, p)
         }.onFailure { note("unregister policy failed: ${describe(it)}") }
     }
+}
+
+/** In-memory PCM buffer the app drains over Binder. Capped at ~60 s per stream to bound memory. */
+internal class ByteQueue : OutputStream() {
+    private var data = ByteArray(1 shl 16)
+    private var start = 0
+    private var end = 0
+    @Volatile var dropped = 0L
+        private set
+    @Synchronized fun clear() { start = 0; end = 0; dropped = 0 }
+    @Synchronized override fun write(b: Int) { write(byteArrayOf(b.toByte()), 0, 1) }
+    @Synchronized override fun write(b: ByteArray, off: Int, len: Int) {
+        if (end - start + len > LIMIT) { val drop = end - start + len - LIMIT; start += drop.coerceAtMost(end - start); dropped += drop }
+        if (end + len > data.size) {
+            val size = end - start
+            val next = if (size + len > data.size / 2) ByteArray(maxOf(data.size * 2, size + len)) else data
+            System.arraycopy(data, start, next, 0, size)
+            data = next; start = 0; end = size
+        }
+        System.arraycopy(b, off, data, end, len); end += len
+    }
+    @Synchronized fun drain(max: Int): ByteArray {
+        val n = minOf(max, end - start) and 1.inv()
+        val out = data.copyOfRange(start, start + n)
+        start += n
+        if (start == end) { start = 0; end = 0 }
+        return out
+    }
+    companion object { const val LIMIT = 48000 * 2 * 60 }
 }
 
 /** Writes one capture to a 16-bit mono PCM stream, padded with silence to stay on the timeline. */

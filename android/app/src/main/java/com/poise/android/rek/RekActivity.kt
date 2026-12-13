@@ -142,7 +142,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 10", Rek.Sky)
+            Badge("BETA 11", Rek.Sky)
         }
     }
 
@@ -190,7 +190,9 @@ class RekActivity : ComponentActivity() {
                 when { s.micMuted -> t("mutada", "muted"); s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
                        s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null })
             if (s.hasPlayback) Meter(if (s.shizuku?.contains("call") == true) t("Jogo + call", "Game + call") else t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
-            s.shizuku?.let { Badge("Shizuku: $it", if (it == "failed" || it == "unavailable") Rek.Amber else Rek.Green) }
+            s.shizuku?.let { label ->
+                val bad = label.startsWith("failed") || label == "unavailable"
+                if (bad) Text("Shizuku: $label", color = Rek.Amber, fontSize = 12.sp) else Badge("Shizuku: $label", Rek.Green) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.inCall) Badge(t("Call detectada", "Call detected"), Rek.Cyan)
                 if (s.inCall) Badge(if (s.accessibility) "REK Control ✓" else t("REK Control desligado", "REK Control off"), if (s.accessibility) Rek.Green else Rek.Amber)

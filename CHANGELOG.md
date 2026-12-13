@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta11 (compiled in CI; not validated on device)
+- Beta 10 test: Shizuku connected but both shell captures failed to start ("Shizuku: failed"). Likely cause: the app passed file descriptors of files in its private storage to the shell process, which SELinux may refuse.
+- Shell audio now stays in memory in the shell process and the app drains it over Binder every 20 ms into WAV files; no file descriptors cross processes.
+- Shell environment errors are caught and returned; the live card shows the exact Shizuku failure reason.
+
 ## 0.1.0-beta10 (compiled in CI; not validated on device)
 - Beta 09 test (A54): no source delivered the user's voice during the Discord call, with or without the USB headset. Ordinary apps are blocked there on this phone.
 - New optional advanced mode with Shizuku (user-started through Wireless debugging; ADB shell permissions; no root, Knox untouched):
