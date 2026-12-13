@@ -1,4 +1,4 @@
-name: Poise baseline build
+name: Import Poise and build baseline
 
 on:
   push:
@@ -11,35 +11,87 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: rek-baseline-main
+  cancel-in-progress: false
+
 jobs:
-  baseline:
+  import:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.vendor.outputs.commit }}
     steps:
-      - name: Checkout REK
-        uses: actions/checkout@v4
-      - name: Checkout pinned Poise baseline
+      - name: Checkout REK main
         uses: actions/checkout@v4
         with:
-          repository: chabandou/poise-android
-          ref: 2014cd0d06b2effa24b1ab1c95013f785f38dc80
-          path: baseline
+          ref: main
+      - name: Import original source only if absent
+        id: vendor
+        env:
+          UPSTREAM_COMMIT: 2014cd0d06b2effa24b1ab1c95013f785f38dc80
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d android ]]; then
+            upstream_dir="$RUNNER_TEMP/poise-upstream"
+            git init -q "$upstream_dir"
+            git -C "$upstream_dir" remote add origin https://github.com/chabandou/poise-android.git
+            git -C "$upstream_dir" fetch --depth=1 origin "$UPSTREAM_COMMIT"
+            git -C "$upstream_dir" checkout --detach FETCH_HEAD
+            test "$(git -C "$upstream_dir" rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+            mkdir android
+            git -C "$upstream_dir" archive HEAD | tar -x -C android
+            git add -f -- android
+            expected="$(git -C "$upstream_dir" rev-parse 'HEAD^{tree}')"
+            actual="$(git write-tree --prefix=android/)"
+            test "$actual" = "$expected"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Vendor exact Poise Android source and models at $UPSTREAM_COMMIT"
+            git push origin HEAD:refs/heads/main
+          fi
+          test -s android/app/src/main/assets/df3.weights
+          test -s android/app/src/main/assets/gtcrn.weights
+          test -s android/gradle/wrapper/gradle-wrapper.jar
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    needs: import
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout imported source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.import.outputs.commit }}
           persist-credentials: false
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Install Android build dependencies
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
+      - name: Install required SDK packages using runner SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager_bin"
+          "$sdkmanager_bin" "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
       - name: Build original Poise and run unit tests
-        working-directory: baseline
+        working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug testDebugUnitTest
       - name: Upload reference APK (not REK)
         uses: actions/upload-artifact@v4
         with:
           name: poise-baseline-debug-not-rek
-          path: baseline/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
