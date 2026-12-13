@@ -1,76 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-
-    <!-- Required for audio capture -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    
-    <!-- Required for foreground service -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    
-    <!-- Post notifications (Android 13+) -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- The rising taps as the dial lights up (Android 11+); every other haptic needs none -->
-    <uses-permission android:name="android.permission.VIBRATE" />
-
-    <!-- Lets Settings ask to lift battery limits so a session survives the screen turning off -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <!-- The daily update check (UpdateCheckService): GitHub's latest release, and nothing else -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Lets the check wait for a connection (Android 14+ requires it for that) -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Keeps that check scheduled after a restart -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- Back swipes on Android 14+ preview the way back (see PredictiveBackHandler in MainScreen) -->
-    <application
-        android:allowBackup="true"
-        android:enableOnBackInvokedCallback="true"
-        android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
-        android:localeConfig="@xml/locales_config"
-        android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.PoiseAndroid"
-        tools:targetApi="34">
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:theme="@style/Theme.PoiseAndroid">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <application android:allowBackup="false" android:label="REK"
+        android:icon="@drawable/rek_icon" android:supportsRtl="true"
+        android:theme="@style/Theme.PoiseAndroid">
+        <activity android:name=".rek.RekActivity" android:exported="true">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-
-        <!-- Audio capture foreground service -->
-        <service
-            android:name=".service.AudioCaptureService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
-        <!-- Quick Settings tile to start and stop Poise -->
-        <service
-            android:name=".service.PoiseTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_wave"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-        </service>
-
-        <service
-            android:name=".service.UpdateCheckService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
-
+        <service android:name=".rek.MicService" android:exported="false"
+            android:foregroundServiceType="microphone"/>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/rek_paths"/>
+        </provider>
     </application>
-
 </manifest>

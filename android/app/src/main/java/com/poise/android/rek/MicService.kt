@@ -1,0 +1,136 @@
+package com.poise.android.rek
+
+import android.app.*
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.*
+import android.os.*
+import androidx.core.app.NotificationCompat
+import com.poise.android.R
+import com.poise.android.audio.*
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+
+data class ProbeState(
+    val active: Boolean = false, val inputDb: Float = -120f, val outputDb: Float = -120f,
+    val route: String = "-", val silenced: Boolean? = null, val seconds: Long = 0,
+    val message: String = "Idle", val raw: File? = null, val treated: File? = null
+)
+
+class MicService : Service() {
+    companion object {
+        const val START = "rek.mic.START"
+        const val STOP = "rek.mic.STOP"
+        const val CHANNEL = "rek_recording"
+        val state = MutableStateFlow(ProbeState())
+    }
+    private val running = AtomicBoolean(false)
+    private var worker: Thread? = null
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) { running.set(false); return START_NOT_STICKY }
+        if (intent?.action != START || worker != null) return START_NOT_STICKY
+        if (!running.compareAndSet(false, true)) return START_NOT_STICKY
+        val gain = intent.getFloatExtra("gain", 12f)
+        val automatic = intent.getBooleanExtra("agc", true)
+        val model = intent.getStringExtra("model") ?: "Off"
+        val source = if (intent.getBooleanExtra("unprocessed", false)) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
+        state.value = ProbeState(active = true, message = "Starting")
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "REK recording", NotificationManager.IMPORTANCE_LOW))
+            val stop = PendingIntent.getService(this, 1, Intent(this, MicService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(this, 2, Intent(this, RekActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val notification = NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_wave).setContentTitle("REK • Microphone test")
+                .setContentText("Recording microphone / Gravando microfone")
+                .setOngoing(true).setContentIntent(open)
+                .addAction(R.drawable.ic_stop, "Stop / Parar", stop).build()
+            if (Build.VERSION.SDK_INT >= 30) startForeground(2301, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else startForeground(2301, notification)
+        } catch (e: Exception) {
+            running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY
+        }
+        worker = Thread({ capture(gain, automatic, model, source) }, "REK microphone").also { it.start() }
+        return START_NOT_STICKY
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun capture(gain: Float, automatic: Boolean, model: String, source: Int) {
+        var record: AudioRecord? = null
+        var denoiser: Denoiser? = null
+        var rawWriter: WavWriter? = null
+        var treatedWriter: WavWriter? = null
+        var raw: File? = null
+        var treated: File? = null
+        var count = 0L
+        var message = "Saved"
+        val handler = Handler(Looper.getMainLooper())
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            denoiser = when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null }
+            val rate = denoiser?.sampleRate ?: 48000
+            val size = denoiser?.frameSize ?: 480
+            val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+            check(min > 0) { "Audio format unavailable" }
+            val r = AudioRecord.Builder().setAudioSource(source)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+                .setBufferSizeInBytes(maxOf(min, size * 4 * 8)).build()
+            record = r
+            check(r.state == AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
+            val dir = File(filesDir, "recordings").apply { mkdirs() }
+            val id = System.currentTimeMillis()
+            val rawFile = File(dir, "${id}_original.wav")
+            val treatedFile = File(dir, "${id}_treated.wav")
+            raw = rawFile; treated = treatedFile
+            val w1 = WavWriter(rawFile, rate); rawWriter = w1
+            val w2 = WavWriter(treatedFile, rate); treatedWriter = w2
+            val processor = MicGain(gain, automatic)
+            val frame = FloatArray(size)
+            r.startRecording()
+            check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone could not start" }
+            var nextUpdate = 0L
+            while (running.get() && count < rate * 600L) {
+                var pos = 0
+                while (pos < size && running.get()) {
+                    val n = r.read(frame, pos, size - pos, AudioRecord.READ_BLOCKING)
+                    check(n > 0) { "AudioRecord read error $n" }
+                    pos += n
+                }
+                if (pos != size) break
+                val inputDb = AudioMath.db(AudioMath.rms(frame))
+                w1.write(frame)
+                val filtered = denoiser?.processFrame(frame) ?: frame
+                val output = processor.process(filtered)
+                w2.write(output)
+                count += size
+                val now = SystemClock.elapsedRealtime()
+                if (now >= nextUpdate) {
+                    val config = r.activeRecordingConfiguration
+                    val device = config?.audioDevice ?: r.routedDevice
+                    state.value = ProbeState(true, inputDb, AudioMath.db(AudioMath.rms(output)),
+                        device?.productName?.toString() ?: "Unknown", config?.isClientSilenced,
+                        count / rate, "Recording")
+                    nextUpdate = now + 250
+                }
+            }
+        } catch (e: Exception) {
+            message = "Capture failed: " + (e.message ?: e.javaClass.simpleName)
+        } finally {
+            running.set(false)
+            runCatching { record?.stop() }; runCatching { record?.release() }; runCatching { denoiser?.close() }
+            val ok1 = runCatching { rawWriter?.close() }.isSuccess
+            val ok2 = runCatching { treatedWriter?.close() }.isSuccess
+            val saved = count > 0 && ok1 && ok2
+            if (!saved) { raw?.delete(); treated?.delete(); if (!ok1 || !ok2) message = "File finalization failed" }
+            val last = state.value
+            handler.post {
+                worker = null
+                state.value = last.copy(active = false, message = message, raw = if (saved) raw else null, treated = if (saved) treated else null)
+                stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+            }
+        }
+    }
+    override fun onDestroy() { running.set(false); super.onDestroy() }
+}

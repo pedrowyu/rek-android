@@ -15,12 +15,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.poise.android"
+        applicationId = "com.rek.android"
         minSdk = 29  // Android 10+ required for AudioPlaybackCapture
         targetSdk = 34
         // Bump both for each release and tag it v<versionName>: the update check compares the tag
-        versionCode = 3
-        versionName = "1.5.0"
+        versionCode = 1
+        versionName = "0.1.0-alpha01"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
