@@ -76,7 +76,7 @@ class RekActivity : ComponentActivity() {
                         Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
                             Text("Record. Relive. Repeat.", color = Color.White) }
                     }
-                    Text(t("Gravador de tela · Beta 01", "Screen recorder · Beta 01"), style = MaterialTheme.typography.titleLarge)
+                    Text(t("Gravador de tela · Beta 02", "Screen recorder · Beta 02"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
                     Row { Checkbox(screen, { screen = it; if (!it) micEnabled = true }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
                     Row { Checkbox(micEnabled, { micEnabled = it }, enabled = !s.active && screen); Text(t("Capturar microfone", "Capture microphone"), Modifier.padding(top = 12.dp)) }
@@ -124,14 +124,17 @@ class RekActivity : ComponentActivity() {
                             if (s.playbackDb != null) Text("%.1f dBFS".format(s.playbackDb))
                             if (s.silenced == true) Text(t("O sistema silenciou a entrada; ganho não recupera áudio ausente.", "Android muted the input; gain cannot restore missing audio."), color = MaterialTheme.colorScheme.error)
                             Text(t("Microfone: ", "Microphone: ") + s.micStatus)
+                            if (s.micMuted) Text(t("Voz silenciada apenas na gravação; a call não foi alterada.", "Voice muted in recording only; call unchanged."))
                             Text("${s.seconds}s · ${s.message}")
                         }
                     }
                     if (permissionError.isNotEmpty()) Text(permissionError, color = MaterialTheme.colorScheme.error)
                     Button(onClick = { if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest() },
                         modifier = Modifier.fillMaxWidth(), enabled = !s.finalizing) { Text(if (s.finalizing) t("Salvando", "Saving") else if (s.active) t("Parar gravação", "Stop recording") else t("Iniciar gravação", "Start recording")) }
+                    if (s.active && !s.finalizing && s.micStatus != "Off") OutlinedButton(onClick = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }, modifier = Modifier.fillMaxWidth()) { Text(if (s.micMuted) t("Reativar voz na gravação", "Unmute recording mic") else t("Silenciar voz na gravação", "Mute recording mic")) }
                     if (s.active && s.screenReady && !s.finalizing) OutlinedButton(onClick = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.PAUSE)) }, modifier = Modifier.fillMaxWidth()) { Text(if (s.paused) t("Continuar", "Resume") else t("Pausar", "Pause")) }
                     if (!s.active) {
+                        s.report?.let { report -> OutlinedButton(onClick = { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) }, modifier = Modifier.fillMaxWidth()) { Text(t("Enviar diagnóstico da call", "Share call diagnostic")) } }
                         s.video?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar vídeo MP4", "Share MP4 video")) } }
                         s.internal?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar áudio interno WAV", "Share internal audio WAV")) } }
                         s.raw?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar original WAV", "Share original WAV")) } }

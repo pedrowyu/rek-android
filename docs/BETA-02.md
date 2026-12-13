@@ -1,0 +1,5 @@
+# Beta 02 — Call diagnostics and recording controls
+
+Adds recording-only microphone mute, in-app, notification and movable floating controls. No outgoing call mute, volume, routing or accessibility changes. Muted microphone frames are replaced with zero in both WAV outputs; capture stays open. AI can have a short model delay at transitions; not a guarantee of exact sample-level privacy or timing. Diagnostic sharing is manual, includes aggregate input/output RMS, reported system silencing, audio mode, route type and permitted playback level; no recordings or chat contents included. It cannot identify whether a remote friend's voice is present. Test with participants' knowledge. Android playback capture is restricted to permitted media/game/unknown usage; ordinary app microphone sharing may be silenced by system policy. See https://developer.android.com/media/platform/sharing-audio-input and https://developer.android.com/media/platform/av-capture.
+
+Beta 01 pause/stop, H264/HEVC, resolution presets retained. Real-device call compatibility and compile not yet verified. Gallery, facecam, instant replay and final artwork remain pending.
