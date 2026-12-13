@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PlaybackCapture(private val projection: MediaProjection, private val rate: Int,
                       private val file: File, private val videoStartNs: Long) {
     private val running = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
+    fun setPaused(value: Boolean) { paused.set(value) }
     private var worker: Thread? = null
     private var record: AudioRecord? = null
     @Volatile private var valid = false
@@ -45,7 +47,7 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
                         while (running.get()) {
                             val n = r.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
                             if (n < 0) break
-                            if (n > 0) { val frame = if (n == buffer.size) buffer else buffer.copyOf(n); lastDb = AudioMath.db(AudioMath.rms(frame)); writer.write(frame); samples += n }
+                            if (n > 0) { val frame = if (n == buffer.size) buffer else buffer.copyOf(n); lastDb = AudioMath.db(AudioMath.rms(frame)); if (!paused.get()) { writer.write(frame); samples += n } }
                             else Thread.sleep(5)
                         }
                         valid = samples > 0

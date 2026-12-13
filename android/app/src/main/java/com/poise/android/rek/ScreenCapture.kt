@@ -14,7 +14,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 
 /** A single user-authorized projection; no system volume or routing changes. */
-data class VideoSettings(val resolution: Int = 1080, val fps: Int = 30, val bitrateMbps: Int = 8)
+data class VideoSettings(val resolution: Int = 1080, val fps: Int = 30, val bitrateMbps: Int = 8, val codec: String = "H264")
 
 class ScreenCapture(private val context: Context, private val projection: MediaProjection, private val file: File, private val settings: VideoSettings = VideoSettings()) {
     private var recorder: MediaRecorder? = null
@@ -29,18 +29,19 @@ class ScreenCapture(private val context: Context, private val projection: MediaP
         context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(metrics)
         val (w, h) = VideoResolution.dimensions(metrics.widthPixels, metrics.heightPixels, settings.resolution)
         val fps = settings.fps.coerceIn(24, 60)
+        val mime = if (settings.codec == "H265") MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         val supported = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { codec ->
-            codec.isEncoder && codec.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } && runCatching {
-                val caps = codec.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            codec.isEncoder && codec.supportedTypes.any { it.equals(mime, true) } && runCatching {
+                val caps = codec.getCapabilitiesForType(mime).videoCapabilities
                 caps.areSizeAndRateSupported(w, h, fps.toDouble()) && caps.bitrateRange.contains(settings.bitrateMbps.coerceIn(2, 24) * 1_000_000)
             }.getOrDefault(false)
         }
-        check(supported) { "H.264: ${settings.resolution}p / $fps FPS not supported ($w x $h). Choose a lower resolution, FPS or bitrate." }
+        check(supported) { "${settings.codec}: ${settings.resolution}p / $fps FPS not supported ($w x $h). Choose a lower resolution, FPS or bitrate." }
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
         recorder = r
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        r.setVideoEncoder(if (settings.codec == "H265") MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264)
         r.setVideoSize(w, h)
         r.setVideoFrameRate(settings.fps.coerceIn(24, 60))
         r.setVideoEncodingBitRate(settings.bitrateMbps.coerceIn(2, 24) * 1_000_000)
@@ -54,6 +55,8 @@ class ScreenCapture(private val context: Context, private val projection: MediaP
         started = true
     }
 
+    fun pause() { check(started); recorder?.pause() }
+    fun resume() { check(started); recorder?.resume() }
     fun finish(): File? {
         val valid = started && runCatching { recorder?.stop() }.isSuccess
         started = false

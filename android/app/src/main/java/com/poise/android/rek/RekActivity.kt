@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +35,9 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 class RekActivity : ComponentActivity() {
     private var screen by mutableStateOf(true)
+    private var micEnabled by mutableStateOf(true)
+    private var floating by mutableStateOf(false)
+    private var codec by mutableStateOf("H264")
     private var playbackEnabled by mutableStateOf(true)
     private var resolution by mutableStateOf(1080)
     private var fps by mutableStateOf(30)
@@ -71,15 +76,19 @@ class RekActivity : ComponentActivity() {
                         Column { Text("REK", style = MaterialTheme.typography.headlineLarge, color = Color.White)
                             Text("Record. Relive. Repeat.", color = Color.White) }
                     }
-                    Text(t("Gravador de tela · Alpha 06", "Screen recorder · Alpha 06"), style = MaterialTheme.typography.titleLarge)
+                    Text(t("Gravador de tela · Beta 01", "Screen recorder · Beta 01"), style = MaterialTheme.typography.titleLarge)
                     Text(t("Avise os participantes antes de gravar. O Android pode bloquear o microfone durante chamadas.", "Inform participants before recording. Android may mute the microphone during calls."))
-                    Row { Checkbox(screen, { screen = it }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
+                    Row { Checkbox(screen, { screen = it; if (!it) micEnabled = true }, enabled = !s.active); Text(t("Gravar tela", "Record screen"), Modifier.padding(top = 12.dp)) }
+                    Row { Checkbox(micEnabled, { micEnabled = it }, enabled = !s.active && screen); Text(t("Capturar microfone", "Capture microphone"), Modifier.padding(top = 12.dp)) }
+                    Row { Checkbox(floating, { enabled -> floating = enabled; if (enabled && !Settings.canDrawOverlays(this@RekActivity)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }, enabled = !s.active); Text(t("Controles flutuantes", "Floating controls"), Modifier.padding(top = 12.dp)) }
                     if (screen) {
-                        Text(t("Resolução", "Resolution""), style = MaterialTheme.typography.titleMedium)
+                        Text(t("Resolução", "Resolution"), style = MaterialTheme.typography.titleMedium)
                         Column { listOf(listOf(480, 720), listOf(1080, 1440)).forEach { group -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { group.forEach { n -> FilterChip(resolution == n, { resolution = n }, { Text("${n}p") }, enabled = !s.active) } } } }
                         Text(t("1440p pode ampliar a imagem sem ganhar detalhes. Depende do encoder.", "1440p may upscale without adding detail. Encoder support required."), style = MaterialTheme.typography.bodySmall)
                         Text(t("Quadros por segundo", "Frames per second"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(24, 30, 60).forEach { n -> FilterChip(fps == n, { fps = n }, { Text("$n FPS") }, enabled = !s.active) } }
+                        Text(t("Codec de vídeo", "Video codec"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("H264", "H265").forEach { c -> FilterChip(codec == c, { codec = c }, { Text(c) }, enabled = !s.active) } }
                         Text(t("Bitrate: ", "Bitrate: ") + "$bitrate Mbps")
                         Slider(bitrate.toFloat(), { bitrate = it.toInt() }, enabled = !s.active, valueRange = 2f..24f, steps = 21)
                         Row { Checkbox(playbackEnabled, { playbackEnabled = it }, enabled = !s.active); Text(t("Áudio interno permitido", "Allowed internal audio"), Modifier.padding(top = 12.dp)) }
@@ -114,12 +123,14 @@ class RekActivity : ComponentActivity() {
                             Text(t("Áudio interno: ", "Internal audio: ") + s.playbackStatus)
                             if (s.playbackDb != null) Text("%.1f dBFS".format(s.playbackDb))
                             if (s.silenced == true) Text(t("O sistema silenciou a entrada; ganho não recupera áudio ausente.", "Android muted the input; gain cannot restore missing audio."), color = MaterialTheme.colorScheme.error)
+                            Text(t("Microfone: ", "Microphone: ") + s.micStatus)
                             Text("${s.seconds}s · ${s.message}")
                         }
                     }
                     if (permissionError.isNotEmpty()) Text(permissionError, color = MaterialTheme.colorScheme.error)
                     Button(onClick = { if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest() },
-                        modifier = Modifier.fillMaxWidth()) { Text(if (s.active) t("Parar gravação", "Stop recording") else t("Iniciar gravação", "Start recording")) }
+                        modifier = Modifier.fillMaxWidth(), enabled = !s.finalizing) { Text(if (s.finalizing) t("Salvando", "Saving") else if (s.active) t("Parar gravação", "Stop recording") else t("Iniciar gravação", "Start recording")) }
+                    if (s.active && s.screenReady && !s.finalizing) OutlinedButton(onClick = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.PAUSE)) }, modifier = Modifier.fillMaxWidth()) { Text(if (s.paused) t("Continuar", "Resume") else t("Pausar", "Pause")) }
                     if (!s.active) {
                         s.video?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar vídeo MP4", "Share MP4 video")) } }
                         s.internal?.let { OutlinedButton(onClick = { share(it) }) { Text(t("Compartilhar áudio interno WAV", "Share internal audio WAV")) } }
@@ -151,7 +162,7 @@ class RekActivity : ComponentActivity() {
     private fun launchCapture(data: Intent?) {
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
-                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
+                .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source).putExtra("micEnabled", micEnabled).putExtra("floating", floating && Settings.canDrawOverlays(this)).putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {

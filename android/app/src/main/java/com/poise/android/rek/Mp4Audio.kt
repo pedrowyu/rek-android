@@ -24,18 +24,20 @@ object Mp4Audio {
         }
         override fun close() = input.close()
     }
-    fun join(video: File, mic: File, internal: File?, rate: Int, micOffsetUs: Long,
+    fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
              delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f) {
         val audio = File(target.parentFile, target.name + ".aac.m4a")
         try {
-            Pcm(mic, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()).use { voice ->
+            require(mic != null || internal != null)
+            val voice = mic?.let { Pcm(it, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()) }
+            try {
                 val game = internal?.let { Pcm(it, internalOffsetUs * rate / 1_000_000L, 0) }
                 try { encode(voice, game, rate, audio, voiceMix, gameMix) } finally { game?.close() }
-            }
+            } finally { voice?.close() }
             mux(video, audio, target)
         } finally { audio.delete() }
     }
-    private fun encode(voice: Pcm, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float) {
+    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
         var started = false
@@ -48,7 +50,7 @@ object Mp4Audio {
             val out = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             writer = out
             val info = MediaCodec.BufferInfo()
-            val end = maxOf(voice.end, game?.end ?: 0)
+            val end = maxOf(voice?.end ?: 0, game?.end ?: 0)
             var position = 0L
             var sentEos = false
             var receivedEos = false
@@ -63,7 +65,7 @@ object Mp4Audio {
                         b.clear(); b.order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         val n = minOf(b.remaining() / 2L, end - position).coerceAtLeast(0).toInt()
                         for (j in 0 until n) {
-                            val v = voice.at(position + j)
+                            val v = voice?.at(position + j) ?: 0
                             val g = game?.at(position + j) ?: 0
                             b.putShort(MixMath.sample(v, g, voiceMix, gameMix))
                         }
