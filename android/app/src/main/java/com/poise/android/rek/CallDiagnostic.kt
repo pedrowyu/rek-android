@@ -17,6 +17,13 @@ class CallDiagnostic {
     private val modes = linkedSetOf<Int>()
     private val routes = linkedSetOf<Int>()
     private val notes = mutableListOf<String>()
+    private val segments = mutableListOf<String>()
+    private var padEvents = 0
+    private var padMs = 0L
+    /** Aggregates timeline padding instead of one line per event (Beta 06 report was flooded). */
+    fun padded(ms: Long) { padEvents++; padMs += ms }
+    /** One line per microphone source period: how much audio actually arrived. */
+    fun segment(text: String) { if (segments.size < 30) segments.add(text) }
     private var droppedNotes = 0
     /** Technical event (source switches, restarts, padding). Bounded; never audio content. */
     fun note(text: String) { if (notes.size < 40) notes.add(text) else droppedNotes++ }
@@ -37,7 +44,7 @@ class CallDiagnostic {
     private fun level(energy: Double) = if (samples == 0L) "n/a" else "%.1f dBFS".format(Locale.US, 10 * log10((energy / samples).coerceAtLeast(1e-12)))
     fun report(device: String, sdk: Int, source: Int, model: String, gain: Float, rate: Int, seconds: Long,
                result: String, playbackSaved: Boolean, micStatus: String): String = buildString {
-        appendLine("REK Call diagnostic | Beta 06")
+        appendLine("REK Call diagnostic | Beta 07")
         appendLine("Device: $device | API $sdk")
         appendLine("Source: $source | Model requested: $model | Max gain: $gain dB | Rate: $rate")
         appendLine("Duration (s): $seconds | Result: $result | Mic: $micStatus")
@@ -49,6 +56,8 @@ class CallDiagnostic {
         appendLine("Input device types: " + routes.joinToString())
         appendLine("Playback saved: $playbackSaved | Highest observed frame RMS: $maxPlayback dBFS")
         appendLine("Playback level cannot identify remote call audio. Muted/paused mic frames excluded from RMS.")
+        appendLine("Mic padding: $padEvents events, $padMs ms total")
+        if (segments.isNotEmpty()) { appendLine("Mic segments (source | device | in call | seconds | frames delivered | non-zero audio | silenced checks):"); segments.forEach { appendLine("- $it") } }
         if (notes.isNotEmpty()) { appendLine("Events:"); notes.forEach { appendLine("- $it") } }
         if (droppedNotes > 0) appendLine("- ($droppedNotes more events omitted)")
     }

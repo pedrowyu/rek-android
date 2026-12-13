@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta07 (compiled in CI; not validated on device)
+- Beta 06 test (Galaxy A54, Discord, USB headset): Discord connected and friends heard the user, but the recording was digital silence for the whole call (27–66 s). REK used MIC on the built-in mic while Discord used the USB headset.
+- AOSP audio policy (AudioPolicyService::updateUidStates_l) allows an accessibility app next to a privacy-sensitive call only with source VOICE_RECOGNITION while its process is top/foreground-service. During calls REK now switches to a call chain starting with VOICE_RECOGNITION.
+- REK's own AudioRecord prefers the input device the call app uses (from active recording configurations, else the communication device).
+- Dead-audio detection: exact-zero frames or <50% delivered samples count as silenced; rotation continues with 3/6/12/20 s intervals.
+- Report: padding aggregated; per-source segments with delivered and non-zero percentages.
+
 ## 0.1.0-beta06 (compiled in CI; not validated on device)
 - Call guard: REK releases its microphone when Discord/WhatsApp opens theirs (2.5 s grace) and when the phone enters call mode, then reopens. If the call app is reported silenced while REK captures, REK backs off and, after 3 attempts, stays off until the call ends. Addresses Beta 03 report: Discord stuck connecting and friends unable to hear the user.
 - Hotword listeners (e.g. Bixby) and REK's own internal-audio capture are ignored by the guard.

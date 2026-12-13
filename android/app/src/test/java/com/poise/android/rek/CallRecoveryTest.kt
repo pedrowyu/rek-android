@@ -52,14 +52,24 @@ class CallRecoveryTest {
         assertEquals(listOf("VOICE_RECOGNITION", "MIC"), MicSources.chain("VOICE_RECOGNITION", false))
     }
 
-    @Test fun recoveryRotatesOnceWhenSilencedInCall() {
+    @Test fun recoveryKeepsRotatingWithGrowingIntervalsWhileDeadInCall() {
         val r = MicRecovery(listOf("MIC", "VOICE_RECOGNITION", "UNPROCESSED"))
         assertNull(r.onSilenced(true, 0, inCall = true))
-        assertNull(r.onSilenced(true, 2000, inCall = true))
         assertEquals("VOICE_RECOGNITION", r.onSilenced(true, 3100, inCall = true))
-        assertEquals("UNPROCESSED", r.onSilenced(true, 6200, inCall = true))
-        assertNull(r.onSilenced(true, 9300, inCall = true))
+        assertNull(r.onSilenced(true, 6200, inCall = true))
+        assertEquals("UNPROCESSED", r.onSilenced(true, 9200, inCall = true))
+        assertEquals("MIC", r.onSilenced(true, 21300, inCall = true))
+        assertNull(r.onSilenced(false, 22000, inCall = true))
         assertNull(MicRecovery(listOf("MIC", "VOICE_RECOGNITION")).onSilenced(true, 10_000, inCall = false))
+    }
+
+    @Test fun callsSwitchToVoiceRecognitionChain() {
+        assertEquals(listOf("VOICE_RECOGNITION", "MIC"), MicSources.callChain(false))
+        val r = MicRecovery(MicSources.chain("MIC", false), callChain = MicSources.callChain(false))
+        assertEquals("MIC", r.source)
+        assertTrue(r.setCall(true)); assertEquals("VOICE_RECOGNITION", r.source)
+        assertFalse(r.setCall(true))
+        assertTrue(r.setCall(false)); assertEquals("MIC", r.source)
     }
 
     @Test fun recoveryRetriesThenRotatesThenGivesUp() {

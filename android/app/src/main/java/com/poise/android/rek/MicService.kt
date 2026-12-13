@@ -160,13 +160,31 @@ class MicService : Service() {
         val id = System.currentTimeMillis()
         val diagnostic = CallDiagnostic()
         val unprocessed = manager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        val recovery = MicRecovery(MicSources.chain(preferredSource, unprocessed))
+        val recovery = MicRecovery(MicSources.chain(preferredSource, unprocessed), callChain = MicSources.callChain(unprocessed))
         var aligner: TimelineAligner? = null
         var micStartMs = 0L
         var micPausedMs = 0L
         var reopenAt = -1L
         val guard = CallGuard()
         var wasInCall = false
+        // Input device the call app is using; REK's own record prefers the same one during calls.
+        var callDevice: AudioDeviceInfo? = null
+        var lastTick = 0L
+        var tickRead = 0L
+        var tickNonZero = 0L
+        var segKey = ""
+        var segStart = 0L
+        var segRead = 0L
+        var segNonZero = 0L
+        var segSilenced = 0
+        var segTicks = 0
+        fun flushSegment(now: Long) {
+            if (segKey.isEmpty() || now <= segStart) return
+            val secs = (now - segStart) / 1000.0
+            val delivered = if (secs > 0) 100.0 * segRead / (rate * secs) else 0.0
+            val nonZero = if (segRead > 0) 100.0 * segNonZero / segRead else 0.0
+            diagnostic.segment("$segKey | %.1f s | %.0f%% | %.0f%% | $segSilenced/$segTicks".format(java.util.Locale.US, secs, delivered, nonZero))
+        }
         var galleryUri: String? = null
         var galleryStatus: String? = null
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
@@ -244,7 +262,7 @@ class MicService : Service() {
                 if (m != null) {
                     // Reopen after a failure or silencing, with backoff; the gap is padded below.
                     if (m.record == null && reopenAt in 0..now) {
-                        reopenAt = try { m.open(recovery.source); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
+                        reopenAt = try { m.open(recovery.source, if (wasInCall) callDevice else null); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
                         catch (e: Exception) {
                             diagnostic.note("reopen ${recovery.source} failed: ${e.javaClass.simpleName}")
                             if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
@@ -252,7 +270,13 @@ class MicService : Service() {
                     }
                     if (m.record != null) {
                         val n = m.read(frame, pos, frame.size - pos)
-                        if (n > 0) { pos += n; lastRead = now }
+                        if (n > 0) {
+                            tickRead += n
+                            var live = false
+                            for (k in pos until pos + n) if (frame[k] != 0f) { live = true; break }
+                            if (live) tickNonZero += n
+                            pos += n; lastRead = now
+                        }
                         else if (n < 0 || now - lastRead > 3000) {
                             val reason = if (n < 0) "read error $n" else "no frames for 3 s"
                             m.close(); pos = 0
@@ -280,7 +304,7 @@ class MicService : Service() {
                     val al = aligner
                     if (al != null && !paused && now >= nextAlign) {
                         var missing = al.pad(now - micStartMs - micPausedMs)
-                        if (missing > 0) diagnostic.note("padded ${missing * 1000 / rate} ms of mic silence")
+                        if (missing > 0) diagnostic.padded(missing * 1000 / rate)
                         while (missing > 0) {
                             val k = minOf(missing, frameSize.toLong()).toInt()
                             val z = if (k == frameSize) zeros else FloatArray(k)
@@ -296,9 +320,13 @@ class MicService : Service() {
                     // Call guard: let Discord/WhatsApp open the microphone first and never keep it silenced.
                     if (m != null) {
                         val ours = setOfNotNull(m.record?.audioSessionId, playback?.sessionId)
-                        val others = runCatching { manager.activeRecordingConfigurations }.getOrDefault(emptyList())
+                        val configs = runCatching { manager.activeRecordingConfigurations }.getOrDefault(emptyList())
                             .filter { it.clientAudioSessionId !in ours && it.clientAudioSource in CallGuard.USER_SOURCES }
-                            .associate { it.clientAudioSessionId to it.isClientSilenced }
+                        val others = configs.associate { it.clientAudioSessionId to it.isClientSilenced }
+                        val previousDevice = callDevice?.type
+                        callDevice = if (!inCall) null else configs.firstOrNull { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION }?.audioDevice
+                            ?: configs.firstOrNull()?.audioDevice ?: communicationInput(manager)
+                        val callChanged = recovery.setCall(inCall)
                         val release = guard.evaluate(now, others, m.record != null, inCall && !wasInCall)
                         if (release != null) {
                             val why = if (others.values.any { it == true }) "call app silenced" else "call app opened mic"
@@ -306,11 +334,24 @@ class MicService : Service() {
                             m.close(); pos = 0; reopenAt = release
                             micStatus = if (release == Long.MAX_VALUE) "Off for this call (protecting call mic)" else "Waiting for call app"
                         } else if (m.record == null && guard.mayRelease(others)) { reopenAt = now; micStatus = "Reconnecting" }
+                        else if (m.record != null && (callChanged || (inCall && callDevice != null && callDevice?.type != previousDevice && m.preferredType != callDevice?.type))) {
+                            diagnostic.note("reopen on ${recovery.source}, device type ${callDevice?.type ?: "default"} (call=$inCall)")
+                            m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to ${recovery.source}"
+                        }
                     }
                     wasInCall = inCall
+                    // "Dead" audio: Android reports silencing inconsistently, so exact-zero frames or
+                    // fewer than half the expected samples during a call count as silenced too.
+                    val tickMs = (now - lastTick).coerceAtLeast(1)
+                    val delivered = tickRead.toDouble() / (rate * tickMs / 1000.0)
+                    val dead = silenced == true || (inCall && m?.record != null && lastTick > 0 && (tickNonZero == 0L || delivered < 0.5))
+                    val key = if (m?.record == null) "" else "${m?.sourceName} | dev ${m?.preferredType ?: "default"} | call=$inCall"
+                    if (key != segKey) { flushSegment(now); segKey = key; segStart = now; segRead = 0; segNonZero = 0; segSilenced = 0; segTicks = 0 }
+                    segRead += tickRead; segNonZero += tickNonZero; segTicks++; if (dead) segSilenced++
+                    tickRead = 0; tickNonZero = 0; lastTick = now
                     if (m != null && m.record != null && !paused && !muteWanted.get()) {
-                        recovery.onSilenced(silenced == true, now, inCall)?.let { next ->
-                            diagnostic.note("silenced during call; trying $next")
+                        recovery.onSilenced(dead, now, inCall)?.let { next ->
+                            diagnostic.note("audio dead during call; trying $next")
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
                         }
                     }
@@ -335,6 +376,7 @@ class MicService : Service() {
             running.set(false)
             state.value = state.value.copy(finalizing = true, screenReady = false, message = "Finalizing")
             main.post { overlay?.close(); overlay = null }
+            flushSegment(SystemClock.elapsedRealtime())
             val screenFile = screen?.finish()
             internal = playback?.finish()
             runCatching { projection?.stop() }
@@ -369,6 +411,17 @@ class MicService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             }
         }
+    }
+    /** Input device matching the call's communication device (Android 12+), or null. */
+    private fun communicationInput(manager: AudioManager): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val out = manager.communicationDevice ?: return null
+        val wanted = when (out.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioDeviceInfo.TYPE_BUILTIN_MIC
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> AudioDeviceInfo.TYPE_BUILTIN_MIC
+            else -> out.type
+        }
+        return manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == wanted }
     }
     override fun onDestroy() { running.set(false); overlay?.close(); overlay = null; super.onDestroy() }
 }

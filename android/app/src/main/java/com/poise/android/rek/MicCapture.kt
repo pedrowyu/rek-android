@@ -1,5 +1,6 @@
 package com.poise.android.rek
 
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -37,7 +38,8 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
     }
 
     @android.annotation.SuppressLint("MissingPermission")
-    fun open(name: String) {
+    /** @param preferred input device to share with the call app (only REK's own record is routed). */
+    fun open(name: String, preferred: AudioDeviceInfo? = null) {
         close()
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         check(min > 0) { "No microphone buffer for $rate Hz" }
@@ -52,13 +54,16 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
             check(r.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
             silencedByCallback = null
             r.registerAudioRecordingCallback(callbacks, callback)
+            if (preferred != null) r.setPreferredDevice(preferred)
             r.startRecording()
             check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord did not start" }
         } catch (e: Exception) {
             runCatching { r.unregisterAudioRecordingCallback(callback) }; r.release(); throw e
         }
-        record = r; sourceName = name
+        record = r; sourceName = name; preferredType = preferred?.type
     }
+    var preferredType: Int? = null
+        private set
 
     fun read(buffer: FloatArray, offset: Int, length: Int): Int =
         record?.read(buffer, offset, length, AudioRecord.READ_NON_BLOCKING) ?: AudioRecord.ERROR_INVALID_OPERATION

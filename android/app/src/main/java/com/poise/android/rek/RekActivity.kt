@@ -138,7 +138,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 06", Rek.Sky)
+            Badge("BETA 07", Rek.Sky)
         }
     }
 
@@ -280,8 +280,8 @@ class RekActivity : ComponentActivity() {
             Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             Segmented(listOf("MIC" to "MIC", "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
-            Text(t("Se o Android silenciar a fonte escolhida durante uma call, o REK tenta as outras automaticamente.",
-                "If Android silences the chosen source during a call, REK tries the others automatically."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Esta fonte vale fora de calls. Durante uma call o REK troca sozinho para VR (exigência do Android para apps de acessibilidade) e usa o mesmo microfone da call, como o fone USB.",
+                "This source applies outside calls. During a call REK switches to VR automatically (Android's rule for accessibility apps) and uses the call's microphone, such as a USB headset."), color = Rek.Sub, fontSize = 12.sp)
         }
     }
 

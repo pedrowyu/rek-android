@@ -77,20 +77,42 @@ object MicSources {
     fun chain(preferred: String, unprocessedSupported: Boolean): List<String> =
         (listOf(preferred) + SAFE).distinct().filter { it in SAFE && (it != "UNPROCESSED" || unprocessedSupported) }
             .ifEmpty { listOf("MIC") }
+    /**
+     * During a call AOSP's audio policy (AudioPolicyService::updateUidStates_l) lets an accessibility
+     * service capture next to a privacy-sensitive call only when it is "on top" and the source is
+     * VOICE_RECOGNITION (or HOTWORD, which apps cannot use). Beta 06 on the Galaxy A54 recorded
+     * silence with MIC for the whole Discord call, so calls always start with VOICE_RECOGNITION.
+     */
+    fun callChain(unprocessedSupported: Boolean): List<String> = chain("VOICE_RECOGNITION", unprocessedSupported)
 }
 
-/** Decides when to reopen the microphone and with which source. Pure logic for unit tests. */
-class MicRecovery(private val chain: List<String>, private val maxRestarts: Int = 8,
-                  private val silencedLimitMs: Long = 3000) {
+/**
+ * Decides when to reopen the microphone and with which source. Pure logic for unit tests.
+ * Two chains: the user's choice outside calls and [callChain] during calls. While audio stays
+ * dead in a call it keeps rotating, waiting 3 s, 6 s, 12 s, then 20 s between attempts.
+ */
+class MicRecovery(private val userChain: List<String>, private val maxRestarts: Int = 40,
+                  private val silencedLimitMs: Long = 3000, private val callChain: List<String> = userChain) {
+    private var chain = userChain
     var index = 0
         private set
     var restarts = 0
         private set
     private var failuresOnSource = 0
     private var silencedSince = -1L
-    private var rotationDone = false
+    private var rotations = 0
     val source get() = chain[index]
     val log = mutableListOf<String>()
+
+    /** Switches between the user chain and the call chain; true when the source changed. */
+    fun setCall(inCall: Boolean): Boolean {
+        val target = if (inCall) callChain else userChain
+        if (target == chain) return false
+        val before = source
+        chain = target; index = 0; rotations = 0; silencedSince = -1; failuresOnSource = 0
+        log.add((if (inCall) "call started" else "call ended") + ": source $before -> $source")
+        return before != source
+    }
 
     /** A read error or missing frames. Retries the same source once, then rotates. */
     fun onFailure(reason: String): String? {
@@ -101,17 +123,16 @@ class MicRecovery(private val chain: List<String>, private val maxRestarts: Int 
         return source
     }
 
-    /** Reports silencing state; returns a new source when a rotation should be tried. */
+    /** Reports whether the recorded audio is dead; returns a new source when one should be tried. */
     fun onSilenced(silenced: Boolean, nowMs: Long, inCall: Boolean): String? {
-        if (!silenced) { silencedSince = -1; return null }
+        if (!silenced) { silencedSince = -1; rotations = 0; return null }
         if (silencedSince < 0) silencedSince = nowMs
-        if (!inCall || rotationDone || chain.size < 2 || restarts >= maxRestarts) return null
-        if (nowMs - silencedSince < silencedLimitMs) return null
+        if (!inCall || chain.size < 2 || restarts >= maxRestarts) return null
+        val limit = (silencedLimitMs shl rotations.coerceAtMost(3)).coerceAtMost(20_000L)
+        if (nowMs - silencedSince < limit) return null
         silencedSince = nowMs
-        log.add("$source silenced by Android")
-        index++; restarts++; failuresOnSource = 0
-        if (index >= chain.size - 1) rotationDone = true
-        index = index.coerceAtMost(chain.size - 1)
+        log.add("$source dead for ${limit / 1000} s")
+        index = (index + 1) % chain.size; restarts++; rotations++; failuresOnSource = 0
         log.add("restart #$restarts -> $source (silenced)")
         return source
     }
