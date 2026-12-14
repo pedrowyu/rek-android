@@ -269,7 +269,13 @@ class RekActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionTitle(t("Estado do áudio", "Audio state"))
             listOf(t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
-                "Shizuku" to (s.shizuku ?: ShizukuBridge.status.collectAsState().value.name.lowercase()),
+                "Shizuku" to (s.shizuku ?: when (ShizukuBridge.status.collectAsState().value) {
+                    ShizukuBridge.Status.READY -> if (useShizuku) t("ligado", "on") else t("pronto, não usado", "ready, not used")
+                    ShizukuBridge.Status.NEEDS_PERMISSION -> t("falta permissão", "needs permission")
+                    ShizukuBridge.Status.DENIED -> t("negado", "denied")
+                    ShizukuBridge.Status.UNSUPPORTED -> t("atualizar", "update")
+                    ShizukuBridge.Status.NOT_RUNNING -> t("desligado", "off")
+                }),
                 t("Rota", "Route") to s.route, t("Modo de áudio", "Audio mode") to s.audioMode,
                 t("Silenciado pelo Android", "Silenced by Android") to when (s.silenced) { true -> t("sim", "yes"); false -> t("não", "no"); null -> "—" },
                 t("Áudio interno", "Internal audio") to s.playbackStatus,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta18 (compiled in CI; screens reviewed as CI renders; not validated on device)
+- New layout with three tabs: Record (timer, record button, what-to-record grid, call readiness card, last recording), Settings (Calls, Video, Volumes, Voice & AI, Saving & panel), Diagnostics (audio state, report, version).
+- Shizuku and REK Control merged into one "Calls" section with short, current texts (old texts said call audio could not be captured).
+- Record button: solid stop square with a breathing red halo instead of fading the whole button; header status pill (Ready / REC / Paused / Saving).
+- Badges no longer wrap; drawer titles stay on one line.
+- CI renders the screens (Robolectric + Roborazzi) as the "rek-screens" artifact for design review.
+
 ## 0.1.0-beta17 (compiled in CI; not validated on device)
 - Automatic voice/call balance: at mix time REK measures the active level of the voice and of the game/call track and sets the voice 2 dB above the call (-6 to +12 dB). On by default; manual sliders still apply on top.
 - 10-minute limit removed: safety cap of 3 hours; recording stops cleanly when free storage drops below 500 MB.
