@@ -277,7 +277,13 @@ class MicService : Service() {
                     playbackStatus = if (playback == null) "Unavailable" else "Capturing permitted media"
                 }
             }
-            if (micEnabled) {
+            // Beta 15 test: with both mics open, the app mic kept reopening during the call and became
+            // Android's "latest" capture, so the Shizuku mic was silenced in 100-600 ms chunks
+            // (robotic, cut voice). When the Shizuku mic is running, the app mic stays closed.
+            if (micEnabled && shellMicFile != null) {
+                micStatus = "Capturing via Shizuku"
+                diagnostic.note("App mic not opened: Shizuku mic active")
+            } else if (micEnabled) {
                 val m = MicCapture(rate, frameSize)
                 mic = m
                 var opened = false
@@ -434,7 +440,7 @@ class MicService : Service() {
                         message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
                         playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus, playbackDb = shellCallDb ?: playback?.lastDb,
                         micStatus = status, paused = paused,
-                        screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: "-",
+                        screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: if (shellMicFile != null) "SHIZUKU" else "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
                         micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
                         guardYields = guard.yields + guard.steals, callBlocked = guard.blocked, shizuku = shellLabel,

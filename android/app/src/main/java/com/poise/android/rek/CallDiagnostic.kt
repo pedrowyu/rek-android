@@ -44,7 +44,7 @@ class CallDiagnostic {
     private fun level(energy: Double) = if (samples == 0L) "n/a" else "%.1f dBFS".format(Locale.US, 10 * log10((energy / samples).coerceAtLeast(1e-12)))
     fun report(device: String, sdk: Int, source: Int, model: String, gain: Float, rate: Int, seconds: Long,
                result: String, playbackSaved: Boolean, micStatus: String): String = buildString {
-        appendLine("REK Call diagnostic | Beta 15")
+        appendLine("REK Call diagnostic | Beta 16")
         appendLine("Device: $device | API $sdk")
         appendLine("Source: $source | Model requested: $model | Max gain: $gain dB | Rate: $rate")
         appendLine("Duration (s): $seconds | Result: $result | Mic: $micStatus")
