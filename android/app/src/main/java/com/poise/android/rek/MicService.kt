@@ -55,6 +55,7 @@ class MicService : Service() {
     private var overlay: FloatingControls? = null
     private var lastNotified: Pair<Boolean, Boolean>? = null
     @Volatile private var shellLink: IRekShell? = null
+    private var shizukuNote = "Shizuku: not requested"
     private val main = Handler(Looper.getMainLooper())
     override fun onBind(intent: Intent?) = null
     private fun togglePause() {
@@ -110,6 +111,7 @@ class MicService : Service() {
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
+        shizukuNote = "Shizuku: wanted=${intent.getBooleanExtra("shizukuWanted", false)}, status=${intent.getStringExtra("shizukuStatus") ?: "?"}, used=$useShizuku"
         if (useShizuku) ShizukuBridge.bind()
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
         state.value = ProbeState(active = true, message = "Starting", hasMic = mic, hasPlayback = playback && data != null)
@@ -210,6 +212,7 @@ class MicService : Service() {
         var pullError: String? = null
         fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
+        diagnostic.note(shizukuNote)
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
         try {

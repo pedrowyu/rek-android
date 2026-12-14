@@ -144,7 +144,7 @@ class RekActivity : ComponentActivity() {
                 Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 13", Rek.Sky)
+            Badge("BETA 14", Rek.Sky)
         }
     }
 
@@ -181,6 +181,22 @@ class RekActivity : ComponentActivity() {
                     color = Rek.Sub, fontSize = 12.sp)
             }
             if (permissionError.isNotEmpty()) Text(permissionError, color = Rek.Red, fontSize = 13.sp, textAlign = TextAlign.Center)
+            // Beta 13 test: Shizuku had stopped (it stops on every reboot) and REK silently recorded without it.
+            val shizukuState by ShizukuBridge.status.collectAsState()
+            if (useShizuku && shizukuState != ShizukuBridge.Status.READY && !s.finalizing) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.Amber.copy(alpha = 0.12f)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(when (shizukuState) {
+                        ShizukuBridge.Status.NEEDS_PERMISSION, ShizukuBridge.Status.DENIED -> t("O REK perdeu a permissão do Shizuku. Sem ela, sua voz e a call não entram durante chamadas.", "REK lost Shizuku permission. Without it, your voice and the call are not recorded during calls.")
+                        else -> t("Shizuku desligado. Ele para sempre que o celular reinicia. Abra o Shizuku e toque em Iniciar, senão sua voz e a call não entram durante chamadas.", "Shizuku is off. It stops on every reboot. Open Shizuku and tap Start, or your voice and the call won't be recorded during calls.")
+                    }, color = Rek.Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ActionButton(t("Abrir Shizuku", "Open Shizuku"), Modifier.weight(1f)) { openShizuku() }
+                        ActionButton(t("Verificar", "Check"), Modifier.weight(1f)) {
+                            if (ShizukuBridge.refresh() == ShizukuBridge.Status.NEEDS_PERMISSION) ShizukuBridge.requestPermission() }
+                    }
+                }
+            }
         }
     }
 
@@ -417,7 +433,8 @@ class RekActivity : ComponentActivity() {
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
                 .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoGallery", autoGallery)
-                .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY))
+                .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
+                .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
     }
     private fun share(file: File) {

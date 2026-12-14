@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta14 (compiled in CI; not validated on device)
+- Beta 13 test report: no Shizuku events at all and accessibility disabled; the app mic got 0% audio for the whole call. Shizuku had most likely stopped (it stops on every reboot), and REK recorded without it silently.
+- Main screen warns when Shizuku is enabled in REK but not running or not authorized, with Open Shizuku / Check buttons.
+- Report always states Shizuku wanted/status/used.
+
 ## 0.1.0-beta13 (compiled in CI; not validated on device)
 - Beta 12 test: voice louder, but with cuts (exact-zero gaps of 20 ms–2 s during the call), and no call audio. The call loopback now failed with "startRecording() called on an uninitialized AudioRecord": the policy sink was attributed to REK's package.
 - Shell environment now always sets ActivityThread app info/context to the shell package (as scrcpy does). If the policy sink is still uninitialized, REK builds the REMOTE_SUBMIX record itself with the shell context.
