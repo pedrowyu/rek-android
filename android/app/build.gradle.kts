@@ -14,6 +14,17 @@ android {
     namespace = "com.poise.android"
     compileSdk = 34
 
+    // Fixed signing key for test APKs (Beta 19): CI used to sign with a new random debug key on
+    // every run, so each beta had to be uninstalled first. Test-only key; not for a store release.
+    signingConfigs {
+        create("rekTest") {
+            storeFile = file("../keystore/rek-test.keystore")
+            storePassword = "rektest"
+            keyAlias = "rek"
+            keyPassword = "rektest"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.rek.android"
         minSdk = 29  // Android 10+ required for AudioPlaybackCapture
@@ -57,6 +68,7 @@ android {
     }
 
     buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("rekTest") }
         // en-XA (accented, longer) and ar-XB (right to left) show unextracted text and layout
         // that doesn't mirror, before any real translation
         debug {

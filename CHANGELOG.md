@@ -3,6 +3,7 @@
 ## 0.1.0-beta19 (compiled in CI; not validated on device)
 - Floating panel invisible mode: new "◌" button makes it fully transparent (also absent from the recording). A tap where it sits reveals it for 4 s; a second tap opens the panel; dragging reveals it too.
 - Settings › Saving & panel › "Start invisible".
+- Test APKs are now signed with a fixed REK test key, so future betas install over the previous one (one last uninstall needed when moving from older betas).
 
 ## 0.1.0-beta18 (compiled in CI; screens reviewed as CI renders; not validated on device)
 - New layout with three tabs: Record (timer, record button, what-to-record grid, call readiness card, last recording), Settings (Calls, Video, Volumes, Voice & AI, Saving & panel), Diagnostics (audio state, report, version).
