@@ -181,8 +181,31 @@ class RekShellService() : IRekShell.Stub() {
         check(result == 0) { "registerAudioPolicy returned $result" }
         policy = p; policyClass = pClass
         voiceCommunication = withCalls
-        val sink = pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as? AudioRecord
-        return checkNotNull(sink) { "AudioPolicy refused the loopback sink (policy not ready)" }
+        val sink = runCatching { pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as? AudioRecord }.getOrNull()
+        if (sink != null && sink.state == AudioRecord.STATE_INITIALIZED) return sink
+        runCatching { sink?.release() }
+        note("policy sink ${if (sink == null) "null" else "uninitialized"}; building REMOTE_SUBMIX record with shell context")
+        return submixRecord(context, mix, mixClass, rate)
+    }
+
+    /** Same record AudioPolicy.createAudioRecordSink() makes, but attributed explicitly to the shell. */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "MissingPermission")
+    private fun submixRecord(context: Context, mix: Any, mixClass: Class<*>, rate: Int): AudioRecord {
+        val address = mixClass.getMethod("getRegistration").invoke(mix) as String
+        val attrsBuilder = AudioAttributes.Builder()
+        AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType).invoke(attrsBuilder, 8) // REMOTE_SUBMIX
+        val addTag = AudioAttributes.Builder::class.java.getDeclaredMethod("addTag", String::class.java).apply { isAccessible = true }
+        addTag.invoke(attrsBuilder, "addr=$address")
+        addTag.invoke(attrsBuilder, "fixedVolume")
+        val attrs = attrsBuilder.build()
+        val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+        val builder = AudioRecord.Builder()
+        AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(builder, attrs)
+        builder.setAudioFormat(format).setBufferSizeInBytes(maxOf(AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT) * 4, rate * 2))
+        if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+        val r = builder.build()
+        check(r.state == AudioRecord.STATE_INITIALIZED) { "submix AudioRecord not initialized (addr $address)" }
+        return r
     }
 
     private fun unregisterPolicy() {
@@ -331,13 +354,14 @@ internal object ShellEnv {
                 val bindClass = Class.forName("android.app.ActivityThread\$AppBindData")
                 val bind = bindClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
                 bindClass.getDeclaredField("appInfo").apply { isAccessible = true }.set(bind, ApplicationInfo().apply { packageName = SHELL_PACKAGE })
-                val field = atClass.getDeclaredField("mBoundApplication").apply { isAccessible = true }
-                if (field.get(thread) == null) field.set(thread, bind)
+                // Always set (like scrcpy): AudioPolicy.createAudioRecordSink() builds its AudioRecord
+                // without a Context, so attribution comes from ActivityThread. Beta 12 only filled it
+                // when empty and the sink came out uninitialized under REK's package name.
+                atClass.getDeclaredField("mBoundApplication").apply { isAccessible = true }.set(thread, bind)
             }.onFailure { note("app info: ${it.javaClass.simpleName}") }
             runCatching {
                 val app = android.app.Instrumentation.newApplication(android.app.Application::class.java, context)
-                val field = atClass.getDeclaredField("mInitialApplication").apply { isAccessible = true }
-                if (field.get(thread) == null) field.set(thread, app)
+                atClass.getDeclaredField("mInitialApplication").apply { isAccessible = true }.set(thread, app)
             }.onFailure { note("app context: ${it.javaClass.simpleName}") }
         }
         return context

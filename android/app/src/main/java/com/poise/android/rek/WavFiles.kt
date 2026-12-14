@@ -76,4 +76,35 @@ object WavFiles {
             }
         }
     }
+
+    /**
+     * Stitches two time-aligned mic captures: per 10 ms block, the primary (Shizuku) block is used
+     * unless it is exact silence, in which case the secondary (app) block fills the gap. Beta 12
+     * recordings had cuts where one capture was silenced by Android during the call.
+     * Offsets are in samples on the shared video timeline. Returns the output's start offset.
+     */
+    fun mergeBest(primary: File, primaryOffset: Long, secondary: File?, secondaryOffset: Long, target: File, rate: Int): Long {
+        val a = Mp4Audio.Pcm(primary, primaryOffset, 0)
+        val b = secondary?.let { Mp4Audio.Pcm(it, secondaryOffset, 0) }
+        try {
+            val start = if (b == null) primaryOffset else minOf(primaryOffset, secondaryOffset)
+            val end = maxOf(a.end, b?.end ?: 0)
+            val block = (rate / 100).coerceAtLeast(1)
+            val pa = IntArray(block); val pb = IntArray(block)
+            val out = FloatArray(block)
+            WavWriter(target, rate).use { w ->
+                var t = start
+                while (t < end) {
+                    val n = minOf(block.toLong(), end - t).toInt()
+                    var live = false
+                    for (i in 0 until n) { pa[i] = a.at(t + i); if (pa[i] != 0) live = true }
+                    if (!live && b != null) for (i in 0 until n) pb[i] = b.at(t + i)
+                    for (i in 0 until n) out[i] = (if (live || b == null) pa[i] else pb[i]) / 32768f
+                    w.write(if (n == block) out else out.copyOf(n))
+                    t += n
+                }
+            }
+            return start
+        } finally { a.close(); b?.close() }
+    }
 }

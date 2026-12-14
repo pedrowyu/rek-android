@@ -34,4 +34,22 @@ class WavFilesTest {
             assertEquals(0.0, WavFiles.liveRatio(null, 48000), 0.0)
         } finally { f.delete() }
     }
+
+    @Test fun mergeFillsSilencedBlocksFromTheOtherCapture() {
+        val a = File.createTempFile("rek", ".wav"); val b = File.createTempFile("rek", ".wav"); val out = File.createTempFile("rek", ".wav")
+        try {
+            // primary: 30 ms voice, 20 ms silenced, 30 ms voice; secondary: steady 0.1 starting 10 ms earlier
+            WavWriter(a, 48000).use { w -> w.write(FloatArray(1440) { 0.5f }); w.write(FloatArray(960)); w.write(FloatArray(1440) { 0.5f }) }
+            WavWriter(b, 48000).use { w -> w.write(FloatArray(4800) { 0.1f }) }
+            val start = WavFiles.mergeBest(a, 480, b, 0, out, 48000)
+            assertEquals(0L, start)
+            Mp4Audio.Pcm(out, 0, 0).use { p ->
+                assertEquals(3277, p.at(100))           // before primary starts: secondary
+                assertEquals(16384, p.at(480 + 100))    // primary voice
+                assertEquals(3277, p.at(480 + 1440 + 100)) // silenced gap filled by secondary
+                assertEquals(16384, p.at(480 + 2400 + 100))
+            }
+            assertEquals(1.0, WavFiles.liveRatio(out, 48000), 0.0)
+        } finally { a.delete(); b.delete(); out.delete() }
+    }
 }

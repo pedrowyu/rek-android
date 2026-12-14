@@ -472,16 +472,22 @@ class MicService : Service() {
                     val shellRatio = WavFiles.liveRatio(f, rate)
                     val appRatio = if (saved) WavFiles.liveRatio(raw, rate) else 0.0
                     diagnostic.note("Mic audio present: app %.0f%% vs Shizuku %.0f%%".format(java.util.Locale.US, appRatio * 100, shellRatio * 100))
-                    if (shellRatio > appRatio + 0.05) {
+                    if (shellRatio > 0.02) {
+                        // Stitch Shizuku + app captures so a block silenced in one is filled by the other.
+                        val merged = File(dir, "${id}_voice_merged.wav")
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
                         try {
-                            WavFiles.processVoice(f, processed, rate, frameSize, offline, liveGain, agc)
-                            raw?.delete(); treated?.delete()
-                            raw = f; treated = processed; saved = true
-                            micOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0)
-                            diagnostic.note("Using Shizuku mic track")
-                        } catch (e: Exception) { processed.delete(); diagnostic.note("Shizuku mic processing failed: ${e.javaClass.simpleName}") }
+                            val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
+                            val appOffset = micOffset * rate / 1_000_000L
+                            val start = WavFiles.mergeBest(f, shellOffset, if (saved) raw else null, appOffset, merged, rate)
+                            diagnostic.note("Merged voice audio present: %.0f%%".format(java.util.Locale.US, WavFiles.liveRatio(merged, rate) * 100))
+                            WavFiles.processVoice(merged, processed, rate, frameSize, offline, liveGain, agc)
+                            raw?.delete(); treated?.delete(); f.delete()
+                            raw = merged; treated = processed; saved = true
+                            micOffset = start * 1_000_000L / rate
+                            diagnostic.note("Using merged Shizuku + app mic track")
+                        } catch (e: Exception) { merged.delete(); processed.delete(); diagnostic.note("Shizuku mic processing failed: ${e.javaClass.simpleName}") }
                         finally { runCatching { offline?.close() } }
                     } else f.delete()
                 }

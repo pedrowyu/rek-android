@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta13 (compiled in CI; not validated on device)
+- Beta 12 test: voice louder, but with cuts (exact-zero gaps of 20 ms–2 s during the call), and no call audio. The call loopback now failed with "startRecording() called on an uninitialized AudioRecord": the policy sink was attributed to REK's package.
+- Shell environment now always sets ActivityThread app info/context to the shell package (as scrcpy does). If the policy sink is still uninitialized, REK builds the REMOTE_SUBMIX record itself with the shell context.
+- Voice track: Shizuku and app captures are stitched per 10 ms block (Shizuku first; app fills silenced blocks), then denoised and levelled.
+
 ## 0.1.0-beta12 (compiled in CI; not validated on device)
 - Beta 11 test (A54, Discord call, Shizuku): the shell microphone worked during the call — first time the user's voice is recorded in a call. The call loopback failed ("null cannot be cast to AudioRecord"): start() ran on a Binder thread, so AudioPolicy checked the REK app's permissions instead of the shell's. Shell calls now clear the calling identity.
 - Voice priority (ducking), recording only: while the user talks the game/call track drops by a configurable amount (default 6 dB).
