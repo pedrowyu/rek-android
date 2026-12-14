@@ -77,34 +77,101 @@ object WavFiles {
         }
     }
 
+    data class MergeResult(val start: Long, val lagSamples: Int, val gainDb: Float, val filledBlocks: Long,
+                           val totalBlocks: Long, val switches: Int)
+
     /**
-     * Stitches two time-aligned mic captures: per 10 ms block, the primary (Shizuku) block is used
-     * unless it is exact silence, in which case the secondary (app) block fills the gap. Beta 12
-     * recordings had cuts where one capture was silenced by Android during the call.
-     * Offsets are in samples on the shared video timeline. Returns the output's start offset.
+     * Lag L (in samples) such that b(t + L) best matches a(t), from cross-correlating 0.25 ms
+     * amplitude envelopes. Pure function, unit tested.
      */
-    fun mergeBest(primary: File, primaryOffset: Long, secondary: File?, secondaryOffset: Long, target: File, rate: Int): Long {
+    fun estimateLag(a: FloatArray, b: FloatArray, maxLag: Int, hop: Int = 12): Int {
+        fun env(x: FloatArray): FloatArray {
+            val e = FloatArray(x.size / hop)
+            for (i in e.indices) { var s = 0f; for (k in 0 until hop) s += kotlin.math.abs(x[i * hop + k]); e[i] = s / hop }
+            val mean = if (e.isEmpty()) 0f else e.average().toFloat()
+            for (i in e.indices) e[i] -= mean
+            return e
+        }
+        val ea = env(a); val eb = env(b)
+        val m = maxLag / hop
+        var best = 0; var bestScore = Double.NEGATIVE_INFINITY
+        for (l in -m..m) {
+            var sum = 0.0
+            for (i in ea.indices) { val j = i + l; if (j in eb.indices) sum += ea[i] * eb[j] }
+            if (sum > bestScore) { bestScore = sum; best = l }
+        }
+        return best * hop
+    }
+
+    /**
+     * Stitches two mic captures of the same voice. Per 10 ms block the primary (Shizuku) block is
+     * used unless it is exact silence; then the secondary (app) block fills the gap. Beta 13 did this
+     * without alignment, so during calls (when Android keeps cutting one capture) it kept jumping
+     * between two copies a few milliseconds apart and at different levels, which sounded robotic.
+     * Now the secondary is time-aligned (envelope cross-correlation) and level-matched, and every
+     * switch uses a 2.5 ms crossfade. Offsets are in samples on the video timeline.
+     */
+    fun mergeBest(primary: File, primaryOffset: Long, secondary: File?, secondaryOffset: Long, target: File, rate: Int): MergeResult {
         val a = Mp4Audio.Pcm(primary, primaryOffset, 0)
         val b = secondary?.let { Mp4Audio.Pcm(it, secondaryOffset, 0) }
         try {
+            val block = (rate / 100).coerceAtLeast(1)
             val start = if (b == null) primaryOffset else minOf(primaryOffset, secondaryOffset)
             val end = maxOf(a.end, b?.end ?: 0)
-            val block = (rate / 100).coerceAtLeast(1)
-            val pa = IntArray(block); val pb = IntArray(block)
+            var lag = 0
+            var gain = 1f
+            if (b != null) {
+                // Find 2 s where both captures carry real audio to measure lag and level.
+                val from = maxOf(primaryOffset, secondaryOffset); val to = minOf(a.end, b.end)
+                val window = block * 200
+                var run = 0; var t = from; var found = -1L
+                while (t + block <= to && found < 0) {
+                    var ea = 0.0; var eb = 0.0
+                    for (i in 0 until block) { val x = a.at(t + i); val y = b.at(t + i); ea += x.toDouble() * x; eb += y.toDouble() * y }
+                    val live = ea / block > 100.0 * 100.0 && eb / block > 100.0 * 100.0 // > about -50 dBFS
+                    run = if (live) run + 1 else 0
+                    if (run * block >= window) found = t + block - window
+                    t += block
+                }
+                if (found >= 0) {
+                    val wa = FloatArray(window) { a.at(found + it) / 32768f }
+                    val wb = FloatArray(window) { b.at(found + it) / 32768f }
+                    lag = estimateLag(wa, wb, rate * 150 / 1000)
+                    var ra = 0.0; var rb = 0.0
+                    for (i in 0 until window) { val x = wa[i]; val y = b.at(found + i + lag) / 32768f; ra += x * x; rb += y * y }
+                    if (rb > 0) gain = kotlin.math.sqrt(ra / rb).toFloat().coerceIn(0.25f, 4f)
+                }
+            }
+            val fade = (rate / 400).coerceAtLeast(1)
+            val pa = IntArray(block); val pb = FloatArray(block)
             val out = FloatArray(block)
+            var filled = 0L; var total = 0L; var switches = 0
+            var previousFromB = false
             WavWriter(target, rate).use { w ->
                 var t = start
+                fun primaryLive(at: Long, n: Int): Boolean { for (i in 0 until n) if (a.at(at + i) != 0) return true; return false }
                 while (t < end) {
                     val n = minOf(block.toLong(), end - t).toInt()
                     var live = false
                     for (i in 0 until n) { pa[i] = a.at(t + i); if (pa[i] != 0) live = true }
-                    if (!live && b != null) for (i in 0 until n) pb[i] = b.at(t + i)
-                    for (i in 0 until n) out[i] = (if (live || b == null) pa[i] else pb[i]) / 32768f
+                    val fromB = !live && b != null
+                    if (fromB) {
+                        val nextLive = t + n < end && primaryLive(t + n, minOf(block.toLong(), end - t - n).toInt())
+                        for (i in 0 until n) {
+                            var v = b!!.at(t + i + lag) * gain / 32768f
+                            if (!previousFromB && i < fade) v *= i.toFloat() / fade
+                            if (nextLive && i >= n - fade) v *= (n - 1 - i).toFloat() / fade
+                            pb[i] = v.coerceIn(-1f, 1f)
+                        }
+                        filled++
+                    }
+                    if (fromB != previousFromB && total > 0) switches++
+                    for (i in 0 until n) out[i] = if (fromB) pb[i] else pa[i] / 32768f
                     w.write(if (n == block) out else out.copyOf(n))
-                    t += n
+                    previousFromB = fromB; total++; t += n
                 }
             }
-            return start
+            return MergeResult(start, lag, AudioMath.db(gain), filled, total, switches)
         } finally { a.close(); b?.close() }
     }
 }

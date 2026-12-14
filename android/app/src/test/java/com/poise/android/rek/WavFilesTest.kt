@@ -41,15 +41,22 @@ class WavFilesTest {
             // primary: 30 ms voice, 20 ms silenced, 30 ms voice; secondary: steady 0.1 starting 10 ms earlier
             WavWriter(a, 48000).use { w -> w.write(FloatArray(1440) { 0.5f }); w.write(FloatArray(960)); w.write(FloatArray(1440) { 0.5f }) }
             WavWriter(b, 48000).use { w -> w.write(FloatArray(4800) { 0.1f }) }
-            val start = WavFiles.mergeBest(a, 480, b, 0, out, 48000)
-            assertEquals(0L, start)
+            val r = WavFiles.mergeBest(a, 480, b, 0, out, 48000)
+            assertEquals(0L, r.start)
+            assertEquals(4L, r.filledBlocks) // 1 block before primary, 2 silenced blocks, 1 after primary ends
             Mp4Audio.Pcm(out, 0, 0).use { p ->
-                assertEquals(3277, p.at(100))           // before primary starts: secondary
-                assertEquals(16384, p.at(480 + 100))    // primary voice
-                assertEquals(3277, p.at(480 + 1440 + 100)) // silenced gap filled by secondary
+                assertEquals(16384, p.at(480 + 100))                 // primary voice
+                assertEquals(3277.0, p.at(480 + 1440 + 300).toDouble(), 2.0) // silenced gap filled by secondary
                 assertEquals(16384, p.at(480 + 2400 + 100))
+                assertTrue(kotlin.math.abs(p.at(480 + 1440)) < 200) // crossfade starts near zero, no click
             }
-            assertEquals(1.0, WavFiles.liveRatio(out, 48000), 0.0)
         } finally { a.delete(); b.delete(); out.delete() }
+    }
+
+    @Test fun lagEstimateFindsOffsetBetweenTwoCopies() {
+        val rnd = java.util.Random(7)
+        val src = FloatArray(96000) { if ((it / 2400) % 2 == 0) (rnd.nextGaussian() * 0.3).toFloat() else 0f }
+        val shifted = FloatArray(96000) { val j = it - 600; if (j >= 0) src[j] * 0.5f else 0f } // b(t+600) = a(t)/2
+        assertEquals(600.0, WavFiles.estimateLag(src, shifted, 7200).toDouble(), 12.0)
     }
 }

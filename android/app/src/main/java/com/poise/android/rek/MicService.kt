@@ -483,8 +483,10 @@ class MicService : Service() {
                         try {
                             val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
                             val appOffset = micOffset * rate / 1_000_000L
-                            val start = WavFiles.mergeBest(f, shellOffset, if (saved) raw else null, appOffset, merged, rate)
-                            diagnostic.note("Merged voice audio present: %.0f%%".format(java.util.Locale.US, WavFiles.liveRatio(merged, rate) * 100))
+                            val mr = WavFiles.mergeBest(f, shellOffset, if (saved) raw else null, appOffset, merged, rate)
+                            val start = mr.start
+                            diagnostic.note("Merged voice audio present: %.0f%% | filled from app: %.1f%% of blocks, %d switches | app lag %.1f ms, level %+.1f dB".format(java.util.Locale.US,
+                                WavFiles.liveRatio(merged, rate) * 100, if (mr.totalBlocks > 0) 100.0 * mr.filledBlocks / mr.totalBlocks else 0.0, mr.switches, mr.lagSamples * 1000.0 / rate, mr.gainDb))
                             WavFiles.processVoice(merged, processed, rate, frameSize, offline, liveGain, agc)
                             raw?.delete(); treated?.delete(); f.delete()
                             raw = merged; treated = processed; saved = true

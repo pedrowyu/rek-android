@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta15 (compiled in CI; not validated on device)
+- Beta 14 test: call audio captured cleanly through Shizuku and voice cuts are gone, but the voice sounded robotic during calls only.
+- Likely cause: the Beta 13 stitch switched between the Shizuku and app captures every 10 ms without alignment while Android kept silencing one of them, mixing two copies a few ms apart at different levels.
+- Stitching now aligns the app capture to the Shizuku capture (envelope cross-correlation, ±150 ms), matches its level and crossfades every switch (2.5 ms).
+- Report shows the share of voice filled from the app capture, number of switches, measured lag and level.
+
 ## 0.1.0-beta14 (compiled in CI; not validated on device)
 - Beta 13 test report: no Shizuku events at all and accessibility disabled; the app mic got 0% audio for the whole call. Shizuku had most likely stopped (it stops on every reboot), and REK recorded without it silently.
 - Main screen warns when Shizuku is enabled in REK but not running or not authorized, with Open Shizuku / Check buttons.
