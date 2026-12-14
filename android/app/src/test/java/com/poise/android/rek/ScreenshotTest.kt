@@ -4,6 +4,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assume.assumeTrue
@@ -30,7 +34,8 @@ class ScreenshotTest {
     private fun shot(name: String) { compose.waitForIdle(); compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png") }
 
     private fun open(vararg titles: String) = titles.forEach { t ->
-        runCatching { compose.onNodeWithText(t, substring = true).performClick() }
+        runCatching { compose.onNode(hasText(t) and hasClickAction()).performClick() }
+            .recoverCatching { compose.onAllNodesWithText(t, substring = true).onFirst().performClick() }
     }
 
     @Test fun a_home() = shot("01_home")

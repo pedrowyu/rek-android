@@ -149,7 +149,7 @@ class RekActivity : ComponentActivity() {
                             1 -> GalleryTab(s)
                             0 -> {
                                 Hero(s)
-                                if (s.active || s.finalizing) LiveCard(s) else {
+                                if (s.active && !s.finalizing) LiveCard(s) else if (!s.finalizing) {
                                     Result(s)
                                     SourcesCard()
                                     CallReadyCard { tab = 2 }
@@ -223,7 +223,7 @@ class RekActivity : ComponentActivity() {
                         Box(Modifier.fillMaxWidth(p.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50)).background(Rek.Brand))
                     }
                 }
-                Text(listOfNotNull("${resolution}p", "$fps FPS", if (useShizuku) "Shizuku" else null, if (autoGallery) t("Galeria", "Gallery") else null).joinToString("  ·  "),
+                if (!s.finalizing) Text(listOfNotNull("${resolution}p", "$fps FPS", if (useShizuku) "Shizuku" else null, if (autoGallery) t("Galeria", "Gallery") else null).joinToString("  ·  "),
                     color = Rek.Sub, fontSize = 12.sp)
             }
             if (permissionError.isNotEmpty()) Text(permissionError, color = Rek.Red, fontSize = 13.sp, textAlign = TextAlign.Center)
