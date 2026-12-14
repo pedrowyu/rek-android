@@ -19,7 +19,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,26 +117,32 @@ class RekActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
+            var tab by rememberSaveable { mutableIntStateOf(0) }
             MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Sky, onPrimary = Color.Black, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
-                Surface(Modifier.fillMaxSize(), color = Rek.Black, contentColor = Rek.Text) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
+                Scaffold(containerColor = Rek.Black, contentColor = Rek.Text, bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
+                    Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Header()
-                        Hero(s)
-                        if (s.active || s.finalizing) LiveCard(s)
-                        Result(s)
-                        ShizukuDrawer(s)
-                        CallDrawer(s)
-                        VideoDrawer(s)
-                        MixDrawer(s)
-                        VoiceDrawer(s)
-                        SaveDrawer(s)
-                        DiagnosticDrawer(s)
-                        Text(t("A captura interna depende das permissões dos apps. Avise os participantes antes de gravar uma chamada.",
-                            "Internal capture depends on app policies. Tell participants before recording a call."),
-                            color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                        Header(s)
+                        when (tab) {
+                            0 -> {
+                                Hero(s)
+                                if (s.active || s.finalizing) LiveCard(s) else {
+                                    Result(s)
+                                    SourcesCard()
+                                    CallReadyCard { tab = 1 }
+                                }
+                            }
+                            1 -> {
+                                CallDrawer(s)
+                                VideoDrawer(s)
+                                MixDrawer(s)
+                                VoiceDrawer(s)
+                                SaveDrawer(s)
+                            }
+                            else -> DiagnosticTab(s)
+                        }
                     }
                     if (accessibilityConsent) ConsentDialog()
                 }
@@ -139,29 +150,40 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun Header() {
+    @Composable private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+        NavigationBar(containerColor = Rek.Card, tonalElevation = 0.dp) {
+            listOf(Triple(Icons.Default.Home, t("Gravar", "Record"), 0), Triple(Icons.Default.Settings, t("Ajustes", "Settings"), 1),
+                Triple(Icons.Default.Info, t("Diagnóstico", "Diagnostics"), 2)).forEach { (icon, label, i) ->
+                NavigationBarItem(selected = tab == i, onClick = { onTab(i) }, icon = { Icon(icon, contentDescription = null) },
+                    label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color.White, selectedTextColor = Rek.Text,
+                        indicatorColor = Rek.Blue, unselectedIconColor = Rek.Sub, unselectedTextColor = Rek.Sub))
+            }
+        }
+    }
+
+    @Composable private fun Header(s: ProbeState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
+            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)))
             Column(Modifier.weight(1f)) {
-                Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
+                Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = Rek.Text, lineHeight = 28.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
             }
-            Badge("BETA 17", Rek.Sky)
+            val (label, color) = when {
+                s.finalizing -> t("Salvando", "Saving") to Rek.Sky
+                s.active && s.paused -> t("Pausado", "Paused") to Rek.Amber
+                s.active -> "REC" to Rek.Red
+                else -> t("Pronto", "Ready") to Rek.Green
+            }
+            StatusPill(label, color)
         }
     }
 
     @Composable private fun Hero(s: ProbeState) {
-        val status = when {
-            s.finalizing -> t("Salvando vídeo…", "Saving video…")
-            s.active && s.paused -> t("Pausado", "Paused")
-            s.active -> t("Gravando", "Recording")
-            else -> t("Pronto para gravar", "Ready to record")
-        }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(24.dp)).padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(if (s.active) clock(s.seconds) else status, fontFamily = Rek.Display, fontWeight = FontWeight.Bold,
-                fontSize = if (s.active) 40.sp else 24.sp, color = if (s.active && !s.paused) Rek.Text else Rek.Sub)
-            if (s.active) Text(status, color = if (s.paused) Rek.Amber else Rek.Red, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(24.dp)).padding(vertical = 22.dp, horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(clock(s.seconds.takeIf { s.active || s.finalizing } ?: 0), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 46.sp,
+                color = if (s.active && !s.paused) Rek.Text else Rek.Sub, lineHeight = 46.sp)
             RecordButton(s.active, s.finalizing, s.paused) {
                 if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest()
             }
@@ -169,58 +191,104 @@ class RekActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (s.screenReady) ActionButton(if (s.paused) t("Continuar", "Resume") else t("Pausar", "Pause"), Modifier.weight(1f)) {
                         startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.PAUSE)) }
-                    if (s.hasMic) ActionButton(if (s.micMuted) t("Ativar voz", "Unmute voice") else t("Mutar voz", "Mute voice"), Modifier.weight(1f)) {
+                    if (s.hasMic) ActionButton(if (s.micMuted) t("Ativar voz", "Unmute") else t("Mutar voz", "Mute voice"), Modifier.weight(1f)) {
                         startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }
                 }
             } else if (!s.active) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill(t("Tela", "Screen"), screen, modifier = Modifier.weight(1f)) { screen = !screen; if (!screen) micEnabled = true }
-                    Pill("Mic", micEnabled, screen, Modifier.weight(1f)) { micEnabled = !micEnabled }
-                    Pill(t("Jogo", "Game"), playbackEnabled && screen, screen, Modifier.weight(1f)) { playbackEnabled = !playbackEnabled }
-                    Pill(t("Painel", "Panel"), floating, modifier = Modifier.weight(1f)) { toggleFloating(!floating) }
-                }
-                Text("${resolution}p · $fps FPS · " + (if (useShizuku) "Shizuku · " else "") + if (autoGallery) t("salva na galeria", "saves to gallery") else t("só no app", "app only"),
+                Text(if (s.finalizing) t("Salvando vídeo…", "Saving video…") else t("Toque para gravar", "Tap to record"), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(listOfNotNull("${resolution}p", "$fps FPS", if (useShizuku) "Shizuku" else null, if (autoGallery) t("Galeria", "Gallery") else null).joinToString("  ·  "),
                     color = Rek.Sub, fontSize = 12.sp)
             }
             if (permissionError.isNotEmpty()) Text(permissionError, color = Rek.Red, fontSize = 13.sp, textAlign = TextAlign.Center)
-            // Beta 13 test: Shizuku had stopped (it stops on every reboot) and REK silently recorded without it.
-            val shizukuState by ShizukuBridge.status.collectAsState()
-            if (useShizuku && shizukuState != ShizukuBridge.Status.READY && !s.finalizing) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.Amber.copy(alpha = 0.12f)).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(when (shizukuState) {
-                        ShizukuBridge.Status.NEEDS_PERMISSION, ShizukuBridge.Status.DENIED -> t("O REK perdeu a permissão do Shizuku. Sem ela, sua voz e a call não entram durante chamadas.", "REK lost Shizuku permission. Without it, your voice and the call are not recorded during calls.")
-                        else -> t("Shizuku desligado. Ele para sempre que o celular reinicia. Abra o Shizuku e toque em Iniciar, senão sua voz e a call não entram durante chamadas.", "Shizuku is off. It stops on every reboot. Open Shizuku and tap Start, or your voice and the call won't be recorded during calls.")
-                    }, color = Rek.Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ActionButton(t("Abrir Shizuku", "Open Shizuku"), Modifier.weight(1f)) { openShizuku() }
-                        ActionButton(t("Verificar", "Check"), Modifier.weight(1f)) {
-                            if (ShizukuBridge.refresh() == ShizukuBridge.Status.NEEDS_PERMISSION) ShizukuBridge.requestPermission() }
-                    }
+        }
+    }
+
+    /** What gets recorded, as a 2x2 grid of toggle tiles. */
+    @Composable private fun SourcesCard() {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle(t("O que gravar", "What to record"), Modifier.padding(start = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Tile(t("Tela", "Screen"), t("Vídeo", "Video"), screen, true, Modifier.weight(1f)) { screen = !screen; if (!screen) micEnabled = true }
+                Tile(t("Microfone", "Microphone"), t("Sua voz", "Your voice"), micEnabled, screen, Modifier.weight(1f)) { micEnabled = !micEnabled }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Tile(t("Jogo e call", "Game & call"), t("Áudio interno", "Internal audio"), playbackEnabled && screen, screen, Modifier.weight(1f)) { playbackEnabled = !playbackEnabled }
+                Tile(t("Painel", "Panel"), t("Controles no jogo", "In-game controls"), floating, true, Modifier.weight(1f)) { toggleFloating(!floating) }
+            }
+        }
+    }
+
+    /** One short card with what is missing for recording calls; details live in Settings › Call. */
+    @Composable private fun CallReadyCard(openSettings: () -> Unit) {
+        val st by ShizukuBridge.status.collectAsState()
+        val ready = useShizuku && st == ShizukuBridge.Status.READY
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
+            .border(1.dp, if (ready) Rek.Green.copy(alpha = 0.35f) else Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Gravar calls", "Record calls"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                StatusPill(if (ready) t("Pronto", "Ready") else t("Falta ajustar", "Needs setup"), if (ready) Rek.Green else Rek.Amber)
+            }
+            Text(when {
+                ready -> t("Sua voz e a voz da call entram na gravação.", "Your voice and the call audio are recorded.")
+                !useShizuku && st == ShizukuBridge.Status.READY -> t("O Shizuku está pronto. Ligue o uso dele para gravar a call.", "Shizuku is ready. Turn it on to record calls.")
+                st == ShizukuBridge.Status.NEEDS_PERMISSION || st == ShizukuBridge.Status.DENIED -> t("Falta permitir o REK no Shizuku.", "REK still needs Shizuku permission.")
+                else -> t("Abra o Shizuku e toque em Iniciar (precisa repetir depois de reiniciar o celular).", "Open Shizuku and tap Start (needed again after every reboot).")
+            }, color = Rek.Sub, fontSize = 14.sp)
+            if (!ready) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    st == ShizukuBridge.Status.READY -> ActionButton(t("Usar Shizuku", "Use Shizuku"), Modifier.weight(1f), primary = true) { useShizuku = true }
+                    st == ShizukuBridge.Status.NEEDS_PERMISSION -> ActionButton(t("Permitir", "Allow"), Modifier.weight(1f), primary = true) { ShizukuBridge.requestPermission() }
+                    else -> ActionButton(t("Abrir Shizuku", "Open Shizuku"), Modifier.weight(1f), primary = true) { openShizuku() }
                 }
+                ActionButton(t("Detalhes", "Details"), Modifier.weight(1f)) { openSettings() }
             }
         }
     }
 
     @Composable private fun LiveCard(s: ProbeState) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SectionTitle(t("Ao vivo", "Live"))
             if (s.hasMic) Meter(t("Sua voz", "Your voice"), if (s.micMuted) null else s.outputDb, Rek.Cyan,
                 when { s.micMuted -> t("mutada", "muted"); s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
                        s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null })
             if (s.hasPlayback) Meter(if (s.shizuku?.contains("call") == true) t("Jogo + call", "Game + call") else t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
-            s.shizuku?.let { label ->
-                val bad = label.startsWith("failed") || label == "unavailable"
-                if (bad) Text("Shizuku: $label", color = Rek.Amber, fontSize = 12.sp) else Badge("Shizuku: $label", Rek.Green) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (s.inCall) Badge(t("Call detectada", "Call detected"), Rek.Cyan)
-                if (s.inCall) Badge(if (s.accessibility) "REK Control ✓" else t("REK Control desligado", "REK Control off"), if (s.accessibility) Rek.Green else Rek.Amber)
+            val shz = s.shizuku
+            when {
+                shz != null && (shz.startsWith("failed") || shz == "unavailable") -> Text("Shizuku: $shz", color = Rek.Amber, fontSize = 12.sp)
+                shz != null -> Badge("Shizuku · $shz", Rek.Green)
+                s.inCall && !s.accessibility -> Text(t("Call detectada sem Shizuku: sua voz pode não entrar.", "Call detected without Shizuku: your voice may be missing."), color = Rek.Amber, fontSize = 12.sp)
             }
-            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f, hint = t("Ajustável durante a gravação.", "Adjustable while recording.")) {
-                gain = it; MicService.liveGain = it }
+            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f) { gain = it; MicService.liveGain = it }
         }
     }
+
+    @Composable private fun DiagnosticTab(s: ProbeState) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle(t("Estado do áudio", "Audio state"))
+            listOf(t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
+                "Shizuku" to (s.shizuku ?: ShizukuBridge.status.collectAsState().value.name.lowercase()),
+                t("Rota", "Route") to s.route, t("Modo de áudio", "Audio mode") to s.audioMode,
+                t("Silenciado pelo Android", "Silenced by Android") to when (s.silenced) { true -> t("sim", "yes"); false -> t("não", "no"); null -> "—" },
+                t("Áudio interno", "Internal audio") to s.playbackStatus,
+                t("Reinícios / proteções", "Restarts / guards") to "${s.micRestarts} / ${s.guardYields}",
+                t("Lacunas preenchidas", "Gaps filled") to "${s.micPaddedMs} ms").forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(k, color = Rek.Sub, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(v, color = Rek.Text, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
+                }
+            }
+            s.report?.let { report -> ActionButton(t("Enviar relatório da call", "Share call report"), Modifier.fillMaxWidth(), primary = true) {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) } }
+                ?: Text(t("O relatório aparece aqui depois de uma gravação.", "The report appears here after a recording."), color = Rek.Sub, fontSize = 13.sp)
+        }
+        Text("REK ${versionName()} · " + t("Avise os participantes antes de gravar uma call.", "Tell participants before recording a call."),
+            color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+    }
+
+    private fun versionName() = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
 
     @Composable private fun Result(s: ProbeState) {
         if (s.active || (s.video == null && s.raw == null && s.internal == null)) return
@@ -253,59 +321,54 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun ShizukuDrawer(s: ProbeState) {
+    /** Shizuku (main path) and REK Control (fallback) in one place, with short texts. */
+    @Composable private fun CallDrawer(s: ProbeState) {
         val status by ShizukuBridge.status.collectAsState()
         val ready = status == ShizukuBridge.Status.READY
         val badge = when (status) {
             ShizukuBridge.Status.READY -> (if (useShizuku) t("ligado", "on") else t("pronto", "ready")) to Rek.Green
-            ShizukuBridge.Status.NEEDS_PERMISSION -> t("falta permissão", "needs permission") to Rek.Amber
+            ShizukuBridge.Status.NEEDS_PERMISSION -> t("permitir", "allow") to Rek.Amber
             ShizukuBridge.Status.DENIED -> t("negado", "denied") to Rek.Red
-            ShizukuBridge.Status.UNSUPPORTED -> t("atualize", "update") to Rek.Amber
+            ShizukuBridge.Status.UNSUPPORTED -> t("atualizar", "update") to Rek.Amber
             ShizukuBridge.Status.NOT_RUNNING -> t("desligado", "off") to Rek.Sub
         }
-        Drawer("shizuku", t("Modo avançado (Shizuku)", "Advanced mode (Shizuku)"), t("Sua voz e a voz da call, sem root", "Your voice and call audio, no root"), badge = badge) {
-            Text(t("O Shizuku empresta ao REK as permissões de depuração (ADB) que você mesmo libera pela Depuração sem fio. Com elas o Android permite gravar seu microfone durante a call e o áudio da call (voz dos amigos), sem cortar o que você ouve. Não é root e não mexe no Knox.",
-                "Shizuku lends REK the debugging (ADB) permissions you grant through Wireless debugging. With them Android allows recording your mic during calls and the call audio (friends' voices) without muting what you hear. Not root, Knox untouched."), color = Rek.Text, fontSize = 14.sp)
+        Drawer("call", t("Calls (Shizuku)", "Calls (Shizuku)"), t("Sua voz e a voz da call, sem root", "Your voice and call audio, no root"), badge = badge) {
             when (status) {
                 ShizukuBridge.Status.READY -> Toggle(t("Usar Shizuku nas gravações", "Use Shizuku for recordings"),
-                    t("Grava jogo + call pelo Shizuku e escolhe a melhor faixa de voz", "Records game + call through Shizuku and picks the best voice track"), useShizuku, !s.active) { useShizuku = it }
+                    t("Grava sua voz e a call com permissão de depuração", "Records your voice and the call with debugging permission"), useShizuku, !s.active) { useShizuku = it }
                 ShizukuBridge.Status.NEEDS_PERMISSION -> ActionButton(t("Permitir o REK no Shizuku", "Allow REK in Shizuku"), Modifier.fillMaxWidth(), primary = true) { ShizukuBridge.requestPermission() }
-                ShizukuBridge.Status.DENIED -> Text(t("Permissão negada. Abra o app Shizuku › Apps autorizados e ative o REK.", "Permission denied. Open Shizuku › Authorized apps and enable REK."), color = Rek.Red, fontSize = 13.sp)
-                ShizukuBridge.Status.UNSUPPORTED -> Text(t("Atualize o Shizuku para a versão 13 ou mais nova.", "Update Shizuku to version 13 or newer."), color = Rek.Amber, fontSize = 13.sp)
-                ShizukuBridge.Status.NOT_RUNNING -> Text(t("Como ligar:\n1. Instale o Shizuku (Play Store).\n2. Ative as Opções do desenvolvedor: Configurações › Sobre o telefone › Informações do software › toque 7x em Número de compilação.\n3. No Shizuku, toque em Parear (Depuração sem fio) e siga as instruções. Precisa estar no Wi-Fi.\n4. Toque em Iniciar no Shizuku e volte ao REK.\nDepois de reiniciar o celular, abra o Shizuku e toque em Iniciar de novo.",
-                    "How to start:\n1. Install Shizuku (Play Store).\n2. Enable Developer options: Settings › About phone › Software information › tap Build number 7 times.\n3. In Shizuku, tap Pairing (Wireless debugging) and follow the steps. Wi-Fi required.\n4. Tap Start in Shizuku and come back to REK.\nAfter a reboot, open Shizuku and tap Start again."), color = Rek.Sub, fontSize = 13.sp)
+                ShizukuBridge.Status.DENIED -> Text(t("Permissão negada. No Shizuku, abra Apps autorizados e ative o REK.", "Permission denied. In Shizuku, open Authorized apps and enable REK."), color = Rek.Red, fontSize = 13.sp)
+                ShizukuBridge.Status.UNSUPPORTED -> Text(t("Atualize o Shizuku (versão 13 ou mais nova).", "Update Shizuku (version 13 or newer)."), color = Rek.Amber, fontSize = 13.sp)
+                ShizukuBridge.Status.NOT_RUNNING -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionTitle(t("Como ligar", "How to start"))
+                    listOf(t("Instale o Shizuku pela Play Store.", "Install Shizuku from the Play Store."),
+                        t("Ative as Opções do desenvolvedor (toque 7x em Número de compilação).", "Enable Developer options (tap Build number 7 times)."),
+                        t("No Shizuku, pareie pela Depuração sem fio (precisa de Wi-Fi).", "In Shizuku, pair via Wireless debugging (Wi-Fi needed)."),
+                        t("Toque em Iniciar e volte ao REK.", "Tap Start and come back to REK.")).forEachIndexed { i, step ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("${i + 1}", color = Rek.Cyan, fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(step, color = Rek.Text, fontSize = 14.sp)
+                        }
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionButton(t("Abrir Shizuku", "Open Shizuku"), Modifier.weight(1f)) { openShizuku() }
-                ActionButton(t("Verificar", "Check again"), Modifier.weight(1f)) { ShizukuBridge.refresh() }
+                ActionButton(t("Verificar", "Check"), Modifier.weight(1f)) { ShizukuBridge.refresh() }
             }
-            if (ready) Text(t("Com o Shizuku o REK grava a voz de quem está na call. Avise todos antes de gravar.", "With Shizuku REK records the voices of people on the call. Tell everyone before recording."), color = Rek.Amber, fontSize = 12.sp)
+            if (ready) Text(t("Avise todos na call antes de gravar.", "Tell everyone on the call before recording."), color = Rek.Amber, fontSize = 12.sp)
+            SectionTitle(t("Alternativa sem Shizuku", "Without Shizuku"))
+            Toggle("REK Control", t("Acessibilidade: painel flutuante e, em alguns celulares, sua voz na call", "Accessibility: floating panel and, on some phones, your voice in calls"),
+                accessibilityEnabled, !s.active) { if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }
+            if (!accessibilityEnabled) TextButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }, enabled = !s.active) {
+                Text(t("Opção bloqueada? Informações do app › ⋮ › Permitir configurações restritas", "Greyed out? App info › ⋮ › Allow restricted settings"), color = Rek.Sky, fontSize = 12.sp)
+            }
         }
     }
 
     private fun openShizuku() {
         val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
         runCatching { startActivity(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"))) }
-    }
-
-    @Composable private fun CallDrawer(s: ProbeState) {
-        Drawer("call", t("Modo call", "Call mode"), t("Discord, WhatsApp e chat de voz de jogos", "Discord, WhatsApp and in-game voice"),
-            badge = if (accessibilityEnabled) "REK Control ✓" to Rek.Green else t("desligado", "off") to Rek.Amber, initiallyOpen = !accessibilityEnabled) {
-            Text(t("Sua voz: durante uma chamada, o Android só divide o microfone com serviços de acessibilidade. Ative o REK Control para a sua voz entrar na gravação.",
-                "Your voice: during a call Android only shares the microphone with accessibility services. Enable REK Control so your voice is recorded."), color = Rek.Text, fontSize = 14.sp)
-            Text(t("Proteção da call: quando o Discord ou o WhatsApp abre o microfone, o REK solta o dele por alguns segundos para a call conectar e só depois volta. Se perceber que está atrapalhando a call, o REK desliga a própria voz até a call terminar.",
-                "Call protection: when Discord or WhatsApp opens the microphone, REK releases its own for a few seconds so the call can connect, then comes back. If it detects it is interfering, REK turns its voice track off until the call ends."), color = Rek.Sub, fontSize = 13.sp)
-            Text(t("Voz dos amigos: entra apenas se o app tocar o áudio como mídia ou jogo. O áudio de chamada do Discord e do WhatsApp não pode ser capturado por apps comuns.",
-                "Friends' voices: included only when the app plays them as media or game audio. Discord and WhatsApp call audio cannot be captured by ordinary apps."), color = Rek.Sub, fontSize = 13.sp)
-            ActionButton(if (accessibilityEnabled) t("Gerenciar REK Control", "Manage REK Control") else t("Ativar REK Control", "Enable REK Control"), Modifier.fillMaxWidth(), primary = !accessibilityEnabled, enabled = !s.active) {
-                if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }
-            if (!accessibilityEnabled) {
-                Text(t("Opção bloqueada? Por ter sido instalado fora da Play Store, abra Informações do app › ⋮ › Permitir configurações restritas e volte aqui.",
-                    "Option greyed out? Because the app was sideloaded, open App info › ⋮ › Allow restricted settings and come back."), color = Rek.Sub, fontSize = 12.sp)
-                ActionButton(t("Abrir informações do app", "Open app info"), Modifier.fillMaxWidth(), enabled = !s.active) {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
-            }
-        }
     }
 
     @Composable private fun VideoDrawer(s: ProbeState) {
@@ -330,50 +393,28 @@ class RekActivity : ComponentActivity() {
             Level(t("Jogo e call (amigos)", "Game and call (friends)"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled) { gameMix = it; MicService.gameLevel = it }
             Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
             Level(t("Destaque da sua voz", "Voice priority"), if (duck < 0.5f) t("desligado", "off") else "-${duck.toInt()} dB", duck, 0f..12f, steps = 11,
-                hint = t("Enquanto você fala, o jogo e a call abaixam esse tanto na gravação, para a sua voz aparecer. Seus amigos não são afetados.",
-                    "While you talk, game and call drop by this much in the recording so your voice stands out. Friends are not affected.")) { duck = it; MicService.duckDb = it }
-            Text(t("Os volumes podem ser mudados durante a gravação; valem para o vídeo final. Acima de 100% há proteção contra estouro.",
-                "Volumes can be changed while recording and apply to the final video. Above 100% clipping protection kicks in."), color = Rek.Sub, fontSize = 12.sp)
+                hint = t("Abaixa jogo e call enquanto você fala (só na gravação).", "Lowers game and call while you talk (recording only).")) { duck = it; MicService.duckDb = it }
+            Text(t("Dá para mudar durante a gravação; vale para o vídeo final.", "Can be changed while recording; applies to the final video."), color = Rek.Sub, fontSize = 12.sp)
         }
     }
 
     @Composable private fun VoiceDrawer(s: ProbeState) {
         Drawer("voice", t("Microfone e IA", "Microphone & AI"), "+${gain.toInt()} dB · " + (if (agc) "AGC · " else "") + t("IA ", "AI ") + model + " · " + source) {
             Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f,
-                hint = t("Aumenta só a voz da gravação; seus amigos não são afetados. Com ganho automático, este é o limite máximo.",
-                    "Boosts the recorded voice only; friends are not affected. With automatic gain this is the maximum.")) { gain = it; MicService.liveGain = it }
+                hint = t("Só na gravação; seus amigos não são afetados.", "Recording only; friends are not affected.")) { gain = it; MicService.liveGain = it }
             Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra fala baixa e alta", "Evens out quiet and loud speech"), agc, !s.active) { agc = it }
             SectionTitle(t("Isolamento de ruído (IA)", "Noise isolation (AI)"))
             Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             Segmented(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão", "Default"), "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
-            Text(t("Esta fonte vale fora de calls. Durante uma call o REK usa VR, depois Padrão e MIC, e lembra qual funcionou no seu celular.",
-                "This source applies outside calls. During a call REK uses VR, then Default and MIC, and remembers which one worked on your phone."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Com o Shizuku ligado, a fonte é usada também durante a call.", "With Shizuku on, this source is also used during calls."), color = Rek.Sub, fontSize = 12.sp)
         }
     }
 
     @Composable private fun SaveDrawer(s: ProbeState) {
-        Drawer("save", t("Salvar e controles", "Saving & controls"), (if (autoGallery) t("Galeria automática", "Auto gallery") else t("Só no app", "App only")) + " · " + (if (floating) t("painel ligado", "panel on") else t("painel desligado", "panel off"))) {
+        Drawer("save", t("Salvar e painel", "Saving & panel"), (if (autoGallery) t("Galeria automática", "Auto gallery") else t("Só no app", "App only")) + " · " + (if (floating) t("painel ligado", "panel on") else t("painel desligado", "panel off"))) {
             Toggle(t("Salvar na galeria automaticamente", "Save to gallery automatically"), t("Vídeo final com voz + jogo em Filmes › REK", "Final video with voice + game in Movies › REK"), autoGallery, !s.active) { autoGallery = it }
             Toggle(t("Painel flutuante", "Floating panel"), t("Cronômetro, pausar, mutar e parar por cima do jogo", "Timer, pause, mute and stop over your game"), floating, !s.active) { toggleFloating(it) }
-        }
-    }
-
-    @Composable private fun DiagnosticDrawer(s: ProbeState) {
-        Drawer("diag", t("Diagnóstico", "Diagnostics"), t("Rota, modo de áudio e relatório da call", "Route, audio mode and call report")) {
-            listOf(t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
-                t("Rota", "Route") to s.route, t("Modo de áudio", "Audio mode") to s.audioMode,
-                t("Silenciado pelo Android", "Silenced by Android") to when (s.silenced) { true -> t("sim", "yes"); false -> t("não", "no"); null -> "—" },
-                t("Áudio interno", "Internal audio") to s.playbackStatus,
-                t("Reinícios / proteções", "Restarts / guards") to "${s.micRestarts} / ${s.guardYields}",
-                t("Lacunas preenchidas", "Gaps filled") to "${s.micPaddedMs} ms").forEach { (k, v) ->
-                Row(Modifier.fillMaxWidth()) {
-                    Text(k, color = Rek.Sub, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text(v, color = Rek.Text, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
-                }
-            }
-            s.report?.let { report -> ActionButton(t("Enviar relatório da call", "Share call report"), Modifier.fillMaxWidth()) {
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) } }
         }
     }
 

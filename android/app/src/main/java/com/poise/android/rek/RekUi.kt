@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -60,7 +61,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) =
 
 @Composable
 fun Badge(text: String, color: Color) {
-    Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+    Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).padding(horizontal = 9.dp, vertical = 3.dp))
 }
 
@@ -76,7 +77,7 @@ fun Drawer(key: String, title: String, summary: String, badge: Pair<String, Colo
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(title, fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Rek.Text)
+                    Text(title, fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Rek.Text, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     badge?.let { Badge(it.first, it.second) }
                 }
                 Text(summary, color = Rek.Sub, fontSize = 13.sp, maxLines = 1)
@@ -151,22 +152,54 @@ fun Meter(label: String, db: Float?, color: Color, note: String? = null) {
     }
 }
 
-/** Big record button: red dot when idle, stop square while recording, spinner while saving. */
+/** Big record button: red dot when idle, red stop square while recording, spinner while saving.
+ *  While recording a soft red halo breathes behind it (Beta 17 faded the whole button instead). */
 @Composable
 fun RecordButton(active: Boolean, finalizing: Boolean, paused: Boolean, onClick: () -> Unit) {
     val pulse = rememberInfiniteTransition(label = "pulse")
-    val glow by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "glow")
-    Box(Modifier.size(112.dp).clip(CircleShape)
-        .background(Brush.sweepGradient(listOf(Rek.Indigo, Rek.Blue, Rek.Sky, Rek.Cyan, Rek.Indigo)))
-        .alpha(if (active && !paused) glow.coerceAtLeast(0.6f) else 1f)
-        .clickable(enabled = !finalizing, role = Role.Button) { onClick() }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(100.dp).clip(CircleShape).background(Rek.Black), contentAlignment = Alignment.Center) {
-            when {
-                finalizing -> CircularProgressIndicator(color = Rek.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
-                active -> Box(Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(Rek.Red))
-                else -> Box(Modifier.size(44.dp).clip(CircleShape).background(Rek.Red))
+    val halo by pulse.animateFloat(0.85f, 1.1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "halo")
+    Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
+        if (active && !paused && !finalizing) Box(Modifier.size(136.dp).graphicsLayer { scaleX = halo; scaleY = halo }
+            .clip(CircleShape).background(Rek.Red.copy(alpha = 0.16f)))
+        Box(Modifier.size(112.dp).clip(CircleShape)
+            .background(Brush.sweepGradient(listOf(Rek.Indigo, Rek.Blue, Rek.Sky, Rek.Cyan, Rek.Indigo)))
+            .clickable(enabled = !finalizing, role = Role.Button, onClickLabel = if (active) "Stop" else "Record") { onClick() },
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.size(102.dp).clip(CircleShape).background(Rek.Black), contentAlignment = Alignment.Center) {
+                when {
+                    finalizing -> CircularProgressIndicator(color = Rek.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+                    active -> Box(Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(Rek.Red))
+                    else -> Box(Modifier.size(46.dp).clip(CircleShape).background(Rek.Red))
+                }
             }
         }
+    }
+}
+
+/** Small status pill with a coloured dot. */
+@Composable
+fun StatusPill(text: String, color: Color) {
+    Row(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+    }
+}
+
+/** Toggle tile used in the "What to record" grid. */
+@Composable
+fun Tile(title: String, detail: String, on: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(modifier.alpha(if (enabled) 1f else 0.45f).clip(shape)
+        .background(if (on) Rek.Blue.copy(alpha = 0.18f) else Rek.Card)
+        .border(1.dp, if (on) Rek.Sky.copy(alpha = 0.7f) else Rek.Line, shape)
+        .clickable(enabled = enabled, role = Role.Switch) { onClick() }.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+            Box(Modifier.size(10.dp).clip(CircleShape).background(if (on) Rek.Cyan else Rek.Line))
+        }
+        Text(if (on) detail else "—", color = Rek.Sub, fontSize = 12.sp, maxLines = 1)
     }
 }
 

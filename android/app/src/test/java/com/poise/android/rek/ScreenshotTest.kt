@@ -18,7 +18,7 @@ import java.io.File
 /** Renders the main screen in a few states for design review (CI artifact "rek-screens"). */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "pt-rBR-w393dp-h2200dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "pt-rBR-w393dp-h1600dp-xxhdpi")
 class ScreenshotTest {
     @get:Rule val compose = createAndroidComposeRule<RekActivity>()
 
@@ -35,9 +35,15 @@ class ScreenshotTest {
 
     @Test fun a_home() = shot("01_home")
 
-    @Test fun b_settings_open() {
-        open("Vídeo", "Video", "Volumes", "Microfone e IA", "Microphone & AI")
-        shot("02_settings_open")
+    @Test fun b_settings() {
+        open("Ajustes", "Settings")
+        open("Calls (Shizuku)", "Volumes")
+        shot("02_settings")
+    }
+
+    @Test fun e_diagnostics() {
+        open("Diagnóstico", "Diagnostics")
+        shot("05_diagnostics")
     }
 
     @Test fun c_recording() {
