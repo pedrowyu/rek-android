@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.1.0-beta16 (compiled in CI; not validated on device)
+## 0.1.0-beta16 (compiled in CI; validated by the user on Galaxy A54, Android 16, Discord call, Shizuku mode)
 - Beta 15 tracks (voice_merged / treated): the cuts are already in the raw voice, as exact-silence runs of 100–600 ms during the call, so the AI is not the cause.
 - Likely cause: during calls Android only lets the latest non-call capture through. REK's own app mic kept reopening (source rotation, call guard) and took that slot from the Shizuku mic.
 - When the Shizuku mic starts successfully, the app mic is no longer opened; Shizuku is the only voice capture.
+- Device result (user report, 70 s Discord call): Shizuku mic audio present 97%, call audio captured with voice-communication loopback, no stitching needed; user confirmed clean voice and call audio.
 
 ## 0.1.0-beta15 (compiled in CI; not validated on device)
 - Beta 14 test: call audio captured cleanly through Shizuku and voice cuts are gone, but the voice sounded robotic during calls only.

@@ -2,7 +2,7 @@
 
 Gravador de tela Android em desenvolvimento, inspirado na experiência do Glip e no motor de áudio do [Poise Android](https://github.com/chabandou/poise-android).
 
-**Estado:** Beta 06 — compila no GitHub Actions; captura durante chamadas ainda não validada em aparelho real. Consulte [Beta 06](docs/BETA-06.md) e [Beta 05](docs/BETA-05.md).
+**Estado:** Beta 16 — gravação de call validada pelo usuário no Galaxy A54 (Android 16) com Discord no **modo Shizuku**: sua voz e a voz da call, sem root. Sem Shizuku, apps comuns recebem silêncio no microfone durante chamadas nesse aparelho. Consulte [Beta 10](docs/BETA-10.md) e o [CHANGELOG](CHANGELOG.md).
 
 ## Prioridade
 Samsung Galaxy A54 (SM-A546E), Android 16 / One UI 8.5, fone com fio, Discord e WhatsApp. Compensar a voz baixa do usuário na gravação sem alterar o áudio da chamada. Capturar apenas fontes autorizadas pelo Android e com ciência dos participantes.
