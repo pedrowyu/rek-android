@@ -93,6 +93,18 @@ android {
         aidl = true
     }
 
+    // Screenshot tests (Robolectric + Roborazzi) render REK's screens on the CI machine so design
+    // changes can be reviewed as images. They only run with -Drek.screens=true.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("rek.screens", System.getProperty("rek.screens") ?: "false")
+                it.systemProperty("roborazzi.test.record", "true")
+            }
+        }
+    }
+
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.5"
     }
@@ -140,6 +152,12 @@ dependencies {
     
     // Testing
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.11.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.7.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.7.0")
+    testImplementation("androidx.test.ext:junit:1.1.5")
+    testImplementation(platform("androidx.compose:compose-bom:2023.10.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2023.10.01"))

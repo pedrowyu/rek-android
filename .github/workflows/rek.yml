@@ -29,6 +29,16 @@ jobs:
       - name: Build and unit test
         working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - name: Render screens for design review
+        working-directory: android
+        continue-on-error: true
+        run: ./gradlew --no-daemon testDebugUnitTest --tests '*ScreenshotTest' -Drek.screens=true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rek-screens
+          path: android/app/build/outputs/roborazzi/*.png
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: rek-alpha-debug
