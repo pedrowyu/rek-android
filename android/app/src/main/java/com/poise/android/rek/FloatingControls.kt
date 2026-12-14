@@ -25,7 +25,7 @@ import kotlin.math.abs
  */
 class FloatingControls(private val context: Context, private val accessibilityOverlay: Boolean,
                        private val pause: () -> Unit, private val stop: () -> Unit,
-                       private val mute: (() -> Unit)?, private val screen: Boolean) {
+                       private val mute: (() -> Unit)?, private val screen: Boolean, startHidden: Boolean = false) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val prefs = context.getSharedPreferences("rek_overlay", Context.MODE_PRIVATE)
     private val pt = Locale.getDefault().language == "pt"
@@ -41,6 +41,25 @@ class FloatingControls(private val context: Context, private val accessibilityOv
     private var gameChip: TextView? = null
     private var toggle: TextView? = null
     private var minimized = prefs.getBoolean("minimized", false)
+    /** Invisible mode: fully transparent (also absent from the recording) but still at its place.
+     *  A tap reveals it for [REVEAL_MS]; a second tap while visible opens the panel. */
+    private var hidden = startHidden
+    private var revealUntil = 0L
+    private val REVEAL_MS = 4000L
+
+    private fun applyAlpha() {
+        root?.alpha = if (!hidden || System.currentTimeMillis() < revealUntil) 1f else 0f
+    }
+    private fun reveal() { revealUntil = System.currentTimeMillis() + REVEAL_MS; applyAlpha() }
+    private fun setHidden(value: Boolean) {
+        hidden = value; revealUntil = 0L
+        if (value) setMinimized(true)
+        applyAlpha()
+    }
+    private fun bubbleTapped() {
+        if (hidden && System.currentTimeMillis() >= revealUntil) reveal()
+        else { hidden = false; applyAlpha(); setMinimized(false) }
+    }
     private var lastText = ""
 
     private val cyan = Color.parseColor("#00E7EE")
@@ -84,7 +103,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                 MotionEvent.ACTION_DOWN -> { startX = p.x; startY = p.y; touchX = e.rawX; touchY = e.rawY; moved = false; true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - touchX; val dy = e.rawY - touchY
-                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
+                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) { moved = true; if (hidden) reveal() }
                     if (moved) {
                         val m = context.resources.displayMetrics
                         p.x = (startX + dx.toInt()).coerceIn(0, (m.widthPixels - r.width).coerceAtLeast(0))
@@ -146,6 +165,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         gameChip = chip(if (pt) "JOGO" else "GAME").apply { visibility = View.GONE }.also { panelView.addView(it) }
         if (screen) toggle = button("❚❚", if (pt) "Pausar ou continuar" else "Pause or resume", Color.parseColor("#1A2233"), pause).also { panelView.addView(it) }
         panelView.addView(button("■", if (pt) "Parar gravação" else "Stop recording", red, stop))
+        panelView.addView(button("◌", if (pt) "Deixar invisível" else "Make invisible", Color.TRANSPARENT) { setHidden(true) })
         panelView.addView(button("–", if (pt) "Minimizar" else "Minimize", Color.TRANSPARENT) { setMinimized(true) })
 
         val bubbleView = LinearLayout(context).apply {
@@ -160,8 +180,9 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         r.addView(panelView); r.addView(bubbleView)
         panel = panelView; bubble = bubbleView; root = r
         draggable(grip) { setMinimized(true) }
-        draggable(bubbleView) { setMinimized(false) }
-        setMinimized(minimized)
+        draggable(bubbleView) { bubbleTapped() }
+        setMinimized(minimized || hidden)
+        applyAlpha()
         wm.addView(r, p)
     }
 
@@ -195,6 +216,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             chip.background = if (active) round(cyan, 12) else round(Color.TRANSPARENT, 12, 1, dim)
         }
         bubble?.background = round(Color.argb(220, 0, 0, 0), 22, 2, dotColor)
+        applyAlpha()
     }
 
     fun close() {

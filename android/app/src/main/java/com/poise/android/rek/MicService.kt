@@ -127,7 +127,8 @@ class MicService : Service() {
             else startForeground(2301, notification(false, data != null))
             val a11y = RekControlAccessibilityService.instance
             if (intent.getBooleanExtra("floating", false) && (a11y != null || Settings.canDrawOverlays(this))) {
-                overlay = FloatingControls(a11y ?: this, a11y != null, ::togglePause, { running.set(false) }, if (mic) ::toggleMute else null, data != null)
+                overlay = FloatingControls(a11y ?: this, a11y != null, ::togglePause, { running.set(false) }, if (mic) ::toggleMute else null, data != null,
+                    intent.getBooleanExtra("floatingHidden", false))
                 runCatching { overlay?.show() }.onFailure { overlay = null }
             }
         } catch (e: Exception) {

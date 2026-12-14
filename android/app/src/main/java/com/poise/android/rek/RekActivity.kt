@@ -48,6 +48,7 @@ class RekActivity : ComponentActivity() {
     private var screen by mutableStateOf(true)
     private var micEnabled by mutableStateOf(true)
     private var floating by mutableStateOf(false)
+    private var floatingHidden by mutableStateOf(false)
     private var codec by mutableStateOf("H264")
     private var playbackEnabled by mutableStateOf(true)
     private var resolution by mutableStateOf(1080)
@@ -85,7 +86,7 @@ class RekActivity : ComponentActivity() {
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
         val p = prefs
-        screen = p.getBoolean("screen", true); micEnabled = p.getBoolean("mic", true); floating = p.getBoolean("floating", false)
+        screen = p.getBoolean("screen", true); micEnabled = p.getBoolean("mic", true); floating = p.getBoolean("floating", false); floatingHidden = p.getBoolean("floatingHidden", false)
         codec = p.getString("codec", "H264")?.takeIf { it in listOf("H264", "H265") } ?: "H264"
         playbackEnabled = p.getBoolean("playback", true)
         resolution = p.getInt("resolution", 1080).takeIf { it in listOf(480, 720, 1080, 1440) } ?: 1080
@@ -102,7 +103,7 @@ class RekActivity : ComponentActivity() {
         useShizuku = p.getBoolean("shizuku", false)
     }
     private fun saveSettings() {
-        prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating)
+        prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
             .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
@@ -421,6 +422,8 @@ class RekActivity : ComponentActivity() {
         Drawer("save", t("Salvar e painel", "Saving & panel"), (if (autoGallery) t("Galeria automática", "Auto gallery") else t("Só no app", "App only")) + " · " + (if (floating) t("painel ligado", "panel on") else t("painel desligado", "panel off"))) {
             Toggle(t("Salvar na galeria automaticamente", "Save to gallery automatically"), t("Vídeo final com voz + jogo em Filmes › REK", "Final video with voice + game in Movies › REK"), autoGallery, !s.active) { autoGallery = it }
             Toggle(t("Painel flutuante", "Floating panel"), t("Cronômetro, pausar, mutar e parar por cima do jogo", "Timer, pause, mute and stop over your game"), floating, !s.active) { toggleFloating(it) }
+            Toggle(t("Começar invisível", "Start invisible"), t("O painel fica transparente e não aparece no vídeo. Toque onde ele está para mostrar; toque de novo para abrir.",
+                "The panel is transparent and not in the video. Tap where it is to show it; tap again to open."), floatingHidden, !s.active && floating) { floatingHidden = it }
         }
     }
 
@@ -484,7 +487,7 @@ class RekActivity : ComponentActivity() {
                 .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
-                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("autoGallery", autoGallery)
+                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
