@@ -10,7 +10,7 @@
         <package android:name="moe.shizuku.privileged.api"/>
     </queries>
     <application android:allowBackup="false" android:label="REK"
-        android:icon="@drawable/rek_icon" android:supportsRtl="true"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:supportsRtl="true"
         android:theme="@style/Theme.PoiseAndroid">
         <activity android:name=".rek.RekActivity" android:exported="true">
             <intent-filter>

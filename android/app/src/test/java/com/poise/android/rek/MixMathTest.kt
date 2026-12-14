@@ -29,3 +29,19 @@ class DuckerTest {
         assertEquals(1f, d.gain, 0.001f)
     }
 }
+
+class LoudnessTest {
+    @Test fun activeLevelIgnoresSilenceAndBalanceLiftsQuietVoice() {
+        val rate = 48000
+        // 1 s of tone at amplitude 3277 (-20 dBFS peak, about -23 dBFS RMS) followed by 1 s of silence
+        val voice = { t: Long -> if (t < rate) (3277 * kotlin.math.sin(t * 0.05)).toInt() else 0 }
+        val call = { t: Long -> (13107 * kotlin.math.sin(t * 0.05)).toInt() } // 12 dB louder
+        val v = Loudness.activeDb(voice, 0, 2L * rate, rate)!!
+        val c = Loudness.activeDb(call, 0, 2L * rate, rate)!!
+        assertEquals(12.0, (c - v).toDouble(), 0.2)
+        assertEquals(12f, Loudness.balanceGainDb(v, c), 0.01f) // +14 wanted, capped at +12
+        assertEquals(0f, Loudness.balanceGainDb(null, c), 0f)
+        assertEquals(-6f, Loudness.balanceGainDb(0f, -30f), 0f)
+        assertNull(Loudness.activeDb({ 0 }, 0, 2L * rate, rate))
+    }
+}

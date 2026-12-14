@@ -15,6 +15,7 @@ object Mp4Audio {
         private val input = RandomAccessFile(file, "r")
         private val total = ((input.length() - 44) / 2 - trim).coerceAtLeast(0)
         val end = offset + total
+        val start get() = offset
         private val bytes = ByteArray(BLOCK * 2)
         private val block = ShortArray(BLOCK)
         private var blockStart = -1L
@@ -38,18 +39,31 @@ object Mp4Audio {
         override fun close() = input.close()
         companion object { const val BLOCK = 65536 }
     }
+    /** @return voice gain applied by automatic balance in dB, or NaN when it did not run. */
     fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
-             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f, duckDb: Float = 0f) {
+             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f,
+             duckDb: Float = 0f, autoBalance: Boolean = false): Float {
         val audio = File(target.parentFile, target.name + ".aac.m4a")
+        var applied = Float.NaN
         try {
             require(mic != null || internal != null)
             val voice = mic?.let { Pcm(it, micOffsetUs * rate / 1_000_000L, delaySamples.toLong()) }
             try {
                 val game = internal?.let { Pcm(it, internalOffsetUs * rate / 1_000_000L, 0) }
-                try { encode(voice, game, rate, audio, voiceMix, gameMix, master, duckDb) } finally { game?.close() }
+                try {
+                    var voiceLevel = voiceMix
+                    if (autoBalance && voice != null && game != null) {
+                        val v = Loudness.activeDb({ voice.at(it) }, voice.start, voice.end, rate)
+                        val g = Loudness.activeDb({ game.at(it) }, game.start, game.end, rate)
+                        applied = Loudness.balanceGainDb(v, g)
+                        voiceLevel = voiceMix * AudioMath.linear(applied)
+                    }
+                    encode(voice, game, rate, audio, voiceLevel, gameMix, master, duckDb)
+                } finally { game?.close() }
             } finally { voice?.close() }
             mux(video, audio, target)
         } finally { audio.delete() }
+        return applied
     }
     private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float, duckDb: Float) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)

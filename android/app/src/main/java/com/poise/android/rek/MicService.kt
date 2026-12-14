@@ -36,7 +36,9 @@ class MicService : Service() {
         const val PAUSE = "rek.mic.PAUSE"
         const val MUTE = "rek.mic.MUTE"
         const val CHANNEL = "rek_recording"
-        const val LIMIT_MS = 600_000L
+        /** Safety cap (Beta 17 removed the 10-minute beta limit). Recording also stops when storage runs low. */
+        const val LIMIT_MS = 3 * 3_600_000L
+        const val MIN_FREE_BYTES = 500L * 1024 * 1024
         val state = MutableStateFlow(ProbeState())
         /** Adjustable while recording: sensitivity applies live, levels apply when the MP4 is mixed. */
         @Volatile var liveGain = 12f
@@ -45,6 +47,7 @@ class MicService : Service() {
         @Volatile var masterLevel = 1f
         /** Voice priority: dB the game/call track is lowered while the user talks (applied at mix). */
         @Volatile var duckDb = 6f
+        @Volatile var autoBalance = true
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -108,6 +111,7 @@ class MicService : Service() {
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
+        autoBalance = intent.getBooleanExtra("autoBalance", true)
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
@@ -208,6 +212,9 @@ class MicService : Service() {
         var shellMicDb = -120f
         var shellCallDb: Float? = null
         val pullRunning = AtomicBoolean(false)
+        var liveTreatedFile: File? = null
+        var shellOutDb = -120f
+        var shellStats = ""
         var puller: Thread? = null
         var pullError: String? = null
         fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
@@ -247,21 +254,57 @@ class MicService : Service() {
                         if (shellMicStartNs > 0 || shellCallStartNs > 0) {
                             shell = sh; shellLink = sh
                             val targets = arrayOf(shellMicFile, shellCallFile)
+                            // Beta 17: the Shizuku voice is denoised and levelled while recording (as the app
+                            // mic path does), so long recordings finalize quickly instead of re-processing at the end.
+                            val treatedTarget = shellMicFile?.let { File(dir, "${id}_treated_shizuku.wav") }
+                            liveTreatedFile = treatedTarget
+                            val dn = denoiser
+                            val fs = frameSize
                             pullRunning.set(true)
                             puller = Thread({
                                 val outs = targets.map { f -> f?.let { java.io.FileOutputStream(it, true) } }
+                                val writer = treatedTarget?.let { WavWriter(it, rate) }
+                                val gainProc = MicGain(liveGain, agc, rate)
+                                val frame = FloatArray(fs)
+                                var pos = 0
+                                var inEnergy = 0.0; var outEnergy = 0.0; var frames = 0L; var active = 0L
+                                fun process(n: Int) {
+                                    gainProc.maxDb = liveGain
+                                    val src = if (n == fs) frame else frame.copyOf(fs)
+                                    val filtered = dn?.processFrame(src) ?: src
+                                    val out = gainProc.process(filtered)
+                                    writer?.write(if (n == fs) out else out.copyOf(n))
+                                    val ri = AudioMath.rms(src); val ro = AudioMath.rms(out)
+                                    inEnergy += ri * ri; outEnergy += ro * ro; frames++
+                                    if (AudioMath.db(ri) > -60f) active++
+                                    shellOutDb = AudioMath.db(ro)
+                                }
+                                fun voice(bytes: ByteArray) {
+                                    var i = 0
+                                    while (i + 1 < bytes.size) {
+                                        frame[pos++] = ((bytes[i].toInt() and 0xff) or (bytes[i + 1].toInt() shl 8)).toShort() / 32768f
+                                        if (pos == fs) { process(fs); pos = 0 }
+                                        i += 2
+                                    }
+                                }
                                 fun pull(): Boolean {
                                     var got = false
-                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) { o.write(b); got = true } } }
+                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) { o.write(b); if (i == 0) voice(b); got = true } } }
                                     return got
                                 }
                                 try {
                                     while (pullRunning.get()) if (!pull()) Thread.sleep(20)
                                     var guard = 0
-                                    while (pull() && guard++ < 2000) Unit
+                                    while (pull() && guard++ < 4000) Unit
+                                    if (pos > 0) { for (k in pos until fs) frame[k] = 0f; process(pos); pos = 0 }
                                 } catch (e: Exception) { pullError = e.javaClass.simpleName }
-                                finally { outs.forEach { runCatching { it?.close() } } }
-                            }, "REK shizuku pull").also { it.start() }
+                                finally {
+                                    outs.forEach { runCatching { it?.close() } }
+                                    runCatching { writer?.close() }
+                                    if (frames > 0) shellStats = "Shizuku mic RMS in %.1f dBFS, out %.1f dBFS, frames above -60 dBFS %.1f%%".format(java.util.Locale.US,
+                                        AudioMath.db(kotlin.math.sqrt(inEnergy / frames).toFloat()), AudioMath.db(kotlin.math.sqrt(outEnergy / frames).toFloat()), 100.0 * active / frames)
+                                }
+                            }, "REK shizuku pull").also { it.priority = Thread.MAX_PRIORITY; it.start() }
                         }
                         val why = listOf(r["envError"], r["micError"], r["callError"], r["error"]).firstOrNull { !it.isNullOrBlank() }
                         shellLabel = when {
@@ -309,6 +352,7 @@ class MicService : Service() {
             }
             val started = SystemClock.elapsedRealtime()
             var nextUpdate = 0L
+            var nextSpaceCheck = 0L
             var nextAlign = 0L
             var lastRead = started
             val processor = MicGain(gain, agc, rate)
@@ -321,7 +365,11 @@ class MicService : Service() {
             while (running.get()) {
                 val now = SystemClock.elapsedRealtime()
                 val elapsed = now - started - pausedMs - if (paused) now - pauseAt else 0L
-                if (elapsed >= LIMIT_MS || now - started >= LIMIT_MS + 300_000L) { message = "Saved (10-minute beta limit)"; break }
+                if (elapsed >= LIMIT_MS || now - started >= LIMIT_MS + 3_600_000L) { message = "Saved (3-hour limit)"; break }
+                if (now >= nextSpaceCheck) {
+                    nextSpaceCheck = now + 5000
+                    if (dir.usableSpace in 0 until MIN_FREE_BYTES) { message = "Saved (storage almost full)"; break }
+                }
                 val sc = screen
                 if (sc != null && pauseWanted.get() != paused) {
                     if (pauseWanted.get()) {
@@ -435,7 +483,7 @@ class MicService : Service() {
                     val route = config?.audioDevice ?: m?.record?.routedDevice
                     val status = if (silenced == true) "Silenced by Android" else micStatus
                     if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
-                    val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellMicDb else output, route = route?.productName?.toString() ?: "-",
+                    val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellOutDb else output, route = route?.productName?.toString() ?: "-",
                         silenced = silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
                         message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
                         playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus, playbackDb = shellCallDb ?: playback?.lastDb,
@@ -459,6 +507,13 @@ class MicService : Service() {
             val screenFile = screen?.finish()
             internal = playback?.finish()
             runCatching { projection?.stop() }
+            var shellSummary = ""
+            shell?.let { sh0 ->
+                shellSummary = runCatching { sh0.stop() }.getOrElse { "stop failed: " + it.javaClass.simpleName }
+                pullRunning.set(false)
+                // The puller drains what is left and finishes processing it with the live denoiser.
+                runCatching { puller?.join(60_000) }
+            }
             runCatching { mic?.shutdown() }; runCatching { denoiser?.close() }
             var saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
             if (!saved) { raw?.delete(); treated?.delete() }
@@ -467,10 +522,8 @@ class MicService : Service() {
             var callOffset = playback?.offsetUs ?: 0L
             val sh = shell
             if (sh != null) {
-                val summary = runCatching { sh.stop() }.getOrElse { "stop failed: " + it.javaClass.simpleName }
-                pullRunning.set(false)
-                runCatching { puller?.join(5000) }
-                diagnostic.note("Shizuku stop: $summary" + (pullError?.let { " | pull error: $it" } ?: ""))
+                diagnostic.note("Shizuku stop: $shellSummary" + (pullError?.let { " | pull error: $it" } ?: ""))
+                if (shellStats.isNotEmpty()) diagnostic.note(shellStats)
                 val screenNs = screen?.startedNs ?: 0L
                 shellCallFile?.let { f ->
                     WavFiles.patch(f, rate)
@@ -481,8 +534,14 @@ class MicService : Service() {
                     val shellRatio = WavFiles.liveRatio(f, rate)
                     val appRatio = if (saved) WavFiles.liveRatio(raw, rate) else 0.0
                     diagnostic.note("Mic audio present: app %.0f%% vs Shizuku %.0f%%".format(java.util.Locale.US, appRatio * 100, shellRatio * 100))
-                    if (shellRatio > 0.02) {
-                        // Stitch Shizuku + app captures so a block silenced in one is filled by the other.
+                    val live = liveTreatedFile
+                    if (shellRatio > 0.02 && !saved && live != null && WavFiles.samples(live) > 0 && puller?.isAlive != true) {
+                        raw = f; treated = live; saved = true
+                        micOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0)
+                        diagnostic.note("Using Shizuku mic track (processed live)")
+                    } else if (shellRatio > 0.02) {
+                        live?.delete()
+                        // Fallback: stitch Shizuku + app captures so a block silenced in one is filled by the other.
                         val merged = File(dir, "${id}_voice_merged.wav")
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
@@ -509,7 +568,8 @@ class MicService : Service() {
                 if (saved || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     try {
-                        Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel, duckDb)
+                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance)
+                        if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         video = final; screenFile.delete()
                     } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
                 } else { video = screenFile; message = "Video saved without audio" }

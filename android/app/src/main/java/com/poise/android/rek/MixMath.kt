@@ -3,7 +3,8 @@ package com.poise.android.rek
 object MixMath {
     /** Mix independent source levels, apply the master level, soft saturation above 90% full scale. */
     fun sample(voice: Int, playback: Int, voiceLevel: Float, playbackLevel: Float, master: Float = 1f): Short {
-        val x = (voice * voiceLevel.coerceIn(0f, 1.5f) + playback * playbackLevel.coerceIn(0f, 1.5f)) * master.coerceIn(0f, 1.5f) / 32767f
+        // Voice up to 6x (+15.6 dB) so automatic balance can lift a quiet voice; saturation stays soft.
+        val x = (voice * voiceLevel.coerceIn(0f, 6f) + playback * playbackLevel.coerceIn(0f, 1.5f)) * master.coerceIn(0f, 1.5f) / 32767f
         val a = kotlin.math.abs(x)
         val y = if (a <= 0.9f) a else 0.9f + 0.1f * ((a - 0.9f) / (a - 0.8f))
         return (kotlin.math.sign(x) * y * 32767f).toInt().coerceIn(-32767, 32767).toShort()
@@ -37,4 +38,29 @@ class Ducker(rate: Int, depthDb: Float, thresholdDb: Float = -40f,
         gain += (target - gain) * (if (target < gain) attack else release)
         return gain
     }
+}
+
+/**
+ * Automatic voice/call balance (Beta 17). Compares the energy-mean level of the active 10 ms blocks
+ * of the voice and of the game/call track, then sets the voice [targetDb] above the call. Discord
+ * normalizes friends' voices loudly; this keeps the user's voice from sounding quieter.
+ */
+object Loudness {
+    fun activeDb(sample: (Long) -> Int, from: Long, to: Long, rate: Int, gateDb: Float = -45f): Float? {
+        val block = (rate / 100).coerceAtLeast(1)
+        val gate = AudioMath.linear(gateDb).toDouble().let { it * it }
+        var sum = 0.0; var count = 0L
+        var t = from
+        while (t + block <= to) {
+            var e = 0.0
+            for (i in 0 until block) { val x = sample(t + i) / 32768.0; e += x * x }
+            e /= block
+            if (e > gate) { sum += e; count++ }
+            t += block
+        }
+        return if (count < 50) null else (10 * kotlin.math.log10(sum / count)).toFloat()
+    }
+
+    fun balanceGainDb(voiceDb: Float?, otherDb: Float?, targetDb: Float = 2f, min: Float = -6f, max: Float = 12f): Float =
+        if (voiceDb == null || otherDb == null) 0f else (otherDb + targetDb - voiceDb).coerceIn(min, max)
 }

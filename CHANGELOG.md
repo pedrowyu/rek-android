@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta17 (compiled in CI; not validated on device)
+- Automatic voice/call balance: at mix time REK measures the active level of the voice and of the game/call track and sets the voice 2 dB above the call (-6 to +12 dB). On by default; manual sliders still apply on top.
+- 10-minute limit removed: safety cap of 3 hours; recording stops cleanly when free storage drops below 500 MB.
+- Shizuku voice is denoised and levelled live in the pull thread (like the app mic), so long recordings finalize fast; the end-of-recording stitch remains as fallback.
+- Live meter and report show the Shizuku mic levels.
+- Definitive logo: original geometric rabbit whose head is a record button, brand gradient; adaptive launcher icon.
+
 ## 0.1.0-beta16 (compiled in CI; validated by the user on Galaxy A54, Android 16, Discord call, Shizuku mode)
 - Beta 15 tracks (voice_merged / treated): the cuts are already in the raw voice, as exact-silence runs of 100–600 ms during the call, so the AI is not the cause.
 - Likely cause: during calls Android only lets the latest non-call capture through. REK's own app mic kept reopening (source rotation, call guard) and took that slot from the Shizuku mic.
