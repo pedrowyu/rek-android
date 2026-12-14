@@ -31,4 +31,23 @@ object GalleryExport {
         }
         return uri
     }
+
+    /** Opens a pending Movies/REK entry to write an MP4 straight into the gallery (Beta 20). */
+    fun begin(context: Context, timeMs: Long): Pair<Uri, android.os.ParcelFileDescriptor> {
+        val resolver = context.contentResolver
+        val name = "REK_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timeMs)) + ".mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/REK")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)) { "Gallery insert failed" }
+        val fd = try { checkNotNull(resolver.openFileDescriptor(uri, "rw")) } catch (e: Exception) { runCatching { resolver.delete(uri, null, null) }; throw e }
+        return uri to fd
+    }
+    fun publish(context: Context, uri: Uri) {
+        context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+    }
+    fun abort(context: Context, uri: Uri) { runCatching { context.contentResolver.delete(uri, null, null) } }
 }

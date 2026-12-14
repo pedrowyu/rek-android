@@ -64,3 +64,19 @@ object Loudness {
     fun balanceGainDb(voiceDb: Float?, otherDb: Float?, targetDb: Float = 2f, min: Float = -6f, max: Float = 12f): Float =
         if (voiceDb == null || otherDb == null) 0f else (otherDb + targetDb - voiceDb).coerceIn(min, max)
 }
+
+/** Accumulates the energy-mean level of active 10 ms blocks while recording (Beta 20), so automatic
+ *  balance needs no extra pass over the files when saving. Thread-confined to one writer. */
+class LevelTracker(rate: Int, gateDb: Float = -45f) {
+    private val block = (rate / 100).coerceAtLeast(1)
+    private val gate = AudioMath.linear(gateDb).toDouble().let { it * it }
+    private var acc = 0.0; private var n = 0
+    private var sum = 0.0; private var count = 0L
+    fun add(x: Float) {
+        acc += x.toDouble() * x; n++
+        if (n == block) { val e = acc / block; if (e > gate) { sum += e; count++ }; acc = 0.0; n = 0 }
+    }
+    fun add(samples: FloatArray, length: Int = samples.size) { for (i in 0 until length) add(samples[i]) }
+    /** Level in dBFS, or null with less than 0.5 s of active audio. */
+    val db: Float? get() = if (count < 50) null else (10 * kotlin.math.log10(sum / count)).toFloat()
+}

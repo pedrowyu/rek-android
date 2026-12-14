@@ -34,6 +34,8 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
         private set
     @Volatile var hadSignal = false
         private set
+    /** Active level of the captured track, measured live for automatic balance. */
+    val level = LevelTracker(rate)
     @Volatile var sessionId = -1
         private set
 
@@ -72,7 +74,7 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
                                 val frame = if (n == buffer.size) buffer else buffer.copyOf(n)
                                 val db = AudioMath.db(AudioMath.rms(frame)); lastDb = db
                                 if (db > -70f) hadSignal = true
-                                if (!paused.get()) { writer.write(frame); aligner.advance(n.toLong()) }
+                                if (!paused.get()) { writer.write(frame); aligner.advance(n.toLong()); level.add(frame) }
                             } else Thread.sleep(5)
                             val now = SystemClock.elapsedRealtime()
                             if (now >= nextAlign && !paused.get()) {

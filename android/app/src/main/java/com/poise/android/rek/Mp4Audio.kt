@@ -40,10 +40,20 @@ object Mp4Audio {
         companion object { const val BLOCK = 65536 }
     }
     /** @return voice gain applied by automatic balance in dB, or NaN when it did not run. */
+    /**
+     * Mixes voice + game/call into AAC and muxes it with the screen video.
+     * @param targetFd when set, the MP4 is written straight to it (e.g. a MediaStore gallery entry),
+     *   avoiding a second full copy of the video (Beta 20).
+     * @param levels voice and call active levels measured live; when null they are scanned from the files.
+     * @param progress 0..1 while encoding and muxing.
+     * @return voice gain applied by automatic balance in dB, or NaN when it did not run.
+     */
     fun join(video: File, mic: File?, internal: File?, rate: Int, micOffsetUs: Long,
-             delaySamples: Int, internalOffsetUs: Long, target: File, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f,
-             duckDb: Float = 0f, autoBalance: Boolean = false): Float {
-        val audio = File(target.parentFile, target.name + ".aac.m4a")
+             delaySamples: Int, internalOffsetUs: Long, target: File?, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f,
+             duckDb: Float = 0f, autoBalance: Boolean = false, targetFd: java.io.FileDescriptor? = null,
+             levels: Pair<Float?, Float?>? = null, progress: (Float) -> Unit = {}): Float {
+        require(target != null || targetFd != null)
+        val audio = File(video.parentFile, video.name + ".aac.m4a")
         var applied = Float.NaN
         try {
             require(mic != null || internal != null)
@@ -53,19 +63,22 @@ object Mp4Audio {
                 try {
                     var voiceLevel = voiceMix
                     if (autoBalance && voice != null && game != null) {
-                        val v = Loudness.activeDb({ voice.at(it) }, voice.start, voice.end, rate)
-                        val g = Loudness.activeDb({ game.at(it) }, game.start, game.end, rate)
+                        val v = if (levels != null) levels.first else Loudness.activeDb({ voice.at(it) }, voice.start, voice.end, rate)
+                        val g = if (levels != null) levels.second else Loudness.activeDb({ game.at(it) }, game.start, game.end, rate)
                         applied = Loudness.balanceGainDb(v, g)
                         voiceLevel = voiceMix * AudioMath.linear(applied)
                     }
-                    encode(voice, game, rate, audio, voiceLevel, gameMix, master, duckDb)
+                    encode(voice, game, rate, audio, voiceLevel, gameMix, master, duckDb) { progress(it * 0.45f) }
                 } finally { game?.close() }
             } finally { voice?.close() }
-            mux(video, audio, target)
+            mux(video, audio, { if (targetFd != null) MediaMuxer(targetFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                else MediaMuxer(target!!.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4) }) { progress(0.45f + it * 0.55f) }
+            progress(1f)
         } finally { audio.delete() }
         return applied
     }
-    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float, duckDb: Float) {
+    private fun encode(voice: Pcm?, game: Pcm?, rate: Int, file: File, voiceMix: Float, gameMix: Float, master: Float, duckDb: Float,
+                       progress: (Float) -> Unit) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
         var started = false
@@ -85,10 +98,14 @@ object Mp4Audio {
             var receivedEos = false
             var lastProgress = android.os.SystemClock.elapsedRealtime()
             var track = -1
+            var reported = -1
             while (!receivedEos) {
                 check(android.os.SystemClock.elapsedRealtime() - lastProgress < 15000) { "AAC encoder stalled" }
                 if (!sentEos) {
-                    val i = codec.dequeueInputBuffer(10000)
+                    // Beta 19 waited 10 ms here and drained one output per pass, so a 1-hour recording
+                    // spent tens of minutes in AAC encoding. Now input never blocks long and all ready
+                    // output is drained every pass.
+                    val i = codec.dequeueInputBuffer(1000)
                     if (i >= 0) {
                         val b = checkNotNull(codec.getInputBuffer(i))
                         b.clear(); b.order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -103,23 +120,28 @@ object Mp4Audio {
                         codec.queueInputBuffer(i, 0, n * 2, pts, if (n == 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
                         position += n; sentEos = n == 0
                         lastProgress = android.os.SystemClock.elapsedRealtime()
+                        val pct = if (end > 0) (position * 100 / end).toInt() else 100
+                        if (pct != reported) { reported = pct; progress(pct / 100f) }
                     }
                 }
-                when (val i = codec.dequeueOutputBuffer(info, 10000)) {
-                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        track = out.addTrack(codec.outputFormat); out.start(); started = true
-                        lastProgress = android.os.SystemClock.elapsedRealtime()
-                    }
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
-                    else -> if (i >= 0) {
-                        val b = checkNotNull(codec.getOutputBuffer(i))
-                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                            check(started); b.position(info.offset); b.limit(info.offset + info.size)
-                            out.writeSampleData(track, b, info)
+                drain@ while (true) {
+                    when (val i = codec.dequeueOutputBuffer(info, if (sentEos) 10000 else 0)) {
+                        MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            track = out.addTrack(codec.outputFormat); out.start(); started = true
+                            lastProgress = android.os.SystemClock.elapsedRealtime()
                         }
-                        receivedEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        codec.releaseOutputBuffer(i, false)
-                        lastProgress = android.os.SystemClock.elapsedRealtime()
+                        MediaCodec.INFO_TRY_AGAIN_LATER -> break@drain
+                        else -> if (i >= 0) {
+                            val b = checkNotNull(codec.getOutputBuffer(i))
+                            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                check(started); b.position(info.offset); b.limit(info.offset + info.size)
+                                out.writeSampleData(track, b, info)
+                            }
+                            receivedEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            codec.releaseOutputBuffer(i, false)
+                            lastProgress = android.os.SystemClock.elapsedRealtime()
+                            if (receivedEos) break@drain
+                        }
                     }
                 }
             }
@@ -128,7 +150,7 @@ object Mp4Audio {
             try { if (started) writer?.stop() } finally { writer?.release() }
         }
     }
-    private fun mux(video: File, audio: File, target: File) {
+    private fun mux(video: File, audio: File, open: () -> MediaMuxer, progress: (Float) -> Unit) {
         val v = MediaExtractor(); val a = MediaExtractor()
         var writer: MediaMuxer? = null
         var started = false
@@ -137,13 +159,14 @@ object Mp4Audio {
             val vi = (0 until v.trackCount).first { v.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             val ai = (0 until a.trackCount).first { a.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
             val vf = v.getTrackFormat(vi)
-            val out = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val out = open()
             writer = out
             val vt = out.addTrack(vf); val at = out.addTrack(a.getTrackFormat(ai))
             v.selectTrack(vi); a.selectTrack(ai); out.start(); started = true
             val b = ByteBuffer.allocateDirect(8 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
             val limit = if (vf.containsKey(MediaFormat.KEY_DURATION)) vf.getLong(MediaFormat.KEY_DURATION) else Long.MAX_VALUE
+            var reported = -1
             while (v.sampleTime >= 0 || (a.sampleTime >= 0 && a.sampleTime <= limit)) {
                 val useVideo = v.sampleTime >= 0 && (a.sampleTime < 0 || a.sampleTime > limit || v.sampleTime <= a.sampleTime)
                 val ex = if (useVideo) v else a
@@ -152,6 +175,10 @@ object Mp4Audio {
                 if (n < 0) break
                 info.set(0, n, ex.sampleTime, if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 out.writeSampleData(if (useVideo) vt else at, b, info)
+                if (useVideo && limit != Long.MAX_VALUE && limit > 0) {
+                    val pct = (ex.sampleTime * 100 / limit).toInt().coerceIn(0, 100)
+                    if (pct != reported) { reported = pct; progress(pct / 100f) }
+                }
                 ex.advance()
             }
         } finally {

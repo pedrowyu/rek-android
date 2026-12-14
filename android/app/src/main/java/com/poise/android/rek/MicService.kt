@@ -26,7 +26,7 @@ data class ProbeState(
     val accessibility: Boolean = false, val micPaddedMs: Long = 0, val hasMic: Boolean = false,
     val hasPlayback: Boolean = false, val galleryUri: String? = null, val galleryStatus: String? = null,
     val guardYields: Int = 0, val callBlocked: Boolean = false,
-    val shizuku: String? = null
+    val shizuku: String? = null, val saveProgress: Float? = null
 )
 
 class MicService : Service() {
@@ -213,6 +213,9 @@ class MicService : Service() {
         var shellMicDb = -120f
         var shellCallDb: Float? = null
         val pullRunning = AtomicBoolean(false)
+        // Live levels for automatic balance (no extra pass over the files when saving).
+        val voiceLevelTracker = LevelTracker(48000)
+        val callLevelTracker = LevelTracker(48000)
         var liveTreatedFile: File? = null
         var shellOutDb = -120f
         var shellStats = ""
@@ -274,6 +277,7 @@ class MicService : Service() {
                                     val src = if (n == fs) frame else frame.copyOf(fs)
                                     val filtered = dn?.processFrame(src) ?: src
                                     val out = gainProc.process(filtered)
+                                    voiceLevelTracker.add(out, n)
                                     writer?.write(if (n == fs) out else out.copyOf(n))
                                     val ri = AudioMath.rms(src); val ro = AudioMath.rms(out)
                                     inEnergy += ri * ri; outEnergy += ro * ro; frames++
@@ -290,7 +294,10 @@ class MicService : Service() {
                                 }
                                 fun pull(): Boolean {
                                     var got = false
-                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) { o.write(b); if (i == 0) voice(b); got = true } } }
+                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) {
+                                        o.write(b); got = true
+                                        if (i == 0) voice(b) else { var k = 0; while (k + 1 < b.size) { callLevelTracker.add(((b[k].toInt() and 0xff) or (b[k + 1].toInt() shl 8)).toShort() / 32768f); k += 2 } }
+                                    } } }
                                     return got
                                 }
                                 try {
@@ -417,6 +424,7 @@ class MicService : Service() {
                                 treatedWriter?.write(processed)
                                 aligner?.advance(frame.size.toLong())
                                 output = AudioMath.db(AudioMath.rms(processed)); count += frame.size
+                                voiceLevelTracker.add(processed)
                                 if (!muted) diagnostic.observe(input, output, frame.size)
                             }
                             pos = 0
@@ -568,15 +576,38 @@ class MicService : Service() {
             if (screenFile != null) {
                 if (saved || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
+                    val started0 = SystemClock.elapsedRealtime()
+                    val levels = voiceLevelTracker.db to (if (shellCallFile != null && callTrack == shellCallFile) callLevelTracker.db else playback?.level?.db)
+                    var lastShown = -1
+                    val onProgress: (Float) -> Unit = { f ->
+                        val pct = (f * 100).toInt()
+                        if (pct != lastShown) { lastShown = pct; state.value = state.value.copy(saveProgress = f) }
+                    }
+                    // Beta 20: write the final MP4 straight into the gallery (one copy of the video instead of two).
+                    var gallery: Pair<android.net.Uri, ParcelFileDescriptor>? = null
+                    if (autoGallery) gallery = runCatching { GalleryExport.begin(this, id) }.onFailure { galleryStatus = "failed: " + it.javaClass.simpleName }.getOrNull()
                     try {
-                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset, final, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance)
+                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset,
+                            if (gallery == null) final else null, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance,
+                            gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null, onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
-                        video = final; screenFile.delete()
-                    } catch (e: Exception) { final.delete(); video = screenFile; message = "Audio mux failed; video only" }
+                        val g = gallery
+                        if (g != null) {
+                            runCatching { g.second.close() }
+                            GalleryExport.publish(this, g.first)
+                            galleryUri = g.first.toString(); galleryStatus = "saved"; video = null
+                        } else video = final
+                        screenFile.delete()
+                        diagnostic.note("Saved in %.1f s".format(java.util.Locale.US, (SystemClock.elapsedRealtime() - started0) / 1000.0) + if (g != null) " (written straight to gallery)" else "")
+                    } catch (e: Exception) {
+                        gallery?.let { runCatching { it.second.close() }; GalleryExport.abort(this, it.first) }
+                        final.delete(); video = screenFile; message = "Audio mux failed; video only"
+                        diagnostic.note("Mux failed: ${e.javaClass.simpleName}: ${e.message}")
+                    }
                 } else { video = screenFile; message = "Video saved without audio" }
             }
             val finished = video
-            if (autoGallery && finished != null) {
+            if (autoGallery && finished != null && galleryUri == null) {
                 try { galleryUri = GalleryExport.saveVideo(this, finished).toString(); galleryStatus = "saved" }
                 catch (e: Exception) { galleryStatus = "failed: " + e.javaClass.simpleName }
             }
@@ -590,7 +621,7 @@ class MicService : Service() {
             val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
             main.post {
                 worker = null
-                state.value = last.copy(active = false, finalizing = false, paused = false, screenReady = false, message = message,
+                state.value = last.copy(active = false, finalizing = false, saveProgress = null, paused = false, screenReady = false, message = message,
                     raw = if (saved) raw else null, treated = if (saved) treated else null, internal = internal, video = video, micMuted = false, report = report, galleryUri = galleryUri, galleryStatus = galleryStatus,
                     playbackStatus = if (playbackEnabled && data != null && internal == null) "Unavailable or no data" else playbackStatus)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()

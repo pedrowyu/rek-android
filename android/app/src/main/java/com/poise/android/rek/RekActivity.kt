@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.activity.result.IntentSenderRequest
+import android.provider.MediaStore
+import android.widget.MediaController
+import android.widget.VideoView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,6 +83,9 @@ class RekActivity : ComponentActivity() {
     private var useShizuku by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
     private var gallerySaving by mutableStateOf(false)
+    private var galleryVersion by mutableIntStateOf(0)
+    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { galleryVersion++ }
+    private val videoPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { galleryVersion++ }
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
@@ -127,15 +146,16 @@ class RekActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Header(s)
                         when (tab) {
+                            1 -> GalleryTab(s)
                             0 -> {
                                 Hero(s)
                                 if (s.active || s.finalizing) LiveCard(s) else {
                                     Result(s)
                                     SourcesCard()
-                                    CallReadyCard { tab = 1 }
+                                    CallReadyCard { tab = 2 }
                                 }
                             }
-                            1 -> {
+                            2 -> {
                                 CallDrawer(s)
                                 VideoDrawer(s)
                                 MixDrawer(s)
@@ -153,8 +173,8 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
         NavigationBar(containerColor = Rek.Card, tonalElevation = 0.dp) {
-            listOf(Triple(Icons.Default.Home, t("Gravar", "Record"), 0), Triple(Icons.Default.Settings, t("Ajustes", "Settings"), 1),
-                Triple(Icons.Default.Info, t("Diagnóstico", "Diagnostics"), 2)).forEach { (icon, label, i) ->
+            listOf(Triple(Icons.Default.Home, t("Gravar", "Record"), 0), Triple(Icons.Default.PlayArrow, t("Galeria", "Gallery"), 1),
+                Triple(Icons.Default.Settings, t("Ajustes", "Settings"), 2), Triple(Icons.Default.Info, t("Diagnóstico", "Diagnostics"), 3)).forEach { (icon, label, i) ->
                 NavigationBarItem(selected = tab == i, onClick = { onTab(i) }, icon = { Icon(icon, contentDescription = null) },
                     label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = Color.White, selectedTextColor = Rek.Text,
@@ -195,8 +215,14 @@ class RekActivity : ComponentActivity() {
                     if (s.hasMic) ActionButton(if (s.micMuted) t("Ativar voz", "Unmute") else t("Mutar voz", "Mute voice"), Modifier.weight(1f)) {
                         startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }
                 }
-            } else if (!s.active) {
-                Text(if (s.finalizing) t("Salvando vídeo…", "Saving video…") else t("Toque para gravar", "Tap to record"), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                Text(if (s.finalizing) t("Salvando vídeo…", "Saving video…") + (s.saveProgress?.let { " ${(it * 100).toInt()}%" } ?: "") else t("Toque para gravar", "Tap to record"),
+                    color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                s.saveProgress?.takeIf { s.finalizing }?.let { p ->
+                    Box(Modifier.fillMaxWidth(0.7f).height(6.dp).clip(RoundedCornerShape(50)).background(Rek.Line)) {
+                        Box(Modifier.fillMaxWidth(p.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50)).background(Rek.Brand))
+                    }
+                }
                 Text(listOfNotNull("${resolution}p", "$fps FPS", if (useShizuku) "Shizuku" else null, if (autoGallery) t("Galeria", "Gallery") else null).joinToString("  ·  "),
                     color = Rek.Sub, fontSize = 12.sp)
             }
@@ -265,6 +291,111 @@ class RekActivity : ComponentActivity() {
         }
     }
 
+    /** In-app gallery (Beta 20): REK recordings from Movies/REK and videos kept only in the app. */
+    @Composable private fun GalleryTab(s: ProbeState) {
+        var items by remember { mutableStateOf<List<RekVideo>?>(null) }
+        var playing by remember { mutableStateOf<RekVideo?>(null) }
+        var confirmDelete by remember { mutableStateOf<RekVideo?>(null) }
+        LaunchedEffect(galleryVersion, s.galleryUri, s.video, s.active) {
+            items = withContext(Dispatchers.IO) { GalleryRepo.list(this@RekActivity) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Galeria", "Gallery"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 24.sp, modifier = Modifier.weight(1f))
+            items?.let { Text(if (it.size == 1) t("1 vídeo", "1 video") else t("${it.size} vídeos", "${it.size} videos"), color = Rek.Sub, fontSize = 13.sp) }
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.Card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Vídeos de antes de reinstalar o app não aparecem sem permissão.", "Videos from before a reinstall need permission."), color = Rek.Sub, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { videoPermission.launch(Manifest.permission.READ_MEDIA_VIDEO) }) { Text(t("Permitir", "Allow"), color = Rek.Cyan) }
+            }
+        }
+        val list = items
+        when {
+            list == null -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Rek.Cyan) }
+            list.isEmpty() -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t("Nenhuma gravação ainda", "No recordings yet"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(t("Seus vídeos aparecem aqui depois de gravar.", "Your videos show up here after recording."), color = Rek.Sub, fontSize = 14.sp, textAlign = TextAlign.Center)
+            }
+            else -> list.chunked(2).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { v -> VideoCard(v, Modifier.weight(1f)) { playing = v } }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+        playing?.let { v -> PlayerDialog(v, onClose = { playing = null }, onDelete = { confirmDelete = v }) }
+        confirmDelete?.let { v ->
+            AlertDialog(onDismissRequest = { confirmDelete = null }, containerColor = Rek.Card, titleContentColor = Rek.Text, textContentColor = Rek.Text,
+                title = { Text(t("Apagar vídeo?", "Delete video?"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold) },
+                text = { Text(t("O vídeo será removido do celular.", "The video will be removed from the phone.")) },
+                confirmButton = { TextButton(onClick = { confirmDelete = null; playing = null; deleteVideo(v) }) { Text(t("Apagar", "Delete"), color = Rek.Red) } },
+                dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(t("Cancelar", "Cancel"), color = Rek.Sub) } })
+        }
+    }
+
+    @Composable private fun VideoCard(v: RekVideo, modifier: Modifier, onOpen: () -> Unit) {
+        val thumb by produceState<android.graphics.Bitmap?>(null, v.uri) { value = withContext(Dispatchers.IO) { GalleryRepo.thumbnail(this@RekActivity, v) } }
+        Column(modifier.clip(RoundedCornerShape(18.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(18.dp))
+            .clickable(onClickLabel = t("Assistir", "Play")) { onOpen() }) {
+            Box(Modifier.fillMaxWidth().aspectRatio(0.8f).background(Rek.CardHigh), contentAlignment = Alignment.Center) {
+                thumb?.let { Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                    ?: Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Rek.Sub)
+                Text(clock(v.durationMs / 1000), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xB3000000)).padding(horizontal = 6.dp, vertical = 2.dp))
+                if (v.file != null) Text(t("só no app", "app only"), color = Rek.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xB3000000)).padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(SimpleDateFormat(if (pt) "dd/MM · HH:mm" else "MMM d · HH:mm", Locale.getDefault()).format(Date(v.dateMs)), color = Rek.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(GalleryRepo.sizeLabel(v.bytes), color = Rek.Sub, fontSize = 12.sp)
+            }
+        }
+    }
+
+    @Composable private fun PlayerDialog(v: RekVideo, onClose: () -> Unit, onDelete: () -> Unit) {
+        Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            var view by remember { mutableStateOf<VideoView?>(null) }
+            DisposableEffect(v.uri) { onDispose { runCatching { view?.stopPlayback() } } }
+            Column(Modifier.fillMaxSize().background(Rek.Black)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onClose) { Text("✕", color = Rek.Text, fontSize = 20.sp) }
+                    Text(SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault()).format(Date(v.dateMs)), color = Rek.Text, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(clock(v.durationMs / 1000), color = Rek.Sub, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    AndroidView(factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx); controller.setAnchorView(this); setMediaController(controller)
+                            setVideoURI(v.uri); setOnPreparedListener { start() }
+                            view = this
+                        }
+                    }, modifier = Modifier.fillMaxSize())
+                }
+                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f), primary = true) { if (v.file != null) share(v.file) else shareUri(v.uri) }
+                    ActionButton(t("Abrir em…", "Open in…"), Modifier.weight(1f)) {
+                        val u = if (v.file != null) FileProvider.getUriForFile(this@RekActivity, "${packageName}.files", v.file) else v.uri
+                        open(u)
+                    }
+                    ActionButton(t("Apagar", "Delete"), Modifier.weight(0.8f)) { onDelete() }
+                }
+            }
+        }
+    }
+
+    private fun deleteVideo(v: RekVideo) {
+        if (v.file != null) { v.file.delete(); galleryVersion++; return }
+        try { contentResolver.delete(v.uri, null, null); galleryVersion++ }
+        catch (e: SecurityException) {
+            if (Build.VERSION.SDK_INT >= 30) runCatching {
+                val pi = MediaStore.createDeleteRequest(contentResolver, listOf(v.uri))
+                deleteRequest.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            }
+        }
+    }
+
     @Composable private fun DiagnosticTab(s: ProbeState) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -298,12 +429,13 @@ class RekActivity : ComponentActivity() {
     private fun versionName() = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
 
     @Composable private fun Result(s: ProbeState) {
-        if (s.active || (s.video == null && s.raw == null && s.internal == null)) return
+        if (s.active || (s.video == null && s.galleryUri == null && s.raw == null && s.internal == null)) return
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Blue.copy(alpha = 0.55f), RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionTitle(t("Última gravação", "Last recording"))
             Text("${clock(s.seconds)} · " + friendlyMessage(s.message), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            s.video?.let { video ->
+            if (s.video != null || s.galleryUri != null) {
+                val video = s.video
                 when {
                     s.galleryUri != null -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Badge(t("Salvo na galeria ✓", "Saved to gallery ✓"), Rek.Green)
@@ -312,9 +444,9 @@ class RekActivity : ComponentActivity() {
                     s.galleryStatus?.startsWith("failed") == true -> Text(t("Falha ao salvar na galeria: ", "Gallery save failed: ") + s.galleryStatus, color = Rek.Red, fontSize = 12.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (s.galleryUri == null) ActionButton(if (gallerySaving) t("Salvando…", "Saving…") else t("Salvar na galeria", "Save to gallery"), Modifier.weight(1f), primary = true, enabled = !gallerySaving) { saveToGallery(video) }
-                    else ActionButton(t("Abrir vídeo", "Open video"), Modifier.weight(1f), primary = true) { open(Uri.parse(s.galleryUri)) }
-                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f)) { share(video) }
+                    if (s.galleryUri == null && video != null) ActionButton(if (gallerySaving) t("Salvando…", "Saving…") else t("Salvar na galeria", "Save to gallery"), Modifier.weight(1f), primary = true, enabled = !gallerySaving) { saveToGallery(video) }
+                    else if (s.galleryUri != null) ActionButton(t("Abrir vídeo", "Open video"), Modifier.weight(1f), primary = true) { open(Uri.parse(s.galleryUri)) }
+                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f)) { s.galleryUri?.let { shareUri(Uri.parse(it)) } ?: video?.let { share(it) } }
                 }
             }
             Drawer("files", t("Faixas separadas", "Separate tracks"), t("Voz original, voz tratada e áudio interno (WAV)", "Original voice, processed voice and internal audio (WAV)")) {
@@ -491,6 +623,10 @@ class RekActivity : ComponentActivity() {
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }
+    }
+    fun shareUri(uri: Uri) {
+        runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "REK")) }
     }
     private fun share(file: File) {
         if (!file.exists()) return

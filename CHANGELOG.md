@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta20 (compiled in CI; screens reviewed as CI renders; not validated on device)
+- Faster saving: the AAC encoder loop waited 10 ms per pass and drained one output frame at a time, so audio encoding ran at about 2x real time (a 1-hour recording could take ~30 min). It now drains all ready output and never blocks long on input.
+- The final MP4 is written straight into the gallery (Movies/REK) instead of being written in the app and copied again.
+- Voice and call levels for automatic balance are measured live; no extra pass over the audio files when saving.
+- Saving shows a percentage and progress bar; the report states how long saving took.
+- New Gallery tab: REK recordings (gallery and app-only) with thumbnail, duration, date and size; built-in player with share, open-in and delete.
+
 ## 0.1.0-beta19 (compiled in CI; not validated on device)
 - Floating panel invisible mode: new "◌" button makes it fully transparent (also absent from the recording). A tap where it sits reveals it for 4 s; a second tap opens the panel; dragging reveals it too.
 - Settings › Saving & panel › "Start invisible".

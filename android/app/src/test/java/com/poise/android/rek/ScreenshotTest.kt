@@ -41,6 +41,16 @@ class ScreenshotTest {
         shot("02_settings")
     }
 
+    @Test fun f_gallery() {
+        open("Galeria", "Gallery")
+        shot("06_gallery")
+    }
+
+    @Test fun g_saving() {
+        MicService.state.value = ProbeState(active = true, finalizing = true, seconds = 3725, saveProgress = 0.42f, message = "Finalizing")
+        shot("07_saving")
+    }
+
     @Test fun e_diagnostics() {
         open("Diagnóstico", "Diagnostics")
         shot("05_diagnostics")
