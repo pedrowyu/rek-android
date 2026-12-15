@@ -36,6 +36,13 @@ class MossCleanService : Service() {
     )
 
     companion object {
+        /** Error codes shown localized by the UI; never raw English in a PT-BR dialog. */
+        const val ERR_VOICE_TRACK_NOT_FOUND = "voice_track_not_found"
+        const val ERR_MODEL_NOT_DOWNLOADED = "model_not_downloaded"
+        const val ERR_NO_SOURCE_VIDEO = "no_source_video"
+        const val ERR_EMPTY_VOICE_TRACK = "empty_voice_track"
+        const val ERR_CANCELLED = "cancelled"
+
         val state = MutableStateFlow(State())
         private val cancelFlag = AtomicBoolean(false)
 
@@ -45,6 +52,7 @@ class MossCleanService : Service() {
             val intent = Intent(context, MossCleanService::class.java)
                 .putExtra("videoUri", video.uri.toString())
                 .putExtra("videoFile", video.file?.absolutePath)
+                .putExtra("videoName", video.name)
                 .putExtra("recordingId", tracks.id)
             ContextCompat.startForegroundService(context, intent)
         }
@@ -59,15 +67,16 @@ class MossCleanService : Service() {
         startForegroundWithNotification()
         val videoUri = intent?.getStringExtra("videoUri")?.let { Uri.parse(it) }
         val videoFile = intent?.getStringExtra("videoFile")?.let { File(it) }
+        val videoName = intent?.getStringExtra("videoName") ?: ""
         val recordingId = intent?.getLongExtra("recordingId", -1L) ?: -1L
         thread(name = "REK mossformer") {
             try {
-                val uri = runJob(videoUri, videoFile, recordingId)
+                val uri = runJob(videoUri, videoFile, videoName, recordingId)
                 state.value = State(running = false, recordingId = recordingId, phase = "done",
                     progress = 1f, doneGalleryUri = uri.toString())
             } catch (e: Exception) {
                 state.value = State(running = false, recordingId = recordingId, phase = "error",
-                    error = if (cancelFlag.get()) "cancelled" else (e.message ?: e.javaClass.simpleName))
+                    error = if (cancelFlag.get()) ERR_CANCELLED else (e.message ?: e.javaClass.simpleName))
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -76,12 +85,16 @@ class MossCleanService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runJob(videoUri: Uri?, videoFile: File?, recordingId: Long): Uri {
+    private fun runJob(videoUri: Uri?, videoFile: File?, videoName: String, recordingId: Long): Uri {
+        // Resolve by the exact id the UI already found. Re-deriving it from the video name
+        // broke gallery recordings: a MediaStore video has no file, so the reconstructed
+        // name was empty and find() returned null for every new gallery recording.
         val video = RekVideo(videoUri ?: Uri.fromFile(videoFile), videoFile,
-            videoFile?.name ?: "", recordingId, 0, 0)
-        val tracks = RecordingTracksStore.find(this, video)
-            ?: error("voice track not found")
-        check(MossFormerModel.isInstalled(this)) { "model not downloaded" }
+            videoFile?.name ?: videoName, recordingId, 0, 0)
+        val tracks = RecordingTracksStore.findById(this, recordingId)
+            ?: RecordingTracksStore.find(this, video)
+            ?: error(ERR_VOICE_TRACK_NOT_FOUND)
+        check(MossFormerModel.isInstalled(this)) { ERR_MODEL_NOT_DOWNLOADED }
         val work = File(cacheDir, "moss-clean").apply { mkdirs() }
         val sourceCopy = File(work, "${tracks.id}_source.mp4")
         val cleanedRaw = File(work, "${tracks.id}_moss_raw.wav")
@@ -96,7 +109,7 @@ class MossCleanService : Service() {
                     state.value = state.value.copy(phase = "clean", progress = 0.02f + f * 0.76f)
                 }
             }
-            check(!cancelFlag.get()) { "cancelled" }
+            check(!cancelFlag.get()) { ERR_CANCELLED }
             state.value = state.value.copy(phase = "level", progress = 0.8f)
             // Same gain/AGC/limiter chain the treated track got, minus the live denoiser:
             // MossFormer2 replaces it on the raw voice instead of stacking on top of it.
@@ -109,7 +122,7 @@ class MossCleanService : Service() {
                 tracks.autoBalance, null, null) { f ->
                 state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
             }
-            check(!cancelFlag.get()) { "cancelled" }
+            check(!cancelFlag.get()) { ERR_CANCELLED }
             state.value = state.value.copy(phase = "save", progress = 0.99f)
             return GalleryExport.saveVideoNamed(this, output,
                 RecordingTracksStore.galleryName(tracks.id, "_limpo"))
@@ -123,7 +136,7 @@ class MossCleanService : Service() {
             file.inputStream().use { input -> target.outputStream().use { input.copyTo(it, 1 shl 20) } }
             return
         }
-        checkNotNull(uri) { "no source video" }
+        checkNotNull(uri) { ERR_NO_SOURCE_VIDEO }
         checkNotNull(contentResolver.openInputStream(uri)).use { input ->
             target.outputStream().use { input.copyTo(it, 1 shl 20) }
         }
@@ -157,7 +170,7 @@ object MossPreview {
     data class Result(val original: File, val cleaned: File, val startSeconds: Long)
 
     fun render(context: Context, tracks: RecordingTracks, cancel: AtomicBoolean): Result {
-        check(MossFormerModel.isInstalled(context)) { "model not downloaded" }
+        check(MossFormerModel.isInstalled(context)) { MossCleanService.ERR_MODEL_NOT_DOWNLOADED }
         val rate = tracks.rate
         val segmentSamples = 15 * rate
         val start = bestSegmentStart(tracks.rawVoice, rate, segmentSamples)

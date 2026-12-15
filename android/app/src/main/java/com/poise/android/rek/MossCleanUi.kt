@@ -40,6 +40,33 @@ import kotlin.concurrent.thread
  * job that saves a cleaned copy. The original recording is never touched.
  */
 
+
+/** Localized cleanup/preview/download error text; unknown details stay visible for diagnosis. */
+fun mossErrorText(code: String, pt: Boolean): String {
+    fun t(a: String, b: String) = if (pt) a else b
+    return when {
+        code == MossCleanService.ERR_CANCELLED -> t("Limpeza cancelada.", "Cleanup cancelled.")
+        code == MossCleanService.ERR_VOICE_TRACK_NOT_FOUND -> t(
+            "a trilha de voz separada desta gravação não foi encontrada no app, " +
+                "então não dá para limpar só o microfone sem afetar o resto.",
+            "this recording's separate voice track was not found in the app, " +
+                "so the microphone cannot be cleaned alone.")
+        code == MossCleanService.ERR_MODEL_NOT_DOWNLOADED -> t(
+            "o modelo MossFormer2 ainda não foi baixado (Ajustes › Microfone e IA).",
+            "the MossFormer2 model has not been downloaded yet (Settings › Microphone & AI).")
+        code == MossCleanService.ERR_NO_SOURCE_VIDEO -> t(
+            "o vídeo original não foi encontrado.", "the original video was not found.")
+        code == MossCleanService.ERR_EMPTY_VOICE_TRACK -> t(
+            "a trilha de voz desta gravação está vazia.", "this recording's voice track is empty.")
+        code.startsWith("HTTP ") -> t(
+            "o servidor respondeu $code ao baixar o modelo.", "the server answered $code while downloading the model.")
+        code == "sha256 mismatch" || code.startsWith("size ") -> t(
+            "o modelo baixado veio incompleto ou corrompido; tente baixar de novo no Wi-Fi.",
+            "the downloaded model was incomplete or corrupted; try downloading again on Wi-Fi.")
+        else -> code
+    }
+}
+
 @Composable
 fun MossModelSection(pt: Boolean) {
     val context = LocalContext.current
@@ -96,7 +123,7 @@ fun MossModelSection(pt: Boolean) {
         }
     }
     error?.let {
-        Text(t("Falha no download: $it", "Download failed: $it"), color = Rek.Red, fontSize = 13.sp)
+        Text(t("Falha no download: ", "Download failed: ") + mossErrorText(it, pt), color = Rek.Red, fontSize = 13.sp)
     }
     Text(
         t("Créditos: MossFormer2_SE_48K, Alibaba SLAB / ClearerVoice-Studio (Apache-2.0), " +
@@ -197,13 +224,13 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
                         )
                         job.error?.takeIf { job.recordingId == tracks!!.id }?.let {
                             Text(
-                                if (it == "cancelled") t("Limpeza cancelada.", "Cleanup cancelled.")
-                                else t("Falha na limpeza: $it", "Cleanup failed: $it"),
+                                if (it == MossCleanService.ERR_CANCELLED) mossErrorText(it, pt)
+                                else t("Falha na limpeza: ", "Cleanup failed: ") + mossErrorText(it, pt),
                                 color = Rek.Red, fontSize = 13.sp
                             )
                         }
                         previewError?.let {
-                            Text(t("Falha na prévia: $it", "Preview failed: $it"), color = Rek.Red, fontSize = 13.sp)
+                            Text(t("Falha na prévia: ", "Preview failed: ") + mossErrorText(it, pt), color = Rek.Red, fontSize = 13.sp)
                         }
                         val pv = preview
                         if (pv == null) {

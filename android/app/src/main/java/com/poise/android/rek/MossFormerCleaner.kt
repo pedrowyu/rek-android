@@ -93,7 +93,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
     fun cleanFile(rawWav: File, outWav: File, cancel: AtomicBoolean,
                   progress: (Float) -> Unit = {}): Long {
         val total = WavFiles.samples(rawWav)
-        require(total > 0) { "empty voice track" }
+        require(total > 0) { MossCleanService.ERR_EMPTY_VOICE_TRACK }
         val starts = windowStarts(total.toInt())
         var written = 0L
         // Overlap accumulator for the region shared with the next window.

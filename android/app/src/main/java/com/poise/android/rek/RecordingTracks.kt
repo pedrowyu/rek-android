@@ -79,8 +79,21 @@ object RecordingTracksStore {
      * sidecar/tracks are matched within that second.
      */
     fun find(context: Context, video: RekVideo): RecordingTracks? {
-        val dir = dir(context)
         val approxId = video.file?.let { idFromName(it.name) } ?: idFromName(video.name) ?: return null
+        return findIn(dir(context), approxId)
+    }
+
+    /**
+     * Finds the tracks by the exact recording id (Beta 21 fix): the cleanup service receives
+     * the id the UI already resolved, so it must not re-derive it from a gallery name it does
+     * not have — a MediaStore video has no file, and reconstructing it with an empty name made
+     * every gallery cleanup fail with "voice track not found" even for new recordings.
+     */
+    fun findById(context: Context, id: Long): RecordingTracks? =
+        if (id > 0) findIn(dir(context), id) else null
+
+    /** Resolution core over the recordings dir; [approxId] may be second-rounded (gallery name). */
+    fun findIn(dir: File, approxId: Long): RecordingTracks? {
         // Sidecar first (exact), searching the second the gallery name was rounded to.
         for (id in candidates(dir, approxId)) {
             val sidecar = File(dir, "${id}_tracks.properties")
