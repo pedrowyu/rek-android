@@ -611,6 +611,16 @@ class MicService : Service() {
                 try { galleryUri = GalleryExport.saveVideo(this, finished).toString(); galleryStatus = "saved" }
                 catch (e: Exception) { galleryStatus = "failed: " + e.javaClass.simpleName }
             }
+            // Beta 21: remember the separate tracks + mix settings so "Limpar ruído (IA)" can
+            // later clean only the microphone track and remix with internal audio untouched.
+            if (saved && raw != null) {
+                RecordingTracksStore.write(this, RecordingTracks(
+                    id = id, rawVoice = raw!!, treatedVoice = treated, internal = callTrack,
+                    rate = rate, micOffsetUs = micOffset, internalOffsetUs = callOffset,
+                    voiceMix = voiceLevel, gameMix = gameLevel, masterMix = masterLevel,
+                    duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
+                    exact = true))
+            }
             diagnostic.note("Call guard: ${guard.yields} yields, ${guard.steals} silenced-call releases, blocked=${guard.blocked}")
             recovery.proven?.let { getSharedPreferences("rek_runtime", MODE_PRIVATE).edit().putString("callSource", it).apply() }
             diagnostic.note("Source that worked in this call: ${recovery.proven ?: "none"}")
