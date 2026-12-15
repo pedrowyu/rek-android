@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta21 (compiled in CI; not validated on device)
+## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
   track only, with a 15 s before/after preview, background job with progress and cancel, and a new
   REK_<date>_limpo.mp4 copy in Movies/REK. The original recording is never modified and internal
@@ -10,7 +10,6 @@
   runtime only, not the model.
 - New recordings keep a tracks sidecar (offsets + mix settings) so cleanup remixes match the
   original; older recordings are matched by track file names with default volumes, stated in UI.
-- CI now also builds pull requests.
 - Beta 20 was validated by the user on the Galaxy A54 on 2026-12-15.
 
 ## 0.1.0-beta20 (compiled in CI; screens reviewed as CI renders; not validated on device)
