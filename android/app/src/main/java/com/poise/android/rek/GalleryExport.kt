@@ -12,10 +12,14 @@ import java.util.Locale
 
 /** Copies a finished MP4 into the phone gallery (Movies/REK). No storage permission on Android 10+. */
 object GalleryExport {
-    fun saveVideo(context: Context, file: File): Uri {
+    fun saveVideo(context: Context, file: File): Uri =
+        saveVideoNamed(context, file,
+            "REK_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(file.lastModified())) + ".mp4")
+
+    /** Like [saveVideo] with an explicit display name (Beta 21 cleaned copies: REK_..._limpo.mp4). */
+    fun saveVideoNamed(context: Context, file: File, name: String): Uri {
         require(file.exists() && file.length() > 0) { "Video file missing" }
         val resolver = context.contentResolver
-        val name = "REK_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(file.lastModified())) + ".mp4"
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
