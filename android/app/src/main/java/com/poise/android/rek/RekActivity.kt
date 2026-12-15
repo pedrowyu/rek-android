@@ -296,6 +296,7 @@ class RekActivity : ComponentActivity() {
         var items by remember { mutableStateOf<List<RekVideo>?>(null) }
         var playing by remember { mutableStateOf<RekVideo?>(null) }
         var confirmDelete by remember { mutableStateOf<RekVideo?>(null) }
+        var cleaning by remember { mutableStateOf<RekVideo?>(null) }
         LaunchedEffect(galleryVersion, s.galleryUri, s.video, s.active) {
             items = withContext(Dispatchers.IO) { GalleryRepo.list(this@RekActivity) }
         }
@@ -324,7 +325,10 @@ class RekActivity : ComponentActivity() {
                 }
             }
         }
-        playing?.let { v -> PlayerDialog(v, onClose = { playing = null }, onDelete = { confirmDelete = v }) }
+        playing?.let { v -> PlayerDialog(v, onClose = { playing = null }, onDelete = { confirmDelete = v },
+            onClean = { cleaning = v }) }
+        cleaning?.let { v -> MossCleanDialog(v, pt, onClose = { cleaning = null },
+            onDone = { cleaning = null; playing = null; galleryVersion++ }) }
         confirmDelete?.let { v ->
             AlertDialog(onDismissRequest = { confirmDelete = null }, containerColor = Rek.Card, titleContentColor = Rek.Text, textContentColor = Rek.Text,
                 title = { Text(t("Apagar vídeo?", "Delete video?"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold) },
@@ -353,7 +357,7 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun PlayerDialog(v: RekVideo, onClose: () -> Unit, onDelete: () -> Unit) {
+    @Composable private fun PlayerDialog(v: RekVideo, onClose: () -> Unit, onDelete: () -> Unit, onClean: () -> Unit) {
         Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             var view by remember { mutableStateOf<VideoView?>(null) }
             DisposableEffect(v.uri) { onDispose { runCatching { view?.stopPlayback() } } }
@@ -373,8 +377,11 @@ class RekActivity : ComponentActivity() {
                         }
                     }, modifier = Modifier.fillMaxSize())
                 }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ActionButton(t("Limpar ruído (IA)", "Clean noise (AI)"), Modifier.weight(1f), primary = true) { onClean() }
+                }
                 Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f), primary = true) { if (v.file != null) share(v.file) else shareUri(v.uri) }
+                    ActionButton(t("Compartilhar", "Share"), Modifier.weight(1f)) { if (v.file != null) share(v.file) else shareUri(v.uri) }
                     ActionButton(t("Abrir em…", "Open in…"), Modifier.weight(1f)) {
                         val u = if (v.file != null) FileProvider.getUriForFile(this@RekActivity, "${packageName}.files", v.file) else v.uri
                         open(u)
@@ -544,6 +551,7 @@ class RekActivity : ComponentActivity() {
             Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra fala baixa e alta", "Evens out quiet and loud speech"), agc, !s.active) { agc = it }
             SectionTitle(t("Isolamento de ruído (IA)", "Noise isolation (AI)"))
             Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
+            MossModelSection(pt)
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             Segmented(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão", "Default"), "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
             Text(t("Com o Shizuku ligado, a fonte é usada também durante a call.", "With Shizuku on, this source is also used during calls."), color = Rek.Sub, fontSize = 12.sp)
