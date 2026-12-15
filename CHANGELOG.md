@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0-beta21 (compiled in CI; not validated on device)
+- "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
+  track only, with a 15 s before/after preview, background job with progress and cancel, and a new
+  REK_<date>_limpo.mp4 copy in Movies/REK. The original recording is never modified and internal
+  game/call audio is remixed untouched. See docs/BETA-21.md.
+- The model is an optional 94 MB in-app download (Settings › Microphone & AI), pinned and
+  SHA-256-verified, deletable; nothing is uploaded. ONNX Runtime Android added; APK grows by the
+  runtime only, not the model.
+- New recordings keep a tracks sidecar (offsets + mix settings) so cleanup remixes match the
+  original; older recordings are matched by track file names with default volumes, stated in UI.
+- CI now also builds pull requests.
+- Beta 20 was validated by the user on the Galaxy A54 on 2026-12-15.
+
 ## 0.1.0-beta20 (compiled in CI; screens reviewed as CI renders; not validated on device)
 - Faster saving: the AAC encoder loop waited 10 ms per pass and drained one output frame at a time, so audio encoding ran at about 2x real time (a 1-hour recording could take ~30 min). It now drains all ready output and never blocks long on input.
 - The final MP4 is written straight into the gallery (Movies/REK) instead of being written in the app and copied again.
