@@ -61,10 +61,13 @@ class MossFormerDspTest {
     @Test fun windowStartsCoverWithOneSecondOverlap() {
         assertEquals(listOf(0), MossFormerCleaner.windowStarts(48000))
         assertEquals(listOf(0), MossFormerCleaner.windowStarts(MossFormerDsp.MODEL_SAMPLES))
+        // 15 s needs starts at 0/3/6/9/12 s: the 9 s window only reaches 13 s, so a
+        // fifth window at 12 s (running 1 s past the end) covers the tail.
         val starts = MossFormerCleaner.windowStarts(15 * 48000)
-        assertEquals(listOf(0, 144000, 288000, 432000), starts)
+        assertEquals(listOf(0, 144000, 288000, 432000, 576000), starts)
+        assertTrue(starts.last() + MossFormerDsp.MODEL_SAMPLES >= 15 * 48000)
         val hour = MossFormerCleaner.windowStarts(3600 * 48000)
-        assertTrue(hour.last() + MossFormerCleaner.STEP >= 3600 * 48000)
+        assertTrue(hour.last() + MossFormerDsp.MODEL_SAMPLES >= 3600 * 48000)
         for (i in 1 until hour.size) assertEquals(MossFormerCleaner.STEP, hour[i] - hour[i - 1])
     }
 
