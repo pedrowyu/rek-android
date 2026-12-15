@@ -1,6 +1,6 @@
 # Beta 21 — Limpar ruído (IA) com MossFormer2
 
-Estado: compilada no CI do PR; **não validada em aparelho** até o Pedro testar no Galaxy A54.
+Estado: **não validada em aparelho** até o Pedro testar no Galaxy A54. Build: Actions › REK alpha build › Run workflow na branch feature/mossformer2-limpeza (o workflow só dispara em push na main/dispatch).
 (Beta 20 foi validada pelo Pedro no A54 em 2026-12-15.)
 
 ## O que é
