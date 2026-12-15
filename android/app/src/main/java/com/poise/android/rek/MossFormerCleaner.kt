@@ -130,7 +130,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
                     if (!isLast && valid > flush) {
                         tail = acc.copyOfRange(flush, valid)
                         tailWeights = accW.copyOfRange(flush, valid)
-                        tailStart = start + flush
+                        tailStart = start.toLong() + flush
                     } else {
                         tail = FloatArray(0); tailWeights = FloatArray(0)
                     }
