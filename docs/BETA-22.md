@@ -89,3 +89,26 @@ diagnóstico. Sem Shizuku, continua canal único de jogo.
 entre canais (app marcando usage errado), eco/volume dobrado no fone e sincronia
 call × jogo em pausa/gravação longa só o teste no A54 diz. Diagnóstico esperado em
 call + jogo: label `mic + call + game` e `split=1`.
+
+## Correção do mute (teste do Pedro, 2026-12-16)
+
+Pedro reportou que a separação jogo/call captava normal, mas "o mute em si não tá
+pegando". Causa: o mute de jogo/call só era lido uma vez, na hora de finalizar — mutar
+no meio da gravação e desmutar antes de parar deixava a trilha inteira audível no MP4
+(só valia o estado do botão no fim). A barrinha refletia o mute, mas o vídeo não.
+
+Correção: cada toque de mute (voz, call, jogo e canal combinado; no app e no painel
+flutuante) é registrado com o instante na linha do tempo da gravação (pausas excluídas).
+A mixagem final silencia exatamente os trechos mutados de cada canal e desmutar restaura
+o volume do slider dali em diante. Os trechos vão para o sidecar de trilhas, então a
+limpeza MossFormer2 e o preview A/B silenciam as mesmas partes. As trilhas capturadas
+continuam intactas.
+
+Importante: mutar continua valendo **só para a gravação**. O Pedro continua ouvindo o
+jogo e a call no fone, e os amigos continuam ouvindo ele; o silêncio aparece no vídeo
+final. Isso agora está escrito no card do mixer.
+
+Reteste no A54: gravar com jogo + Discord, mutar a Call por ~10 s e desmutar, mutar o
+Jogo por ~10 s e desmutar, mutar a voz falando; parar e conferir no MP4 da galeria que
+cada canal some só no trecho mutado e volta depois. Repetir mutando pelo painel
+flutuante e deixando um canal mutado até o fim.
