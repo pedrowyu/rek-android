@@ -13,6 +13,7 @@ import com.poise.android.audio.*
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 data class ProbeState(
     val active: Boolean = false, val inputDb: Float = -120f, val outputDb: Float = -120f,
@@ -27,8 +28,29 @@ data class ProbeState(
     val hasPlayback: Boolean = false, val galleryUri: String? = null, val galleryStatus: String? = null,
     val guardYields: Int = 0, val callBlocked: Boolean = false,
     val shizuku: String? = null, val saveProgress: Float? = null,
-    /** Beta 22 mixer: true peak of each track since the last state tick, and internal-audio mute. */
-    val voicePeakDb: Float? = null, val playbackPeakDb: Float? = null, val internalMuted: Boolean = false
+    /**
+     * Beta 22 mixer: true peak of each track in the last mixer-levels window (~50 ms, see
+     * [MicService.mixerLevels]); the 250 ms state tick reuses that window, it does not reset
+     * peaks itself. [playbackPeakDb] is the game channel when split, the combined
+     * game+call channel when not. [callPeakDb] is only set when [splitInternal] — there is
+     * no fake call channel in combined mode. [internalMuted] mutes game/combined,
+     * [callMuted] mutes the split call channel.
+     */
+    val voicePeakDb: Float? = null, val playbackPeakDb: Float? = null, val internalMuted: Boolean = false,
+    val splitInternal: Boolean = false, val callPeakDb: Float? = null,
+    val gamePeakDb: Float? = null, val callMuted: Boolean = false
+)
+
+/**
+ * Fast mixer levels for the bars: published by MicService every ~50 ms while recording
+ * (peaks read + reset on that tick), so the UI can animate smoothly instead of stepping
+ * at the 250 ms ProbeState rate. [callPeakDb] is null unless the recording split call and
+ * game; [gamePeakDb] is then the game channel, otherwise the combined game+call channel
+ * (or the PlaybackCapture game channel without Shizuku). Null means no peak above the
+ * floor in the window (silence, pause or no such channel).
+ */
+data class MixerLevels(
+    val voicePeakDb: Float?, val callPeakDb: Float?, val gamePeakDb: Float?, val atMs: Long
 )
 
 class MicService : Service() {
@@ -42,6 +64,9 @@ class MicService : Service() {
         const val LIMIT_MS = 3 * 3_600_000L
         const val MIN_FREE_BYTES = 500L * 1024 * 1024
         val state = MutableStateFlow(ProbeState())
+        private val _mixerLevels = MutableStateFlow(MixerLevels(null, null, null, 0L))
+        /** Mixer bar levels at ~50 ms while recording; see [MixerLevels]. */
+        val mixerLevels: StateFlow<MixerLevels> = _mixerLevels
         /** Adjustable while recording: sensitivity applies live, levels apply when the MP4 is mixed. */
         @Volatile var liveGain = 12f
         @Volatile var voiceLevel = 1f
@@ -50,9 +75,14 @@ class MicService : Service() {
         /** Voice priority: dB the game/call track is lowered while the user talks (applied at mix). */
         @Volatile var duckDb = 6f
         @Volatile var autoBalance = true
-        /** Beta 22 mixer: mute for the game/call (internal) track; applied at mix and in the sidecar. */
+        /** Beta 22 mixer: mute for the game/combined track; applied at mix and in the sidecar. */
         @Volatile var internalMuted = false
         fun effectiveGameLevel(): Float = MixerMath.effective(gameLevel, internalMuted)
+        /** Split call channel level (friends' voices); only used when splitInternal. */
+        @Volatile var callLevel = 0.65f
+        /** Mute for the split call channel; applied at mix and in the sidecar. */
+        @Volatile var callMuted = false
+        fun effectiveCallLevel(): Float = MixerMath.effective(callLevel, callMuted)
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -114,10 +144,13 @@ class MicService : Service() {
         val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264")
         voiceLevel = intent.getFloatExtra("voiceMix", 1f)
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
+        callLevel = intent.getFloatExtra("callMix", gameLevel)
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
         autoBalance = intent.getBooleanExtra("autoBalance", true)
         internalMuted = false
+        callMuted = false
+        _mixerLevels.value = MixerLevels(null, null, null, 0L)
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
@@ -212,21 +245,32 @@ class MicService : Service() {
         // Shizuku (shell) capture: mic in parallel with the app mic, plus call+game+media playback.
         var shell: IRekShell? = null
         var shellMicFile: File? = null
+        /** Stream 1 file: call-only when split, combined call+game+media otherwise. */
         var shellCallFile: File? = null
+        /** Stream 2 file: game/media only, kept only when the shell split the channels. */
+        var shellGameFile: File? = null
+        var shellSplit = false
         var shellMicStartNs = 0L
         var shellCallStartNs = 0L
+        var shellGameStartNs = 0L
         var shellLabel: String? = null
         var shellMicDb = -120f
         var shellCallDb: Float? = null
+        var shellGameDb: Float? = null
         val pullRunning = AtomicBoolean(false)
         // Live levels for automatic balance (no extra pass over the files when saving).
+        // callLevelTracker measures stream 1 (call when split, combined otherwise);
+        // gameLevelTracker measures stream 2 (game, split only).
         val voiceLevelTracker = LevelTracker(48000)
         val callLevelTracker = LevelTracker(48000)
+        val gameLevelTracker = LevelTracker(48000)
         var liveTreatedFile: File? = null
         var shellOutDb = -120f
-        // Beta 22 mixer peaks: highest true peak since the last 250 ms state tick (read + reset there).
+        // Beta 22 mixer peaks: highest true peak since the last ~50 ms mixer-levels tick
+        // (read + reset there; the 250 ms ProbeState tick only reuses the published window).
         val shellVoicePeakDb = java.util.concurrent.atomic.AtomicReference(-120f)
         val shellCallPeakDb = java.util.concurrent.atomic.AtomicReference(-120f)
+        val shellGamePeakDb = java.util.concurrent.atomic.AtomicReference(-120f)
         var appVoicePeakDb = -120f
         var shellStats = ""
         var puller: Thread? = null
@@ -257,17 +301,29 @@ class MicService : Service() {
                     else {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
+                        val gf = if (playbackEnabled) File(dir, "${id}_shell_game.wav").also { WavFiles.placeholder(it) } else null
                         val result = try { sh.start(MicCapture.sourceId(preferredSource), rate, mf != null, cf != null) }
                             catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName + ": " + (e.message ?: "").replace(';', ',').replace('=', ':') }
                         diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
                         val r = kv(result)
                         shellMicStartNs = r["micStartNs"]?.toLongOrNull() ?: 0
                         shellCallStartNs = r["callStartNs"]?.toLongOrNull() ?: 0
+                        shellGameStartNs = r["gameStartNs"]?.toLongOrNull() ?: 0
+                        // Split is only real with both internal streams running; anything
+                        // else is the combined channel on stream 1, exactly as before.
+                        shellSplit = r["split"] == "1" && shellCallStartNs > 0 && shellGameStartNs > 0
                         if (shellMicStartNs > 0) shellMicFile = mf else mf?.delete()
                         if (shellCallStartNs > 0) shellCallFile = cf else cf?.delete()
+                        if (shellSplit) shellGameFile = gf else gf?.delete()
+                        if (playbackEnabled && shellCallFile != null) {
+                            diagnostic.note(if (shellSplit)
+                                "Shizuku split: call (voice communication) and game/media on separate tracks"
+                            else "Shizuku combined fallback: call+game+media on one track" +
+                                (r["splitError"]?.takeIf { it.isNotBlank() }?.let { " (split: $it)" } ?: ""))
+                        }
                         if (shellMicStartNs > 0 || shellCallStartNs > 0) {
                             shell = sh; shellLink = sh
-                            val targets = arrayOf(shellMicFile, shellCallFile)
+                            val targets = arrayOf(shellMicFile, shellCallFile, shellGameFile)
                             // Beta 17: the Shizuku voice is denoised and levelled while recording (as the app
                             // mic path does), so long recordings finalize quickly instead of re-processing at the end.
                             val treatedTarget = shellMicFile?.let { File(dir, "${id}_treated_shizuku.wav") }
@@ -303,11 +359,26 @@ class MicService : Service() {
                                         i += 2
                                     }
                                 }
+                                fun internal(b: ByteArray, tracker: LevelTracker,
+                                             peak: java.util.concurrent.atomic.AtomicReference<Float>) {
+                                    var k = 0; var pk = 0f
+                                    while (k + 1 < b.size) {
+                                        val x = ((b[k].toInt() and 0xff) or (b[k + 1].toInt() shl 8)).toShort() / 32768f
+                                        tracker.add(x)
+                                        val ax = kotlin.math.abs(x); if (ax > pk) pk = ax
+                                        k += 2
+                                    }
+                                    val pdb = AudioMath.db(pk); peak.updateAndGet { maxOf(it, pdb) }
+                                }
                                 fun pull(): Boolean {
                                     var got = false
                                     outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) {
                                         o.write(b); got = true
-                                        if (i == 0) voice(b) else { var k = 0; var pk = 0f; while (k + 1 < b.size) { val x = ((b[k].toInt() and 0xff) or (b[k + 1].toInt() shl 8)).toShort() / 32768f; callLevelTracker.add(x); val ax = kotlin.math.abs(x); if (ax > pk) pk = ax; k += 2 }; val pdb = AudioMath.db(pk); shellCallPeakDb.updateAndGet { maxOf(it, pdb) } }
+                                        when (i) {
+                                            0 -> voice(b)
+                                            1 -> internal(b, callLevelTracker, shellCallPeakDb)
+                                            else -> internal(b, gameLevelTracker, shellGamePeakDb)
+                                        }
                                     } } }
                                     return got
                                 }
@@ -327,6 +398,8 @@ class MicService : Service() {
                         }
                         val why = listOf(r["envError"], r["micError"], r["callError"], r["error"]).firstOrNull { !it.isNullOrBlank() }
                         shellLabel = when {
+                            shellSplit && shellMicStartNs > 0 -> "mic + call + game"
+                            shellSplit -> "call + game"
                             shellMicStartNs > 0 && shellCallStartNs > 0 -> if (r["voiceComm"] == "true") "mic + call" else "mic + game"
                             shellMicStartNs > 0 -> "mic" + (r["callError"]?.takeIf { it.isNotBlank() }?.let { " (call: ${it.take(110)})" } ?: "")
                             shellCallStartNs > 0 -> "call" + (r["micError"]?.takeIf { it.isNotBlank() }?.let { " (mic: ${it.take(110)})" } ?: "")
@@ -371,6 +444,7 @@ class MicService : Service() {
             }
             val started = SystemClock.elapsedRealtime()
             var nextUpdate = 0L
+            var nextMixerTick = 0L
             var nextSpaceCheck = 0L
             var nextAlign = 0L
             var lastRead = started
@@ -455,6 +529,28 @@ class MicService : Service() {
                         nextAlign = now + 100
                     }
                 } else Thread.sleep(20)
+                if (now >= nextMixerTick) {
+                    // Fast mixer levels (~50 ms, ~20 Hz): read + reset the peak atomics and
+                    // publish for the bars. Only atomic reads and one flow publication, so
+                    // the capture loop pays nothing measurable; the 250 ms ProbeState tick
+                    // below reuses this window instead of resetting peaks again, and the
+                    // overlay still renders at 250 ms (the UI animates between windows).
+                    nextMixerTick = now + 50
+                    val voicePk = maxOf(appVoicePeakDb, shellVoicePeakDb.getAndSet(-120f))
+                    appVoicePeakDb = -120f
+                    val stream1Pk = shellCallPeakDb.getAndSet(-120f)
+                    val stream2Pk = shellGamePeakDb.getAndSet(-120f)
+                    val playbackPk = playback?.consumePeakDb() ?: -120f
+                    _mixerLevels.value = MixerLevels(
+                        voicePeakDb = voicePk.takeIf { it > -119f },
+                        callPeakDb = if (shellSplit) stream1Pk.takeIf { it > -119f } else null,
+                        gamePeakDb = (when {
+                            shellSplit -> stream2Pk
+                            shellCallFile != null -> stream1Pk
+                            else -> playbackPk
+                        }).takeIf { it > -119f },
+                        atMs = now)
+                }
                 if (now >= nextUpdate) {
                     val config = mic?.configuration()
                     silenced = mic?.silenced()
@@ -500,24 +596,30 @@ class MicService : Service() {
                         val st = kv(runCatching { sh.status() }.getOrDefault(""))
                         shellMicDb = st["micDb"]?.toFloatOrNull() ?: -120f
                         shellCallDb = if (shellCallFile != null) st["callDb"]?.toFloatOrNull() else null
+                        shellGameDb = if (shellGameFile != null) st["gameDb"]?.toFloatOrNull() else null
                     }
                     val route = config?.audioDevice ?: m?.record?.routedDevice
                     val status = if (silenced == true) "Silenced by Android" else micStatus
                     if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
+                    val levelsNow = _mixerLevels.value
                     val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellOutDb else output, route = route?.productName?.toString() ?: "-",
                         silenced = silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
                         message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
-                        playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus, playbackDb = shellCallDb ?: playback?.lastDb,
+                        playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus,
+                        playbackDb = if (shellSplit) shellGameDb else shellCallDb ?: playback?.lastDb,
                         micStatus = status, paused = paused,
                         screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: if (shellMicFile != null) "SHIZUKU" else "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
                         micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
                         guardYields = guard.yields + guard.steals, callBlocked = guard.blocked, shizuku = shellLabel,
                         hasPlayback = playback != null || shellCallFile != null,
-                        voicePeakDb = maxOf(appVoicePeakDb, shellVoicePeakDb.get()).takeIf { it > -119f },
-                        playbackPeakDb = maxOf(shellCallPeakDb.get(), playback?.consumePeakDb() ?: -120f).takeIf { it > -119f },
-                        internalMuted = internalMuted)
-                    appVoicePeakDb = -120f; shellVoicePeakDb.set(-120f); shellCallPeakDb.set(-120f)
+                        voicePeakDb = levelsNow.voicePeakDb,
+                        playbackPeakDb = levelsNow.gamePeakDb,
+                        internalMuted = internalMuted,
+                        splitInternal = shellSplit,
+                        callPeakDb = levelsNow.callPeakDb,
+                        gamePeakDb = levelsNow.gamePeakDb,
+                        callMuted = callMuted)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -526,6 +628,7 @@ class MicService : Service() {
         } catch (e: Exception) { message = "Capture failed: " + (e.message ?: e.javaClass.simpleName) }
         finally {
             running.set(false)
+            _mixerLevels.value = MixerLevels(null, null, null, SystemClock.elapsedRealtime())
             state.value = state.value.copy(finalizing = true, screenReady = false, message = "Finalizing")
             main.post { overlay?.close(); overlay = null }
             flushSegment(SystemClock.elapsedRealtime())
@@ -543,16 +646,32 @@ class MicService : Service() {
             var saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
             if (!saved) { raw?.delete(); treated?.delete() }
             // Shizuku: finish shell files, then keep whichever mic track actually holds audio.
-            var callTrack: File? = internal
-            var callOffset = playback?.offsetUs ?: 0L
+            // internalTrack is the game track when split, the combined track when not (or the
+            // PlaybackCapture game track without Shizuku); callTrack is split-only.
+            var internalTrack: File? = internal
+            var internalOffset = playback?.offsetUs ?: 0L
+            var callTrack: File? = null
+            var callOffset = 0L
             val sh = shell
             if (sh != null) {
                 diagnostic.note("Shizuku stop: $shellSummary" + (pullError?.let { " | pull error: $it" } ?: ""))
                 if (shellStats.isNotEmpty()) diagnostic.note(shellStats)
                 val screenNs = screen?.startedNs ?: 0L
-                shellCallFile?.let { f ->
-                    WavFiles.patch(f, rate)
-                    if (WavFiles.samples(f) > 0) { callTrack = f; internal = f; callOffset = ((shellCallStartNs - screenNs) / 1000).coerceAtLeast(0) }
+                if (shellSplit) {
+                    shellCallFile?.let { f ->
+                        WavFiles.patch(f, rate)
+                        if (WavFiles.samples(f) > 0) { callTrack = f; callOffset = ((shellCallStartNs - screenNs) / 1000).coerceAtLeast(0) }
+                    }
+                    shellGameFile?.let { f ->
+                        WavFiles.patch(f, rate)
+                        if (WavFiles.samples(f) > 0) { internalTrack = f; internal = f; internalOffset = ((shellGameStartNs - screenNs) / 1000).coerceAtLeast(0) }
+                    }
+                    diagnostic.note("Split tracks kept: call=${callTrack != null}, game=${internalTrack != null}")
+                } else {
+                    shellCallFile?.let { f ->
+                        WavFiles.patch(f, rate)
+                        if (WavFiles.samples(f) > 0) { internalTrack = f; internal = f; internalOffset = ((shellCallStartNs - screenNs) / 1000).coerceAtLeast(0) }
+                    }
                 }
                 shellMicFile?.let { f ->
                     WavFiles.patch(f, rate)
@@ -590,10 +709,17 @@ class MicService : Service() {
             shellLink = null
             if (useShizuku) main.post { ShizukuBridge.unbind() }
             if (screenFile != null) {
-                if (saved || callTrack != null) {
+                if (saved || internalTrack != null || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     val started0 = SystemClock.elapsedRealtime()
-                    val levels = voiceLevelTracker.db to (if (shellCallFile != null && callTrack == shellCallFile) callLevelTracker.db else playback?.level?.db)
+                    // Auto-balance other side: the call when split, else game/combined.
+                    val otherDb = when {
+                        callTrack != null -> callLevelTracker.db
+                        shellSplit && internalTrack != null && internalTrack == shellGameFile -> gameLevelTracker.db
+                        !shellSplit && internalTrack != null && internalTrack == shellCallFile -> callLevelTracker.db
+                        else -> playback?.level?.db
+                    }
+                    val levels = voiceLevelTracker.db to otherDb
                     var lastShown = -1
                     val onProgress: (Float) -> Unit = { f ->
                         val pct = (f * 100).toInt()
@@ -603,9 +729,11 @@ class MicService : Service() {
                     var gallery: Pair<android.net.Uri, ParcelFileDescriptor>? = null
                     if (autoGallery) gallery = runCatching { GalleryExport.begin(this, id) }.onFailure { galleryStatus = "failed: " + it.javaClass.simpleName }.getOrNull()
                     try {
-                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset,
+                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, internalTrack, rate, micOffset, delay, internalOffset,
                             if (gallery == null) final else null, voiceLevel, effectiveGameLevel(), masterLevel, duckDb, autoBalance,
-                            gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null, onProgress)
+                            gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null,
+                            call = callTrack, callOffsetUs = callOffset, callMix = effectiveCallLevel(),
+                            progress = onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         val g = gallery
                         if (g != null) {
@@ -631,9 +759,12 @@ class MicService : Service() {
             // later clean only the microphone track and remix with internal audio untouched.
             if (saved && raw != null) {
                 RecordingTracksStore.write(this, RecordingTracks(
-                    id = id, rawVoice = raw!!, treatedVoice = treated, internal = callTrack,
-                    rate = rate, micOffsetUs = micOffset, internalOffsetUs = callOffset,
-                    voiceMix = voiceLevel, gameMix = effectiveGameLevel(), masterMix = masterLevel,
+                    id = id, rawVoice = raw!!, treatedVoice = treated, internal = internalTrack,
+                    call = callTrack,
+                    rate = rate, micOffsetUs = micOffset, internalOffsetUs = internalOffset,
+                    callOffsetUs = callOffset,
+                    voiceMix = voiceLevel, gameMix = effectiveGameLevel(),
+                    callMix = effectiveCallLevel(), masterMix = masterLevel,
                     duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
                     exact = true))
             }
