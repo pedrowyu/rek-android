@@ -103,4 +103,46 @@ class MixerMathTest {
         assertNull(smoother.db)
         assertNull(smoother.update(null, 50))
     }
+
+    @Test fun muteTrackerRecordsStretches() {
+        val tracker = MuteTracker()
+        tracker.set(true, 2_000_000)
+        tracker.set(true, 3_000_000) // repeated mute does not restart the stretch
+        tracker.set(false, 5_000_000)
+        tracker.set(true, 8_000_000)
+        assertEquals(listOf(MuteInterval(2_000_000, 5_000_000), MuteInterval(8_000_000, 10_000_000)),
+            tracker.finish(10_000_000)) // still muted at the end closes at recording end
+    }
+    @Test fun muteTrackerIgnoresEmptyStretch() {
+        val tracker = MuteTracker()
+        tracker.set(true, 1_000_000)
+        tracker.set(false, 1_000_000)
+        assertTrue(tracker.finish(2_000_000).isEmpty())
+    }
+    @Test fun muteGainSilencesOnlyInsideStretch() {
+        val mutes = listOf(MuteInterval(2_000_000, 5_000_000))
+        assertEquals(0.65f, MuteAutomation.gain(0.65f, mutes, 1_999_999), 0.001f)
+        assertEquals(0f, MuteAutomation.gain(0.65f, mutes, 2_000_000), 0.001f)
+        assertEquals(0f, MuteAutomation.gain(0.65f, mutes, 4_999_999), 0.001f)
+        assertEquals(0.65f, MuteAutomation.gain(0.65f, mutes, 5_000_000), 0.001f) // unmute restores slider
+    }
+    @Test fun muteEncodeDecodeRoundTrip() {
+        val mutes = listOf(MuteInterval(0, 1_500_000), MuteInterval(3_000_000, 4_000_000))
+        assertEquals(mutes, MuteAutomation.decode(MuteAutomation.encode(mutes)))
+        assertTrue(MuteAutomation.decode(null).isEmpty())
+        assertTrue(MuteAutomation.decode("").isEmpty())
+        assertTrue(MuteAutomation.decode("lixo").isEmpty())
+    }
+    @Test fun muteNormalizeMergesOverlaps() {
+        assertEquals(listOf(MuteInterval(0, 3_000_000)),
+            MuteAutomation.normalize(listOf(MuteInterval(2_000_000, 3_000_000), MuteInterval(0, 2_500_000))))
+    }
+    @Test fun muteGateAnswersBySamplePosition() {
+        val gate = MuteGate(listOf(MuteInterval(1_000_000, 2_000_000)), 48000)
+        assertFalse(gate.mutedAt(47_999))
+        assertTrue(gate.mutedAt(48_000))
+        assertTrue(gate.mutedAt(95_999))
+        assertFalse(gate.mutedAt(96_000))
+        assertFalse(gate.mutedAt(1_000_000))
+    }
 }
