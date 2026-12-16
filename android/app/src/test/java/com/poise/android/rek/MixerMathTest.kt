@@ -61,4 +61,46 @@ class MixerMathTest {
         hold.update(-30f, 0)
         assertNull(hold.update(null, 1000))
     }
+    @Test fun smootherAttacksInstantly() {
+        val smoother = MeterSmoother()
+        assertEquals(-30f, smoother.update(-30f, 0)!!, 0.001f)
+        assertEquals(-6f, smoother.update(-6f, 50)!!, 0.001f) // no attack lag
+        assertEquals(-3f, smoother.update(-3f, 50)!!, 0.001f) // even within the same frame time
+    }
+    @Test fun smootherDecaysAtConfiguredRate() {
+        val smoother = MeterSmoother(decayDbPerSec = 30f)
+        smoother.update(-6f, 0)
+        assertEquals(-7.5f, smoother.update(-40f, 50)!!, 0.001f) // one 50 ms sample step
+        assertEquals(-21f, smoother.update(-40f, 500)!!, 0.001f)
+        assertEquals(-36f, smoother.update(-40f, 1000)!!, 0.001f)
+    }
+    @Test fun smootherNeverOvershootsBelowTarget() {
+        val smoother = MeterSmoother(decayDbPerSec = 30f)
+        smoother.update(-6f, 0)
+        assertEquals(-40f, smoother.update(-40f, 5000)!!, 0.001f) // long gap lands on target
+        assertEquals(-40f, smoother.update(-40f, 6000)!!, 0.001f) // and stays there
+        assertEquals(-40f, smoother.update(-40f, 6000)!!, 0.001f) // zero dt does not move it
+    }
+    @Test fun smootherDecaysToNullOnMuteOrSilence() {
+        val smoother = MeterSmoother(decayDbPerSec = 30f)
+        assertNull(smoother.update(null, 0))
+        smoother.update(-6f, 0)
+        assertEquals(-36f, smoother.update(null, 1000)!!, 0.001f) // falls, does not snap off
+        assertNull(smoother.update(null, 2000)) // reached the -60 dB floor
+        assertNull(smoother.update(-80f, 3000)) // below-floor sample reads as silence
+        assertEquals(-20f, smoother.update(-20f, 3050)!!, 0.001f) // attacks again from null
+    }
+    @Test fun smootherIgnoresBackwardsClock() {
+        val smoother = MeterSmoother(decayDbPerSec = 30f)
+        smoother.update(-6f, 1000)
+        assertEquals(-6f, smoother.update(-40f, 500)!!, 0.001f) // no negative decay
+        assertEquals(-21f, smoother.update(-40f, 1500)!!, 0.001f) // dt measured from 1000
+    }
+    @Test fun smootherResetClearsLevel() {
+        val smoother = MeterSmoother()
+        smoother.update(-6f, 0)
+        smoother.reset()
+        assertNull(smoother.db)
+        assertNull(smoother.update(null, 50))
+    }
 }
