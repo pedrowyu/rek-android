@@ -5,6 +5,22 @@ object MixMath {
     fun sample(voice: Int, playback: Int, voiceLevel: Float, playbackLevel: Float, master: Float = 1f): Short {
         // Voice up to 6x (+15.6 dB) so automatic balance can lift a quiet voice; saturation stays soft.
         val x = (voice * voiceLevel.coerceIn(0f, 6f) + playback * playbackLevel.coerceIn(0f, 1.5f)) * master.coerceIn(0f, 1.5f) / 32767f
+        return saturate(x)
+    }
+
+    /**
+     * Three-source mix for split recordings: voice + game/media + call (friends' voices),
+     * each with its own level, same master and soft saturation as [sample]. With call = 0
+     * this is exactly [sample], so the combined (non-split) path is unchanged.
+     */
+    fun sample3(voice: Int, game: Int, call: Int, voiceLevel: Float, gameLevel: Float,
+                callLevel: Float, master: Float = 1f): Short {
+        val x = (voice * voiceLevel.coerceIn(0f, 6f) + game * gameLevel.coerceIn(0f, 1.5f) +
+            call * callLevel.coerceIn(0f, 1.5f)) * master.coerceIn(0f, 1.5f) / 32767f
+        return saturate(x)
+    }
+
+    private fun saturate(x: Float): Short {
         val a = kotlin.math.abs(x)
         val y = if (a <= 0.9f) a else 0.9f + 0.1f * ((a - 0.9f) / (a - 0.8f))
         return (kotlin.math.sign(x) * y * 32767f).toInt().coerceIn(-32767, 32767).toShort()
@@ -12,8 +28,9 @@ object MixMath {
 }
 
 /**
- * Voice priority ("ducking"), recording only: while the user's voice is active the game/call track
- * is lowered by [depthDb], then restored smoothly. Discord levels friends' voices loudly, so the
+ * Voice priority ("ducking"), recording only: while the user's voice is active the game/combined
+ * track is lowered by [depthDb], then restored smoothly. A split call track is never ducked:
+ * friends' voices stay at their mixer level while the user talks. Discord levels friends' voices loudly, so the
  * user's own voice sounded quieter in Beta 11 recordings (same as the Samsung recorder).
  */
 class Ducker(rate: Int, depthDb: Float, thresholdDb: Float = -40f,
@@ -29,7 +46,7 @@ class Ducker(rate: Int, depthDb: Float, thresholdDb: Float = -40f,
     private var hold = 0
     var gain = 1f
         private set
-    /** @param voice current voice sample in -1..1; returns the gain to apply to the game/call track. */
+    /** @param voice current voice sample in -1..1; returns the gain to apply to the game/combined track. */
     fun next(voice: Float): Float {
         val a = kotlin.math.abs(voice)
         env += (a - env) * (if (a > env) envUp else envDown)
@@ -130,4 +147,41 @@ class PeakHold(private val holdMs: Long = 2000, private val fallDbPerSec: Float 
     }
     fun clipping(nowMs: Long): Boolean = nowMs < clipUntil
     fun reset() { peakDb = null; peakAt = 0; clipUntil = 0 }
+}
+
+/**
+ * Display smoothing for the live mixer bars. The backend publishes a peak sample
+ * about every 50 ms (20 Hz, MicService.mixerLevels); the in-app UI calls [update] once per
+ * display frame (~60 fps) and the floating panel once per 50 ms tick, so the bar moves
+ * continuously instead of jumping 4x per second like the old 250 ms state tick.
+ *
+ * Attack is instant (a louder sample shows immediately, like OBS); decay falls at
+ * [decayDbPerSec] towards the latest sample and never overshoots below it. A null target
+ * (silence, mute, stale samples) decays to [floorDb] and then reads as null. Time is
+ * injected, so irregular frame times and long pauses (app in background) land exactly on
+ * the target instead of animating through stale values. Pure and unit-tested.
+ */
+class MeterSmoother(private val decayDbPerSec: Float = 30f,
+                    private val floorDb: Float = MixerMath.FLOOR_DB) {
+    var db: Float? = null
+        private set
+    private var lastMs: Long? = null
+    fun update(targetDb: Float?, nowMs: Long): Float? {
+        val target = targetDb?.takeIf { it > floorDb }
+        val current = db
+        val last = lastMs
+        if (last == null || nowMs > last) lastMs = nowMs
+        db = when {
+            target != null && (current == null || target >= current) -> target
+            current == null -> null
+            else -> {
+                val dtMs = if (last == null) 0L else (nowMs - last).coerceAtLeast(0L)
+                val fallen = current - decayDbPerSec.coerceAtLeast(0f) * dtMs / 1000f
+                val next = maxOf(fallen, target ?: floorDb)
+                if (next <= floorDb) null else next
+            }
+        }
+        return db
+    }
+    fun reset() { db = null; lastMs = null }
 }
