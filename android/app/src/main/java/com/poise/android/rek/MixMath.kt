@@ -185,3 +185,89 @@ class MeterSmoother(private val decayDbPerSec: Float = 30f,
     }
     fun reset() { db = null; lastMs = null }
 }
+
+/** One muted stretch of a mixer channel, in microseconds on the final-video timeline. */
+data class MuteInterval(val startUs: Long, val endUs: Long)
+
+/**
+ * Mixer mute automation (Beta 22 fix). Before this, game/call mute was only read once, at
+ * finalize time: muting mid-recording and unmuting before stopping left the whole track
+ * audible in the MP4, so the mute looked broken. Now every mute toggle is timestamped on
+ * the recording timeline and the final mix (and the MossFormer2 remix/preview, via the
+ * sidecar) silences exactly those stretches; unmuting restores the slider level after them.
+ * The captured tracks themselves stay untouched. Pure and unit-tested.
+ */
+object MuteAutomation {
+    /** Sorts, drops empty/invalid stretches and merges overlaps. */
+    fun normalize(intervals: List<MuteInterval>): List<MuteInterval> {
+        val sorted = intervals.filter { it.endUs > it.startUs && it.endUs > 0 }
+            .map { MuteInterval(it.startUs.coerceAtLeast(0), it.endUs) }
+            .sortedBy { it.startUs }
+        val out = mutableListOf<MuteInterval>()
+        for (iv in sorted) {
+            val last = out.lastOrNull()
+            if (last != null && iv.startUs <= last.endUs) {
+                if (iv.endUs > last.endUs) out[out.lastIndex] = last.copy(endUs = iv.endUs)
+            } else out.add(iv)
+        }
+        return out
+    }
+    fun isMuted(intervals: List<MuteInterval>, positionUs: Long): Boolean =
+        intervals.any { positionUs >= it.startUs && positionUs < it.endUs }
+    /** Channel gain at [positionUs]: zero inside a muted stretch, the slider level outside. */
+    fun gain(level: Float, intervals: List<MuteInterval>, positionUs: Long): Float =
+        if (isMuted(intervals, positionUs)) 0f else level
+    /** Sidecar form: "start-end,start-end" in microseconds; empty list encodes as "". */
+    fun encode(intervals: List<MuteInterval>): String =
+        normalize(intervals).joinToString(",") { "${it.startUs}-${it.endUs}" }
+    fun decode(text: String?): List<MuteInterval> {
+        if (text.isNullOrBlank()) return emptyList()
+        return normalize(text.split(",").mapNotNull { part ->
+            val bits = part.trim().split("-")
+            if (bits.size != 2) null
+            else {
+                val start = bits[0].toLongOrNull(); val end = bits[1].toLongOrNull()
+                if (start == null || end == null) null else MuteInterval(start, end)
+            }
+        })
+    }
+}
+
+/** Records mute on/off toggles for one channel against the recording timeline. */
+class MuteTracker {
+    var muted: Boolean = false
+        private set
+    private var openStartUs: Long? = null
+    private val closed = mutableListOf<MuteInterval>()
+    fun reset() { muted = false; openStartUs = null; closed.clear() }
+    fun set(value: Boolean, atUs: Long) {
+        if (value == muted) return
+        muted = value
+        if (value) openStartUs = atUs.coerceAtLeast(0)
+        else openStartUs?.let { start ->
+            if (atUs > start) closed.add(MuteInterval(start, atUs))
+            openStartUs = null
+        }
+    }
+    /** All muted stretches, closing a still-open one at [endUs] (recording end). */
+    fun finish(endUs: Long): List<MuteInterval> {
+        val all = closed.toMutableList()
+        openStartUs?.let { start -> if (endUs > start) all.add(MuteInterval(start, endUs)) }
+        return MuteAutomation.normalize(all)
+    }
+}
+
+/**
+ * Sample-accurate mute check for the encode loop: intervals converted to samples once,
+ * then a moving pointer answers in O(1) amortized as the position only moves forward.
+ */
+class MuteGate(intervals: List<MuteInterval>, rate: Int) {
+    private val spans: List<LongRange> = MuteAutomation.normalize(intervals).map {
+        (it.startUs * rate / 1_000_000L) until (it.endUs * rate / 1_000_000L).coerceAtLeast(it.startUs * rate / 1_000_000L + 1)
+    }
+    private var index = 0
+    fun mutedAt(position: Long): Boolean {
+        while (index < spans.size && position > spans[index].last) index++
+        return index < spans.size && position >= spans[index].first
+    }
+}
