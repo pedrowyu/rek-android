@@ -28,6 +28,15 @@
   Any failure falls back automatically to the combined "Game + call" channel with the
   reason in diagnostics. Not device-confirmed yet: silent-but-initialized sink, channel
   leakage, doubled playback and call/game sync need the A54 test.
+- Mute fix after Pedro's A54 test (2026-12-16, "o mute não tá pegando"): game/call mute
+  was only read once at finalize time, so muting mid-recording and unmuting before
+  stopping left the whole track audible in the MP4. Every mute toggle (voice, call, game,
+  combined fallback; app and floating panel) is now timestamped on the recording timeline
+  and the final mix silences exactly the muted stretches, restoring the slider level on
+  unmute. The stretches are saved in the tracks sidecar, so the MossFormer2 cleanup remix
+  and its A/B preview silence the same parts. Muting still only affects the recording:
+  the user keeps hearing game/call and friends keep hearing the user. Unit tests cover
+  the tracker, gain, sidecar encoding and the sample gate.
 
 ## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
