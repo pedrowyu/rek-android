@@ -1,0 +1,60 @@
+# Beta 22 — Mixer de áudio estilo OBS
+
+Estado: **não validada em aparelho** até o Pedro testar no Galaxy A54. Branch
+`feature/mixer-audio` a partir de `feature/mossformer2-limpeza` (Beta 21, PR #1, não mergeada),
+para testar mixer + limpeza juntos. Draft PR próprio; merge só depois da validação dele.
+
+## O que é
+
+Mixer ao vivo durante a gravação, igual OBS: cada canal tem barrinha VU
+(verde abaixo de -12 dB, amarela até -3 dB, vermelha acima), marcador de pico branco que
+segura o ponto mais alto por 2 s e depois cai, lâmpada de clip que fica acesa 3 s depois de
+estourar (-1 dB ou mais), slider de volume e botão de mute. O nível mostrado é pós-fader
+(depois do slider), como no OBS: subir o slider aproxima a barrinha do vermelho.
+
+## Canais por modo (honesto)
+
+A captura atual tem **duas trilhas reais em todos os modos**, então o mixer tem dois canais:
+
+| Modo | Canal 1 | Canal 2 |
+|---|---|---|
+| Solo (só mic) | Minha voz | — (sem áudio interno) |
+| Gameplay sem Shizuku | Minha voz | Áudio interno (jogo) |
+| Discord com Shizuku | Minha voz | Jogo + call (amigos) |
+| Discord sem Shizuku | Minha voz (pode vir silenciada) | Áudio interno (jogo; call não entra) |
+
+Jogo e call **não são trilhas separadas hoje**: a captura de playback do Android e o loopback
+do Shizuku entregam os dois já misturados numa trilha interna só. Fingir um terceiro canal
+"Call" seria simulação; separar de verdade exigiria outra captura no shell (trabalho futuro).
+
+## Onde fica
+
+- **Aba Gravar**, durante a gravação: card "Mixer ao vivo" com os dois canais completos.
+- **Painel flutuante**: botão ≡ abre o mixer compacto (barrinha, −/+, % e mute por canal)
+  por cima do jogo. Minimizar ou deixar invisível esconde o mixer junto; o modo invisível
+  da Beta 19 não muda.
+
+## Interação com o que já existia
+
+- Reusa os volumes existentes (`voiceLevel`/`gameLevel`/`masterLevel`); nenhum sistema novo
+  de volume. Os sliders de Ajustes › Volumes continuam valendo e ficam em sincronia.
+- **Equilíbrio automático (Beta 17)**: mexer no slider da voz durante a gravação desliga o
+  automático **naquela gravação** (ajuste manual prevalece). O slider de jogo/call e os mutes
+  não desligam o automático.
+- **Mute da voz** é o mute de gravação que já existia (zera a trilha, amigos não são afetados).
+  **Mute do jogo/call** é novo: zera o canal na mixagem final.
+- Volumes e mutes finais vão para o sidecar de trilhas da Beta 21, então a limpeza
+  MossFormer2 remixa igual ao vídeo original.
+- Picos são picos reais de amostra de cada trilha, medidos ao vivo (mic do app, mic Shizuku,
+  playback e loopback Shizuku), lidos a cada tick de 250 ms do estado.
+
+## Limitações honestas
+
+- Sem canal separado de call (ver tabela acima).
+- A barrinha atualiza no ritmo do estado (250 ms); o pico segurado e a lâmpada de clip
+  compensam estouros curtos entre atualizações.
+- O nível pós-fader não inclui o ganho do equilíbrio automático (só conhecido no fim) nem o
+  volume geral; o vermelho indica risco no canal, e a saturação suave da mixagem continua
+  segurando o arquivo final.
+- Nada validado em aparelho ainda: qualidade do ajuste, sincronia dos sliders do painel e
+  comportamento em call real precisam do teste do Pedro no A54.

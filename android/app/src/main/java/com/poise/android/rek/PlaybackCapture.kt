@@ -28,6 +28,9 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
     @Volatile private var valid = false
     @Volatile var lastDb: Float? = null
         private set
+    /** Beta 22 mixer: highest true peak since the last read (read + reset by MicService's tick). */
+    private val peakDb = java.util.concurrent.atomic.AtomicReference(-120f)
+    fun consumePeakDb(): Float = peakDb.getAndSet(-120f)
     @Volatile var offsetUs = 0L
         private set
     @Volatile var paddedMs = 0L
@@ -73,6 +76,7 @@ class PlaybackCapture(private val projection: MediaProjection, private val rate:
                             if (n > 0) {
                                 val frame = if (n == buffer.size) buffer else buffer.copyOf(n)
                                 val db = AudioMath.db(AudioMath.rms(frame)); lastDb = db
+                                val pk = AudioMath.db(AudioMath.peak(frame)); peakDb.updateAndGet { maxOf(it, pk) }
                                 if (db > -70f) hadSignal = true
                                 if (!paused.get()) { writer.write(frame); aligner.advance(n.toLong()); level.add(frame) }
                             } else Thread.sleep(5)

@@ -213,3 +213,36 @@ fun ActionButton(text: String, modifier: Modifier = Modifier, primary: Boolean =
         Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
+
+/**
+ * OBS-style VU meter (Beta 22): segmented bar, green below -12 dB, yellow to -3 dB, red above.
+ * [peakDb] draws a white marker at the held peak; [clipping] lights the red clip lamp.
+ * Levels are post-fader (after the channel slider), computed by [MixerMath].
+ */
+@Composable
+fun VuMeter(db: Float?, peakDb: Float?, clipping: Boolean, muted: Boolean = false) {
+    val segments = 28
+    val lit = MixerMath.fraction(db)
+    val peakAt = MixerMath.fraction(peakDb)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f).height(14.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            repeat(segments) { i ->
+                val at = (i + 1f) / segments
+                val segDb = MixerMath.FLOOR_DB + at * -MixerMath.FLOOR_DB
+                val zoneColor = when (MixerMath.zone(segDb)) { 2 -> Rek.Red; 1 -> Rek.Amber; else -> Rek.Green }
+                val isPeak = peakDb != null && kotlin.math.abs(at - peakAt) < 1f / segments
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp))
+                    .background(when {
+                        muted -> Rek.Line
+                        at <= lit -> zoneColor
+                        isPeak -> Color.White
+                        else -> Rek.Line
+                    })
+                    .then(if (isPeak && at <= lit) Modifier.border(1.dp, Color.White, RoundedCornerShape(2.dp)) else Modifier))
+            }
+        }
+        Box(Modifier.size(12.dp).clip(CircleShape)
+            .background(if (clipping) Rek.Red else Rek.Line)
+            .border(1.dp, if (clipping) Rek.Red else Rek.Sub.copy(alpha = 0.4f), CircleShape))
+    }
+}

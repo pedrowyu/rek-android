@@ -273,14 +273,62 @@ class RekActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Beta 22 OBS-style mixer channel: live VU bar (green/yellow/red), held peak marker, clip
+     * lamp, volume slider and mute. Levels are post-fader. There are two real tracks in every
+     * capture mode today — voice, and internal audio (game + call already mixed by Android /
+     * the Shizuku loopback) — so the mixer shows two honest channels, never a fake third.
+     */
+    @Composable private fun MixerChannel(title: String, db: Float?, peakDb: Float?, level: Float, muted: Boolean,
+                                         note: String?, onLevel: (Float) -> Unit, onMute: () -> Unit) {
+        val hold = remember(title) { PeakHold() }
+        val shownDb = MixerMath.postFader(db, level, muted)
+        val shownPeak = MixerMath.postFader(peakDb, level, muted)
+        val now = System.currentTimeMillis()
+        val heldPeak = hold.update(shownPeak, now)
+        val clipping = hold.clipping(now)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (clipping) Badge(t("ESTOUROU", "CLIP"), Rek.Red)
+                Text(note ?: if (muted) t("mutado", "muted") else "${(level * 100).toInt()}%",
+                    color = if (muted) Rek.Red else Rek.Cyan, fontSize = 14.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
+            }
+            VuMeter(shownDb, heldPeak, clipping, muted)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Slider(level, onLevel, valueRange = 0f..1.5f, modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Rek.Sky,
+                        inactiveTrackColor = Rek.Line))
+                ActionButton(if (muted) t("Ativar", "Unmute") else t("Mutar", "Mute")) { onMute() }
+            }
+        }
+    }
+
     @Composable private fun LiveCard(s: ProbeState) {
+        // Keep the sliders in sync when the floating panel changes levels during the recording.
+        LaunchedEffect(s.seconds, s.active) {
+            if (s.active) { voiceMix = MicService.voiceLevel; gameMix = MicService.gameLevel; autoBalance = MicService.autoBalance }
+        }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SectionTitle(t("Ao vivo", "Live"))
-            if (s.hasMic) Meter(t("Sua voz", "Your voice"), if (s.micMuted) null else s.outputDb, Rek.Cyan,
-                when { s.micMuted -> t("mutada", "muted"); s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
-                       s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null })
-            if (s.hasPlayback) Meter(if (s.shizuku?.contains("call") == true) t("Jogo + call", "Game + call") else t("Áudio do jogo", "Game audio"), s.playbackDb, Rek.Sky)
+            SectionTitle(t("Mixer ao vivo", "Live mixer"))
+            if (s.hasMic) MixerChannel(t("Minha voz", "My voice"), if (s.micMuted) null else s.outputDb, s.voicePeakDb,
+                voiceMix, s.micMuted,
+                when { s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
+                       s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null },
+                onLevel = { voiceMix = it; MicService.voiceLevel = it
+                    // Manual voice adjustment wins over automatic balance for this recording.
+                    if (autoBalance) { autoBalance = false; MicService.autoBalance = false } },
+                onMute = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) })
+            if (s.hasPlayback) MixerChannel(
+                if (s.shizuku?.contains("call") == true) t("Jogo + call (amigos)", "Game + call (friends)")
+                else t("Áudio interno (jogo)", "Internal audio (game)"),
+                s.playbackDb, s.playbackPeakDb, gameMix, s.internalMuted, null,
+                onLevel = { gameMix = it; MicService.gameLevel = it },
+                onMute = { MicService.internalMuted = !MicService.internalMuted })
+            Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Ajustar vale durante a gravação e fica no vídeo final; mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
+                "Green = good, yellow = loud, red = clipping. The white tick is the held peak. Changes apply while recording and stay in the final video; moving the voice slider turns automatic balance off for this recording."),
+                color = Rek.Sub, fontSize = 12.sp)
             val shz = s.shizuku
             when {
                 shz != null && (shz.startsWith("failed") || shz == "unavailable") -> Text("Shizuku: $shz", color = Rek.Amber, fontSize = 12.sp)

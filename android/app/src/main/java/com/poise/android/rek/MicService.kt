@@ -26,7 +26,9 @@ data class ProbeState(
     val accessibility: Boolean = false, val micPaddedMs: Long = 0, val hasMic: Boolean = false,
     val hasPlayback: Boolean = false, val galleryUri: String? = null, val galleryStatus: String? = null,
     val guardYields: Int = 0, val callBlocked: Boolean = false,
-    val shizuku: String? = null, val saveProgress: Float? = null
+    val shizuku: String? = null, val saveProgress: Float? = null,
+    /** Beta 22 mixer: true peak of each track since the last state tick, and internal-audio mute. */
+    val voicePeakDb: Float? = null, val playbackPeakDb: Float? = null, val internalMuted: Boolean = false
 )
 
 class MicService : Service() {
@@ -48,6 +50,9 @@ class MicService : Service() {
         /** Voice priority: dB the game/call track is lowered while the user talks (applied at mix). */
         @Volatile var duckDb = 6f
         @Volatile var autoBalance = true
+        /** Beta 22 mixer: mute for the game/call (internal) track; applied at mix and in the sidecar. */
+        @Volatile var internalMuted = false
+        fun effectiveGameLevel(): Float = MixerMath.effective(gameLevel, internalMuted)
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -112,6 +117,7 @@ class MicService : Service() {
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
         autoBalance = intent.getBooleanExtra("autoBalance", true)
+        internalMuted = false
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
@@ -218,6 +224,10 @@ class MicService : Service() {
         val callLevelTracker = LevelTracker(48000)
         var liveTreatedFile: File? = null
         var shellOutDb = -120f
+        // Beta 22 mixer peaks: highest true peak since the last 250 ms state tick (read + reset there).
+        val shellVoicePeakDb = java.util.concurrent.atomic.AtomicReference(-120f)
+        val shellCallPeakDb = java.util.concurrent.atomic.AtomicReference(-120f)
+        var appVoicePeakDb = -120f
         var shellStats = ""
         var puller: Thread? = null
         var pullError: String? = null
@@ -283,6 +293,7 @@ class MicService : Service() {
                                     inEnergy += ri * ri; outEnergy += ro * ro; frames++
                                     if (AudioMath.db(ri) > -60f) active++
                                     shellOutDb = AudioMath.db(ro)
+                                    val pk = AudioMath.db(AudioMath.peak(out.copyOf(n.coerceAtMost(out.size)))); shellVoicePeakDb.updateAndGet { maxOf(it, pk) }
                                 }
                                 fun voice(bytes: ByteArray) {
                                     var i = 0
@@ -296,7 +307,7 @@ class MicService : Service() {
                                     var got = false
                                     outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) {
                                         o.write(b); got = true
-                                        if (i == 0) voice(b) else { var k = 0; while (k + 1 < b.size) { callLevelTracker.add(((b[k].toInt() and 0xff) or (b[k + 1].toInt() shl 8)).toShort() / 32768f); k += 2 } }
+                                        if (i == 0) voice(b) else { var k = 0; var pk = 0f; while (k + 1 < b.size) { val x = ((b[k].toInt() and 0xff) or (b[k + 1].toInt() shl 8)).toShort() / 32768f; callLevelTracker.add(x); val ax = kotlin.math.abs(x); if (ax > pk) pk = ax; k += 2 }; val pdb = AudioMath.db(pk); shellCallPeakDb.updateAndGet { maxOf(it, pdb) } }
                                     } } }
                                     return got
                                 }
@@ -424,6 +435,7 @@ class MicService : Service() {
                                 treatedWriter?.write(processed)
                                 aligner?.advance(frame.size.toLong())
                                 output = AudioMath.db(AudioMath.rms(processed)); count += frame.size
+                                val vpk = AudioMath.db(AudioMath.peak(processed)); if (vpk > appVoicePeakDb) appVoicePeakDb = vpk
                                 voiceLevelTracker.add(processed)
                                 if (!muted) diagnostic.observe(input, output, frame.size)
                             }
@@ -501,7 +513,11 @@ class MicService : Service() {
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
                         micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
                         guardYields = guard.yields + guard.steals, callBlocked = guard.blocked, shizuku = shellLabel,
-                        hasPlayback = playback != null || shellCallFile != null)
+                        hasPlayback = playback != null || shellCallFile != null,
+                        voicePeakDb = maxOf(appVoicePeakDb, shellVoicePeakDb.get()).takeIf { it > -119f },
+                        playbackPeakDb = maxOf(shellCallPeakDb.get(), playback?.consumePeakDb() ?: -120f).takeIf { it > -119f },
+                        internalMuted = internalMuted)
+                    appVoicePeakDb = -120f; shellVoicePeakDb.set(-120f); shellCallPeakDb.set(-120f)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -588,7 +604,7 @@ class MicService : Service() {
                     if (autoGallery) gallery = runCatching { GalleryExport.begin(this, id) }.onFailure { galleryStatus = "failed: " + it.javaClass.simpleName }.getOrNull()
                     try {
                         val balance = Mp4Audio.join(screenFile, if (saved) treated else null, callTrack, rate, micOffset, delay, callOffset,
-                            if (gallery == null) final else null, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance,
+                            if (gallery == null) final else null, voiceLevel, effectiveGameLevel(), masterLevel, duckDb, autoBalance,
                             gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null, onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         val g = gallery
@@ -617,7 +633,7 @@ class MicService : Service() {
                 RecordingTracksStore.write(this, RecordingTracks(
                     id = id, rawVoice = raw!!, treatedVoice = treated, internal = callTrack,
                     rate = rate, micOffsetUs = micOffset, internalOffsetUs = callOffset,
-                    voiceMix = voiceLevel, gameMix = gameLevel, masterMix = masterLevel,
+                    voiceMix = voiceLevel, gameMix = effectiveGameLevel(), masterMix = masterLevel,
                     duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
                     exact = true))
             }

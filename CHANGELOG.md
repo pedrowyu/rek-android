@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0-beta22 (not validated on device)
+- OBS-style live audio mixer while recording: one channel per real track — "My voice" and
+  "Game + call (friends)" / "Internal audio (game)" — each with a live VU bar
+  (green/yellow/red), held peak marker, clip lamp that stays lit for 3 s after an overload,
+  volume slider and mute. Levels are post-fader (after the slider), like OBS.
+- Game and call are one internal track in every capture mode today (Android playback capture
+  and the Shizuku loopback both deliver them already mixed), so the mixer shows two honest
+  channels instead of a fake separate call channel.
+- The mixer lives on the Record tab during recording and inside the floating panel (≡ button:
+  VU bar, -/+ and mute per channel), without changing the invisible-panel mode.
+- Moving the voice slider during a recording turns automatic voice/call balance off for that
+  recording (manual adjustment wins); the game/call slider and mutes apply to the final video
+  and are written to the Beta 21 tracks sidecar, so MossFormer2 cleanup remixes the same way.
+- Peaks are true sample peaks of each track, measured live (app mic, Shizuku mic, playback
+  capture and Shizuku loopback); unit tests cover meter zones, clipping, peak hold and mute.
+
 ## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
   track only, with a 15 s before/after preview, background job with progress and cancel, and a new
