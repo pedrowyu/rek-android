@@ -16,6 +16,19 @@
 - Peaks are true sample peaks of each track, measured live (app mic, Shizuku mic, playback
   capture and Shizuku loopback); unit tests cover meter zones, clipping, peak hold and mute.
 
+- Follow-up after Pedro's device test (2026-12-16): mixer bars no longer feel stuck —
+  per-track peaks are published every ~50 ms (20 Hz) and the app animates the bars per
+  frame (~60 fps) with OBS-style ballistics (instant attack, 30 dB/s fall); the floating
+  panel updates its bars every 50 ms while the mixer is open and visible.
+- Game and call separation attempt (Shizuku, Android 14+): one AudioPolicy with two
+  loopback mixes of disjoint usages (call = VOICE_COMMUNICATION only, game =
+  MEDIA/GAME/UNKNOWN) gives three real tracks and three mixer channels with independent
+  slider/mute; ducking lowers only the game, automatic balance compares voice vs call,
+  and the tracks sidecar keeps the call track so MossFormer2 cleanup remixes the same.
+  Any failure falls back automatically to the combined "Game + call" channel with the
+  reason in diagnostics. Not device-confirmed yet: silent-but-initialized sink, channel
+  leakage, doubled playback and call/game sync need the A54 test.
+
 ## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
   track only, with a 15 s before/after preview, background job with progress and cancel, and a new
