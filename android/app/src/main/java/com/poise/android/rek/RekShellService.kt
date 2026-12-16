@@ -28,6 +28,8 @@ import kotlin.system.exitProcess
  *  - the user's microphone during a call (CAPTURE_AUDIO_OUTPUT bypasses the concurrent-capture
  *    restriction), with a non-privacy-sensitive source so the call app keeps its microphone;
  *  - call + game + media playback through an AudioPolicy loopback that keeps playing on the device.
+ *    On Android 14+ the policy carries two loopback mixes (call-only and game/media) so the mixer
+ *    gets separate channels; any failure in that split falls back to the single combined mix.
  *
  * The AudioPolicy and shell-context technique follows scrcpy (Apache License 2.0,
  * https://github.com/Genymobile/scrcpy, server/.../audio/AudioPlaybackCapture.java and FakeContext.java).
@@ -40,10 +42,14 @@ class RekShellService() : IRekShell.Stub() {
     private val log = mutableListOf<String>()
     private var ctx: Context? = null
     private var mic: ShellStream? = null
+    /** Stream 1: call-only when [splitInternal], combined call+game+media otherwise. */
     private var call: ShellStream? = null
+    /** Stream 2: game/media only; non-null only when [splitInternal]. */
+    private var game: ShellStream? = null
+    private var splitInternal = false
     private var policy: Any? = null
     private var policyClass: Class<*>? = null
-    private val queues = arrayOf(ByteQueue(), ByteQueue())
+    private val queues = arrayOf(ByteQueue(), ByteQueue(), ByteQueue())
 
     private fun note(text: String) { synchronized(log) { if (log.size < 30) log.add(text.replace(';', ',').replace('=', ':')) } }
 
@@ -64,10 +70,12 @@ class RekShellService() : IRekShell.Stub() {
     private fun startAsShell(micSource: Int, rate: Int, wantMic: Boolean, wantCall: Boolean): String {
         stopStreams()
         queues.forEach { it.clear() }
+        voiceCommunication = false
         val context = try { ctx ?: ShellEnv.prepare(base, ::note).also { ctx = it } }
-            catch (t: Throwable) { return "ok=0;envError=${describe(t)};uid=${Process.myUid()}" }
+            catch (t: Throwable) { return "ok=0;envError=${describe(t)};uid=${Process.myUid()};split=0;gameStartNs=0" }
         var micError = ""
         var callError = ""
+        var splitError = ""
         if (wantMic) {
             try {
                 val record = micRecord(context, micSource, rate)
@@ -75,33 +83,79 @@ class RekShellService() : IRekShell.Stub() {
             } catch (t: Throwable) { micError = describe(t) }
         }
         if (wantCall) {
-            try {
-                val record = callRecord(context, rate)
-                call = ShellStream("call", record, queues[1], 2, rate).also { it.start() }
-            } catch (t: Throwable) { callError = describe(t); unregisterPolicy() }
+            // Split first (Android 14+): one policy, two loopback mixes. Any failure before
+            // both streams are recording unregisters the policy and falls back to the exact
+            // combined path below; a half-split state is never reported or left running.
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    val (callRec, gameRec) = splitRecords(context, rate)
+                    try {
+                        call = startStream("call", callRec, queues[1], rate)
+                        game = startStream("game", gameRec, queues[2], rate)
+                    } catch (t: Throwable) {
+                        call?.stop(); call = null
+                        game?.stop(); game = null
+                        unregisterPolicy()
+                        queues[1].clear(); queues[2].clear()
+                        throw t
+                    }
+                    splitInternal = true
+                    voiceCommunication = true
+                } catch (t: Throwable) {
+                    splitError = describe(t)
+                    note("split call/game loopback failed: $splitError; falling back to combined")
+                    // splitRecords/startStream cleanup already unregistered; enforce it anyway
+                    // so the combined policy never registers alongside a leaked split policy.
+                    call?.stop(); call = null
+                    game?.stop(); game = null
+                    splitInternal = false
+                    unregisterPolicy()
+                    queues[1].clear(); queues[2].clear()
+                }
+            } else {
+                splitError = "split needs Android 14+ (sdk ${Build.VERSION.SDK_INT})"
+            }
+            if (!splitInternal) {
+                try {
+                    val record = callRecord(context, rate)
+                    call = startStream("call", record, queues[1], rate)
+                } catch (t: Throwable) { callError = describe(t); call = null; unregisterPolicy() }
+            }
         }
         return "ok=${if (mic != null || call != null) 1 else 0};uid=${Process.myUid()};sdk=${Build.VERSION.SDK_INT}" +
-            ";micStartNs=${mic?.startNs ?: 0};callStartNs=${call?.startNs ?: 0}" +
+            ";micStartNs=${mic?.startNs ?: 0};callStartNs=${call?.startNs ?: 0};gameStartNs=${game?.startNs ?: 0}" +
+            ";split=${if (splitInternal) 1 else 0};splitError=$splitError" +
             ";micError=$micError;callError=$callError;voiceComm=${voiceCommunication}"
+    }
+
+    /** Starts a stream, releasing its record if startRecording or the state check fails. */
+    private fun startStream(name: String, record: AudioRecord, queue: ByteQueue, rate: Int): ShellStream {
+        val stream = ShellStream(name, record, queue, 2, rate)
+        try { stream.start() } catch (t: Throwable) { runCatching { stream.stop() }; throw t }
+        return stream
     }
 
     @Synchronized override fun stop(): String = asShell { stopAsShell() }
 
     private fun stopAsShell(): String {
-        val summary = "micSamples=${mic?.samples ?: 0};callSamples=${call?.samples ?: 0}" +
-            ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0}" +
-            ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};callSignal=${call?.hadSignal ?: false}" +
-            ";micDropped=${queues[0].dropped};callDropped=${queues[1].dropped}"
+        val summary = "micSamples=${mic?.samples ?: 0};callSamples=${call?.samples ?: 0};gameSamples=${game?.samples ?: 0}" +
+            ";split=${if (splitInternal) 1 else 0}" +
+            ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0};gamePadMs=${game?.paddedMs() ?: 0}" +
+            ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};gameErr=${game?.error ?: ""}" +
+            ";callSignal=${call?.hadSignal ?: false};gameSignal=${game?.hadSignal ?: false}" +
+            ";micDropped=${queues[0].dropped};callDropped=${queues[1].dropped};gameDropped=${queues[2].dropped}"
         stopStreams()
         return summary + ";log=" + synchronized(log) { log.joinToString(" | ") }
     }
 
-    override fun status(): String = String.format(Locale.US, "micDb=%.1f;callDb=%.1f;mic=%b;call=%b",
-        mic?.lastDb ?: -120f, call?.lastDb ?: -120f, mic != null, call != null)
+    override fun status(): String = String.format(Locale.US,
+        "micDb=%.1f;callDb=%.1f;gameDb=%.1f;mic=%b;call=%b;game=%b;split=%b",
+        mic?.lastDb ?: -120f, call?.lastDb ?: -120f, game?.lastDb ?: -120f,
+        mic != null, call != null, game != null, splitInternal)
 
     override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
-    override fun setPaused(paused: Boolean) { mic?.setPaused(paused); call?.setPaused(paused) }
+    override fun setPaused(paused: Boolean) { mic?.setPaused(paused); call?.setPaused(paused); game?.setPaused(paused) }
     override fun setMicMuted(muted: Boolean) { mic?.muted = muted }
 
     override fun destroy() { runCatching { stop() }; exitProcess(0) }
@@ -109,6 +163,8 @@ class RekShellService() : IRekShell.Stub() {
     private fun stopStreams() {
         mic?.stop(); mic = null
         call?.stop(); call = null
+        game?.stop(); game = null
+        splitInternal = false
         unregisterPolicy()
     }
 
@@ -145,23 +201,64 @@ class RekShellService() : IRekShell.Stub() {
         }
     }
 
+    /**
+     * Split loopback (Android 14+): ONE AudioPolicy with TWO loopback-render mixes, call-only
+     * (USAGE_VOICE_COMMUNICATION, voiceCommunicationCaptureAllowed) and game/media
+     * (MEDIA/GAME/UNKNOWN). The usages are disjoint, so no player is routed to both mixes.
+     * Returns (call, game) records, both initialized. On any failure both sinks are released
+     * and the policy is unregistered before rethrowing, so the caller can safely register the
+     * combined policy instead. Caller still owns startRecording failure cleanup.
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun splitRecords(context: Context, rate: Int): Pair<AudioRecord, AudioRecord> {
+        check(Build.VERSION.SDK_INT >= 34) { "split needs Android 14+" }
+        val callMix = audioMix(mixingRule(listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION), true), rate)
+        val gameMix = audioMix(mixingRule(listOf(AudioAttributes.USAGE_MEDIA,
+            AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN), false), rate)
+        val p = registerPolicy(context, listOf(callMix, gameMix))
+        var callSink: AudioRecord? = null
+        var gameSink: AudioRecord? = null
+        try {
+            callSink = sinkFor(context, p, callMix, rate)
+            gameSink = sinkFor(context, p, gameMix, rate)
+            return callSink to gameSink
+        } catch (t: Throwable) {
+            runCatching { callSink?.release() }
+            runCatching { gameSink?.release() }
+            unregisterPolicy()
+            throw t
+        }
+    }
+
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     private fun buildPolicyRecord(context: Context, rate: Int, withCalls: Boolean): AudioRecord {
+        val usages = mutableListOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN)
+        if (withCalls) usages.add(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        val mix = audioMix(mixingRule(usages, withCalls), rate)
+        val p = registerPolicy(context, listOf(mix))
+        voiceCommunication = withCalls
+        return sinkFor(context, p, mix, rate)
+    }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun mixingRule(usages: List<Int>, voiceCommAllowed: Boolean): Any {
         val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val ruleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
         val ruleBuilder = ruleBuilderClass.getConstructor().newInstance()
         ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
             .invoke(ruleBuilder, ruleClass.getField("MIX_ROLE_PLAYERS").getInt(null))
-        val usages = mutableListOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN)
-        if (withCalls) {
-            usages.add(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        if (voiceCommAllowed) {
             ruleBuilderClass.getMethod("voiceCommunicationCaptureAllowed", Boolean::class.javaPrimitiveType).invoke(ruleBuilder, true)
         }
         val matchUsage = ruleClass.getField("RULE_MATCH_ATTRIBUTE_USAGE").getInt(null)
         val addRule = ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
         usages.forEach { addRule.invoke(ruleBuilder, matchUsage, AudioAttributes.Builder().setUsage(it).build()) }
-        val rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
+        return ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
+    }
 
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun audioMix(rule: Any, rate: Int): Any {
+        val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
         val mixBuilderClass = Class.forName("android.media.audiopolicy.AudioMix\$Builder")
         val mixBuilder = mixBuilderClass.getConstructor(ruleClass).newInstance(rule)
@@ -169,18 +266,30 @@ class RekShellService() : IRekShell.Stub() {
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build())
         mixBuilderClass.getMethod("setRouteFlags", Int::class.javaPrimitiveType)
             .invoke(mixBuilder, mixClass.getField("ROUTE_FLAG_LOOP_BACK_RENDER").getInt(null))
-        val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)
+        return mixBuilderClass.getMethod("build").invoke(mixBuilder)
+    }
 
+    /** Registers one policy holding [mixes]; [policy] is only set after a successful register. */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun registerPolicy(context: Context, mixes: List<Any>): Any {
+        val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
         val pClass = Class.forName("android.media.audiopolicy.AudioPolicy")
         val pBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
         val pBuilder = pBuilderClass.getConstructor(Context::class.java).newInstance(context)
-        pBuilderClass.getMethod("addMix", mixClass).invoke(pBuilder, mix)
+        mixes.forEach { pBuilderClass.getMethod("addMix", mixClass).invoke(pBuilder, it) }
         val p = pBuilderClass.getMethod("build").invoke(pBuilder)
         val register = AudioManager::class.java.getDeclaredMethod("registerAudioPolicyStatic", pClass).apply { isAccessible = true }
         val result = register.invoke(null, p) as Int
         check(result == 0) { "registerAudioPolicy returned $result" }
         policy = p; policyClass = pClass
-        voiceCommunication = withCalls
+        return p
+    }
+
+    /** Initialized sink for one mix, or the REMOTE_SUBMIX record for it; throws if neither works. */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun sinkFor(context: Context, p: Any, mix: Any, rate: Int): AudioRecord {
+        val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
+        val pClass = Class.forName("android.media.audiopolicy.AudioPolicy")
         val sink = runCatching { pClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as? AudioRecord }.getOrNull()
         if (sink != null && sink.state == AudioRecord.STATE_INITIALIZED) return sink
         runCatching { sink?.release() }
