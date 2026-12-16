@@ -75,14 +75,69 @@ class MicService : Service() {
         /** Voice priority: dB the game/call track is lowered while the user talks (applied at mix). */
         @Volatile var duckDb = 6f
         @Volatile var autoBalance = true
-        /** Beta 22 mixer: mute for the game/combined track; applied at mix and in the sidecar. */
+        /**
+         * Beta 22 mixer mutes. Each toggle is timestamped on the recording timeline
+         * (MuteTracker) and the final mix silences exactly the muted stretches; before
+         * this fix only the mute state at finalize time counted, so muting mid-recording
+         * and unmuting before stopping left the whole track audible ("mute não pega").
+         * Muting never changes what the user hears live or what friends hear in the call;
+         * it only silences that channel in the recording.
+         */
         @Volatile var internalMuted = false
-        fun effectiveGameLevel(): Float = MixerMath.effective(gameLevel, internalMuted)
         /** Split call channel level (friends' voices); only used when splitInternal. */
         @Volatile var callLevel = 0.65f
-        /** Mute for the split call channel; applied at mix and in the sidecar. */
         @Volatile var callMuted = false
-        fun effectiveCallLevel(): Float = MixerMath.effective(callLevel, callMuted)
+        private val muteLock = Any()
+        private val voiceMuteTracker = MuteTracker()
+        private val gameMuteTracker = MuteTracker()
+        private val callMuteTracker = MuteTracker()
+        @Volatile private var timelineOriginNs = 0L
+        @Volatile private var pausedAccumMs = 0L
+        @Volatile private var pauseStartMs = 0L
+        @Volatile private var acceptingMuteEvents = false
+        /** Current position on the final-video timeline, in microseconds (pauses excluded). */
+        fun timelineUs(): Long {
+            val origin = timelineOriginNs
+            if (origin <= 0L) return 0L
+            val nowMs = SystemClock.elapsedRealtime()
+            val pausedNow = if (pauseStartMs > 0L) nowMs - pauseStartMs else 0L
+            val ms = nowMs - origin / 1_000_000L - pausedAccumMs - pausedNow
+            return ms.coerceAtLeast(0L) * 1000L
+        }
+        fun resetMuteAutomation() = synchronized(muteLock) {
+            voiceMuteTracker.reset(); gameMuteTracker.reset(); callMuteTracker.reset()
+            timelineOriginNs = 0L; pausedAccumMs = 0L; pauseStartMs = 0L
+            acceptingMuteEvents = true
+        }
+        fun setTimelineOrigin(startedNs: Long) { timelineOriginNs = startedNs }
+        fun notePause(paused: Boolean) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (paused) { if (pauseStartMs == 0L) pauseStartMs = nowMs }
+            else if (pauseStartMs > 0L) { pausedAccumMs += nowMs - pauseStartMs; pauseStartMs = 0L }
+        }
+        fun setVoiceMuted(muted: Boolean) = synchronized(muteLock) {
+            if (acceptingMuteEvents) voiceMuteTracker.set(muted, timelineUs())
+        }
+        /** Toggles the game/combined mute and timestamps it; returns the new state. */
+        fun toggleInternalMute(): Boolean = synchronized(muteLock) {
+            internalMuted = !internalMuted
+            if (acceptingMuteEvents) gameMuteTracker.set(internalMuted, timelineUs())
+            internalMuted
+        }
+        /** Toggles the split call mute and timestamps it; returns the new state. */
+        fun toggleCallMute(): Boolean = synchronized(muteLock) {
+            callMuted = !callMuted
+            if (acceptingMuteEvents) callMuteTracker.set(callMuted, timelineUs())
+            callMuted
+        }
+        /** Closes open mute stretches at the recording end; later toggles no longer count. */
+        fun finishMuteAutomation(): Triple<List<MuteInterval>, List<MuteInterval>, List<MuteInterval>> =
+            synchronized(muteLock) {
+                acceptingMuteEvents = false
+                val endUs = timelineUs()
+                Triple(voiceMuteTracker.finish(endUs), gameMuteTracker.finish(endUs),
+                    callMuteTracker.finish(endUs))
+            }
     }
     private val running = AtomicBoolean(false)
     private val pauseWanted = AtomicBoolean(false)
@@ -102,6 +157,7 @@ class MicService : Service() {
     private fun toggleMute() {
         if (!running.get() || !hasMic) return
         val muted = !muteWanted.get(); muteWanted.set(muted)
+        setVoiceMuted(muted)
         runCatching { shellLink?.setMicMuted(muted) }
         state.value = state.value.copy(micMuted = muted)
         refreshNotification(state.value, force = true)
@@ -150,6 +206,7 @@ class MicService : Service() {
         autoBalance = intent.getBooleanExtra("autoBalance", true)
         internalMuted = false
         callMuted = false
+        resetMuteAutomation()
         _mixerLevels.value = MixerLevels(null, null, null, 0L)
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
@@ -294,7 +351,7 @@ class MicService : Service() {
                 projection = mp
                 mp.registerCallback(object : MediaProjection.Callback() { override fun onStop() { running.set(false) } }, main)
                 val sc = ScreenCapture(this, mp, File(dir, "${id}_screen.mp4"), settings)
-                screen = sc; sc.start()
+                screen = sc; sc.start(); setTimelineOrigin(sc.startedNs)
                 if (useShizuku) {
                     val sh = ShizukuBridge.await(4000)
                     if (sh == null) { shellLabel = "unavailable"; diagnostic.note("Shizuku: service not connected (status ${ShizukuBridge.status.value}); normal mode") }
@@ -467,8 +524,10 @@ class MicService : Service() {
                 if (sc != null && pauseWanted.get() != paused) {
                     if (pauseWanted.get()) {
                         playback?.setPaused(true); runCatching { shell?.setPaused(true) }; sc.pause(); pauseAt = now; paused = true
+                        notePause(true)
                     } else {
                         sc.resume(); playback?.setPaused(false); runCatching { shell?.setPaused(false) }; val gap = now - pauseAt; pausedMs += gap; micPausedMs += gap; paused = false
+                        notePause(false)
                     }
                     pos = 0
                 }
@@ -708,6 +767,12 @@ class MicService : Service() {
             }
             shellLink = null
             if (useShizuku) main.post { ShizukuBridge.unbind() }
+            // Mute stretches on the video timeline, closed at the recording end. The mix
+            // below silences exactly these stretches per channel; the slider levels stay
+            // the channel levels, so unmuting mid-recording restores the slider after it.
+            val (voiceMutes, gameMutes, callMutes) = finishMuteAutomation()
+            if (voiceMutes.isNotEmpty() || gameMutes.isNotEmpty() || callMutes.isNotEmpty())
+                diagnostic.note("Mixer mute stretches: voice=${voiceMutes.size} game=${gameMutes.size} call=${callMutes.size}")
             if (screenFile != null) {
                 if (saved || internalTrack != null || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
@@ -730,9 +795,10 @@ class MicService : Service() {
                     if (autoGallery) gallery = runCatching { GalleryExport.begin(this, id) }.onFailure { galleryStatus = "failed: " + it.javaClass.simpleName }.getOrNull()
                     try {
                         val balance = Mp4Audio.join(screenFile, if (saved) treated else null, internalTrack, rate, micOffset, delay, internalOffset,
-                            if (gallery == null) final else null, voiceLevel, effectiveGameLevel(), masterLevel, duckDb, autoBalance,
+                            if (gallery == null) final else null, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance,
                             gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null,
-                            call = callTrack, callOffsetUs = callOffset, callMix = effectiveCallLevel(),
+                            call = callTrack, callOffsetUs = callOffset, callMix = callLevel,
+                            voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
                             progress = onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         val g = gallery
@@ -763,8 +829,9 @@ class MicService : Service() {
                     call = callTrack,
                     rate = rate, micOffsetUs = micOffset, internalOffsetUs = internalOffset,
                     callOffsetUs = callOffset,
-                    voiceMix = voiceLevel, gameMix = effectiveGameLevel(),
-                    callMix = effectiveCallLevel(), masterMix = masterLevel,
+                    voiceMix = voiceLevel, gameMix = gameLevel,
+                    callMix = callLevel, masterMix = masterLevel,
+                    voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
                     duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
                     exact = true))
             }
