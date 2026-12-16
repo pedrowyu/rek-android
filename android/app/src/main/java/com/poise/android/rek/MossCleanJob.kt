@@ -123,6 +123,8 @@ class MossCleanService : Service() {
                 tracks.voiceMix, tracks.gameMix, tracks.masterMix, tracks.duckDb,
                 tracks.autoBalance, null, null,
                 call = tracks.call, callOffsetUs = tracks.callOffsetUs, callMix = tracks.callMix,
+                voiceMutes = tracks.voiceMutes, gameMutes = tracks.gameMutes,
+                callMutes = tracks.callMutes,
                 progress = { f ->
                     state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
                 })
@@ -198,8 +200,11 @@ object MossPreview {
         val dir = File(context.cacheDir, "moss-preview").apply { mkdirs() }
         val originalFile = File(dir, "preview_original.wav")
         val cleanedFile = File(dir, "preview_limpo.wav")
-        writeMix(originalFile, originalVoice, internal, call, tracks)
-        writeMix(cleanedFile, cleanedLeveled, internal, call, tracks)
+        // Preview segment position on the video timeline, so mixer mute stretches
+        // silence the same parts here as in the final MP4 and the cleanup remix.
+        val segmentStartUs = tracks.micOffsetUs + start * 1_000_000L / rate
+        writeMix(originalFile, originalVoice, internal, call, tracks, segmentStartUs)
+        writeMix(cleanedFile, cleanedLeveled, internal, call, tracks, segmentStartUs)
         return Result(originalFile, cleanedFile, start / rate)
     }
 
@@ -217,15 +222,19 @@ object MossPreview {
     }
 
     private fun writeMix(file: File, voice: FloatArray, internal: FloatArray?, call: FloatArray?,
-                         tracks: RecordingTracks) {
+                         tracks: RecordingTracks, segmentStartUs: Long = 0) {
         WavWriter(file, tracks.rate).use { writer ->
             val out = FloatArray(voice.size)
             for (i in voice.indices) {
+                val atUs = segmentStartUs + i * 1_000_000L / tracks.rate
                 val v = (voice[i] * 32767f).toInt()
                 val g = internal?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
                 val c = call?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
-                out[i] = MixMath.sample3(v, g, c, tracks.voiceMix, tracks.gameMix,
-                    tracks.callMix, tracks.masterMix) / 32767f
+                out[i] = MixMath.sample3(v, g, c,
+                    MuteAutomation.gain(tracks.voiceMix, tracks.voiceMutes, atUs),
+                    MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs),
+                    MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs),
+                    tracks.masterMix) / 32767f
             }
             writer.write(out)
         }
