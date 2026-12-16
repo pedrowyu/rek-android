@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -217,7 +218,9 @@ fun ActionButton(text: String, modifier: Modifier = Modifier, primary: Boolean =
 /**
  * OBS-style VU meter (Beta 22): segmented bar, green below -12 dB, yellow to -3 dB, red above.
  * [peakDb] draws a white marker at the held peak; [clipping] lights the red clip lamp.
- * Levels are post-fader (after the channel slider), computed by [MixerMath].
+ * Levels are post-fader (after the channel slider), computed by [MixerMath]. The caller feeds
+ * [db] through [MeterSmoother] once per display frame (~60 fps, from 20 Hz backend samples);
+ * the boundary segment is tinted partially so that motion reads as continuous, not stepped.
  */
 @Composable
 fun VuMeter(db: Float?, peakDb: Float?, clipping: Boolean, muted: Boolean = false) {
@@ -230,15 +233,16 @@ fun VuMeter(db: Float?, peakDb: Float?, clipping: Boolean, muted: Boolean = fals
                 val at = (i + 1f) / segments
                 val segDb = MixerMath.FLOOR_DB + at * -MixerMath.FLOOR_DB
                 val zoneColor = when (MixerMath.zone(segDb)) { 2 -> Rek.Red; 1 -> Rek.Amber; else -> Rek.Green }
+                val fill = (lit * segments - i).coerceIn(0f, 1f)
                 val isPeak = peakDb != null && kotlin.math.abs(at - peakAt) < 1f / segments
                 Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp))
                     .background(when {
                         muted -> Rek.Line
-                        at <= lit -> zoneColor
+                        fill > 0f -> lerp(Rek.Line, zoneColor, fill)
                         isPeak -> Color.White
                         else -> Rek.Line
                     })
-                    .then(if (isPeak && at <= lit) Modifier.border(1.dp, Color.White, RoundedCornerShape(2.dp)) else Modifier))
+                    .then(if (isPeak && fill > 0f) Modifier.border(1.dp, Color.White, RoundedCornerShape(2.dp)) else Modifier))
             }
         }
         Box(Modifier.size(12.dp).clip(CircleShape)
