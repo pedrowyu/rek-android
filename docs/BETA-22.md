@@ -112,3 +112,19 @@ Reteste no A54: gravar com jogo + Discord, mutar a Call por ~10 s e desmutar, mu
 Jogo por ~10 s e desmutar, mutar a voz falando; parar e conferir no MP4 da galeria que
 cada canal some só no trecho mutado e volta depois. Repetir mutando pelo painel
 flutuante e deixando um canal mutado até o fim.
+
+## Painel flutuante faixa lateral (prévia C)
+
+Pedro escolheu a **prévia C** entre as prévias A (compacto expandido), B (abas) e
+C (faixa lateral) em 2026-12-16. O painel flutuante vira uma faixa vertical estreita
+encostada na borda: REC + tempo, Pausar/Retomar, Voz (mute rápido, com estado
+Mudo/atenção), Mixer, Invisível e Parar, com ícone e rótulo. Tocar em Mixer abre o
+cartão do mixer ao lado da faixa, pelo lado de dentro da tela (3 canais com split,
+2 no fallback combinado; barrinha fluida, −/+, % e mute por canal, com a automação
+de mute por trecho). Arrastar pelo REC/tempo troca de lado (esquerda/direita) e
+reposiciona na vertical para não brigar com os botões de ação dos jogos; lado e
+posição ficam salvos e a faixa é recolocada dentro da tela ao girar
+(retrato/paisagem). Tocar no REC/tempo minimiza para a bolha; o modo invisível da
+Beta 19 continua igual (transparente, toque revela, segundo toque abre) e nada do
+painel aparece no vídeo gravado. Fechar o mixer, minimizar ou ficar invisível para
+o ticker das barrinhas.

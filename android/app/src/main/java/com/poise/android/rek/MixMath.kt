@@ -271,3 +271,24 @@ class MuteGate(intervals: List<MuteInterval>, rate: Int) {
         return index < spans.size && position >= spans[index].first
     }
 }
+
+/**
+ * Pure placement math for the Beta 22 side-strip floating panel (preview C, chosen by
+ * Pedro from previews A/B/C on 2026-12-16). Kept Android-free so side choice, edge
+ * snapping and vertical clamping (portrait and landscape) are unit-testable.
+ */
+object PanelPlacement {
+    /** True when the panel centre is on the right half of the screen. */
+    fun sideRight(centerX: Int, screenWidth: Int): Boolean = centerX * 2 >= screenWidth
+
+    /** X that docks a root of [rootWidth] against the chosen edge, never off-screen. */
+    fun xForSide(right: Boolean, screenWidth: Int, rootWidth: Int, margin: Int): Int =
+        if (right) (screenWidth - rootWidth - margin).coerceAtLeast(0) else margin.coerceAtLeast(0)
+
+    /** Y clamped so the whole root stays on screen vertically. */
+    fun clampY(y: Int, screenHeight: Int, rootHeight: Int, margin: Int): Int =
+        y.coerceIn(margin.coerceAtLeast(0), (screenHeight - rootHeight - margin).coerceAtLeast(margin.coerceAtLeast(0)))
+
+    /** Mixer card goes on the inner side of the strip: left of it when docked right. */
+    fun mixerBeforeStrip(right: Boolean): Boolean = right
+}

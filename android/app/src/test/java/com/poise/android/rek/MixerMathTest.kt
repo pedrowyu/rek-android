@@ -145,4 +145,25 @@ class MixerMathTest {
         assertFalse(gate.mutedAt(96_000))
         assertFalse(gate.mutedAt(1_000_000))
     }
+
+    @Test fun panelSideFollowsCentre() {
+        assertFalse(PanelPlacement.sideRight(100, 1080))
+        assertTrue(PanelPlacement.sideRight(900, 1080))
+        assertTrue(PanelPlacement.sideRight(540, 1080)) // exact centre docks right
+    }
+    @Test fun panelDocksToChosenEdge() {
+        assertEquals(4, PanelPlacement.xForSide(false, 1080, 200, 4))
+        assertEquals(876, PanelPlacement.xForSide(true, 1080, 200, 4))
+        assertEquals(0, PanelPlacement.xForSide(true, 300, 400, 4)) // wider than screen: clamp
+    }
+    @Test fun panelYClampsInPortraitAndLandscape() {
+        assertEquals(4, PanelPlacement.clampY(-50, 2400, 900, 4))
+        assertEquals(1496, PanelPlacement.clampY(5000, 2400, 900, 4))
+        assertEquals(196, PanelPlacement.clampY(5000, 1080, 880, 4)) // landscape height
+        assertEquals(4, PanelPlacement.clampY(100, 800, 900, 4)) // taller than screen: top margin
+    }
+    @Test fun mixerCardSitsOnInnerSide() {
+        assertTrue(PanelPlacement.mixerBeforeStrip(true)) // docked right: card left of strip
+        assertFalse(PanelPlacement.mixerBeforeStrip(false)) // docked left: card right of strip
+    }
 }

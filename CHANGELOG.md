@@ -38,6 +38,17 @@
   the user keeps hearing game/call and friends keep hearing the user. Unit tests cover
   the tracker, gain, sidecar encoding and the sample gate.
 
+- Side-strip floating panel (preview C, chosen by Pedro from previews A/B/C on
+  2026-12-16): narrow vertical strip docked to the left or right edge — REC + timer,
+  pause/resume, quick voice mute, Mixer, Invisible, Stop — with the mixer card opening
+  beside the strip on the inner side (three channels when split, two in the combined
+  fallback; fluid bars, -/+, % and per-channel mute with timestamped mute automation).
+  Dragging the REC/timer grip switches sides and repositions vertically to stay clear
+  of game action buttons; side and position persist and the strip is clamped back on
+  screen on rotation (portrait/landscape). Tapping the grip minimizes to the bubble;
+  the Beta 19 invisible mode is unchanged and nothing of the panel appears in the
+  recording. Unit tests cover side choice, edge docking and vertical clamping.
+
 ## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
   track only, with a 15 s before/after preview, background job with progress and cancel, and a new
