@@ -6,6 +6,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -41,15 +44,54 @@ class FloatingControls(private val context: Context, private val accessibilityOv
     private var micChip: TextView? = null
     private var gameChip: TextView? = null
     private var toggle: TextView? = null
-    // Beta 22 mixer inside the floating panel: two channels (voice / internal), VU bar, -/+, mute.
+    // Beta 22 mixer inside the floating panel: voice / internal channels, VU bar, -/+, mute.
+    // The split-channel update adds a CALL row that only shows when the backend captures the call separately
+    // (ProbeState.splitInternal); the row is built up front and shown/hidden per render,
+    // because the panel is mounted before that is known.
     private var mixerView: LinearLayout? = null
     private var mixerOpen = false
     private var voiceFill: View? = null
+    private var callRow: LinearLayout? = null
+    private var callFill: View? = null
     private var gameFill: View? = null
     private var voicePct: TextView? = null
+    private var callPct: TextView? = null
     private var gamePct: TextView? = null
     private var voiceMuteBtn: TextView? = null
+    private var callMuteBtn: TextView? = null
     private var gameMuteBtn: TextView? = null
+    private var gameName: TextView? = null
+    private var lastState: ProbeState? = null
+    // Fluid bars: while the mixer is open and visible, repaint from MicService.mixerLevels
+    // (backend samples ~every 50 ms / 20 Hz) on a 50 ms main-thread tick, smoothed by
+    // MeterSmoother. The tick stops when the mixer closes, the panel minimizes, goes
+    // invisible or is closed — see syncMeterTicker; render() alone stays at ~250 ms.
+    private val meterHandler = Handler(Looper.getMainLooper())
+    private var meterTicking = false
+    private val METER_TICK_MS = 50L
+    private val voiceSmoother = MeterSmoother()
+    private val callSmoother = MeterSmoother()
+    private val gameSmoother = MeterSmoother()
+    private var lastSampleStamp: Triple<Long, Float?, Float?>? = null
+    private var lastSampleAt = 0L
+    private var lastAtMs: Long? = null
+    private var lastAtMsAt = 0L
+    private val meterTick = object : Runnable {
+        override fun run() {
+            if (!meterTicking) return
+            if (!mixerVisible()) { meterTicking = false; applyAlpha(); return }
+            paintMixer()
+            meterHandler.postDelayed(this, METER_TICK_MS)
+        }
+    }
+    private fun mixerVisible() = root != null && mixerOpen && !minimized &&
+        (!hidden || System.currentTimeMillis() < revealUntil)
+    /** Starts the 50 ms bar tick only while the mixer is actually on screen; stops it otherwise. */
+    private fun syncMeterTicker() {
+        if (mixerVisible()) {
+            if (!meterTicking) { meterTicking = true; paintMixer(); meterHandler.postDelayed(meterTick, METER_TICK_MS) }
+        } else if (meterTicking) { meterTicking = false; meterHandler.removeCallbacks(meterTick) }
+    }
     private val green = Color.parseColor("#2BD98A")
     private var minimized = prefs.getBoolean("minimized", false)
     /** Invisible mode: fully transparent (also absent from the recording) but still at its place.
@@ -61,15 +103,15 @@ class FloatingControls(private val context: Context, private val accessibilityOv
     private fun applyAlpha() {
         root?.alpha = if (!hidden || System.currentTimeMillis() < revealUntil) 1f else 0f
     }
-    private fun reveal() { revealUntil = System.currentTimeMillis() + REVEAL_MS; applyAlpha() }
+    private fun reveal() { revealUntil = System.currentTimeMillis() + REVEAL_MS; applyAlpha(); syncMeterTicker() }
     private fun setHidden(value: Boolean) {
         hidden = value; revealUntil = 0L
         if (value) setMinimized(true)
-        applyAlpha()
+        applyAlpha(); syncMeterTicker()
     }
     private fun bubbleTapped() {
         if (hidden && System.currentTimeMillis() >= revealUntil) reveal()
-        else { hidden = false; applyAlpha(); setMinimized(false) }
+        else { hidden = false; applyAlpha(); setMinimized(false); syncMeterTicker() }
     }
     private var lastText = ""
 
@@ -147,6 +189,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         mixerView?.visibility = if (!value && mixerOpen) View.VISIBLE else View.GONE
         bubble?.visibility = if (value) View.VISIBLE else View.GONE
         prefs.edit().putBoolean("minimized", value).apply()
+        syncMeterTicker()
         root?.post { snap() }
     }
 
@@ -167,10 +210,13 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         }
         return bar to fill
     }
-    private fun mixerChannel(name: String, onStep: (Float) -> Unit, onMute: () -> Unit): Triple<LinearLayout, View, Pair<TextView, TextView>> {
+    private class MixerRow(val row: LinearLayout, val fill: View, val pct: TextView,
+                           val muteBtn: TextView, val name: TextView)
+    private fun mixerChannel(name: String, onStep: (Float) -> Unit, onMute: () -> Unit): MixerRow {
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(3), dp(4), dp(3)) }
-        row.addView(label(name, 11f, cyan).apply { layoutParams = LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.WRAP_CONTENT) })
+        val nameView = label(name, 11f, cyan).apply { layoutParams = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT) }
+        row.addView(nameView)
         val (bar, fill) = vuBar(); row.addView(bar)
         row.addView(smallButton("−", if (pt) "Baixar $name" else "Lower $name") { onStep(-0.1f) })
         val pct = label("100%", 11f, Color.WHITE, mono = true).apply {
@@ -179,7 +225,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         row.addView(smallButton("+", if (pt) "Aumentar $name" else "Raise $name") { onStep(0.1f) })
         val muteBtn = smallButton(if (pt) "MUTAR" else "MUTE", if (pt) "Mutar $name" else "Mute $name", onMute)
         row.addView(muteBtn)
-        return Triple(row, fill, pct to muteBtn)
+        return MixerRow(row, fill, pct, muteBtn, nameView)
     }
     private fun buildMixer(): LinearLayout {
         val box = LinearLayout(context).apply {
@@ -192,15 +238,21 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         val voice = mixerChannel(if (pt) "VOZ" else "VOICE",
             onStep = { d -> MicService.voiceLevel = MixerMath.step(MicService.voiceLevel, d)
                 // Manual voice adjustment wins over automatic balance, same as the in-app mixer.
-                MicService.autoBalance = false },
-            onMute = { mute?.invoke() })
-        voiceFill = voice.second; voicePct = voice.third.first; voiceMuteBtn = voice.third.second
-        box.addView(voice.first)
+                MicService.autoBalance = false; paintMixer() },
+            onMute = { mute?.invoke(); paintMixer() })
+        voiceFill = voice.fill; voicePct = voice.pct; voiceMuteBtn = voice.muteBtn
+        box.addView(voice.row)
+        val call = mixerChannel("CALL",
+            onStep = { d -> MicService.callLevel = MixerMath.step(MicService.callLevel, d); paintMixer() },
+            onMute = { MicService.callMuted = !MicService.callMuted; paintMixer() })
+        callRow = call.row; callFill = call.fill; callPct = call.pct; callMuteBtn = call.muteBtn
+        call.row.visibility = View.GONE // shown by render/paintMixer only when splitInternal
+        box.addView(call.row)
         val game = mixerChannel(if (pt) "JOGO" else "GAME",
-            onStep = { d -> MicService.gameLevel = MixerMath.step(MicService.gameLevel, d) },
-            onMute = { MicService.internalMuted = !MicService.internalMuted })
-        gameFill = game.second; gamePct = game.third.first; gameMuteBtn = game.third.second
-        box.addView(game.first)
+            onStep = { d -> MicService.gameLevel = MixerMath.step(MicService.gameLevel, d); paintMixer() },
+            onMute = { MicService.internalMuted = !MicService.internalMuted; paintMixer() })
+        gameFill = game.fill; gamePct = game.pct; gameMuteBtn = game.muteBtn; gameName = game.name
+        box.addView(game.row)
         return box
     }
 
@@ -231,6 +283,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         gameChip = chip(if (pt) "JOGO" else "GAME").apply { visibility = View.GONE }.also { panelView.addView(it) }
         panelView.addView(button("≡", if (pt) "Mixer de áudio" else "Audio mixer", Color.parseColor("#1A2233")) {
             mixerOpen = !mixerOpen; mixerView?.visibility = if (mixerOpen) View.VISIBLE else View.GONE
+            syncMeterTicker()
             root?.post { snap() }
         })
         if (screen) toggle = button("❚❚", if (pt) "Pausar ou continuar" else "Pause or resume", Color.parseColor("#1A2233"), pause).also { panelView.addView(it) }
@@ -256,14 +309,61 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         setMinimized(minimized || hidden)
         applyAlpha()
         wm.addView(r, p)
+        syncMeterTicker()
+    }
+
+    /**
+     * Repaints the mixer bars/labels from the latest backend sample. Called by the 50 ms
+     * tick while the mixer is visible, once when it opens, and right after a -/+/mute tap
+     * so the % and mute labels answer immediately. Peaks fall back to the slower
+     * ProbeState values while a sample carries none for a channel; if samples stall
+     * (paused/finalizing) the bars decay to silence instead of freezing lit.
+     */
+    private fun paintMixer() {
+        val s = lastState ?: return
+        if (root == null) return
+        val levels = MicService.mixerLevels.value
+        val now = SystemClock.uptimeMillis()
+        if (levels.atMs != lastAtMs) { lastAtMs = levels.atMs; lastAtMsAt = now }
+        val stamp = Triple(levels.atMs, s.voicePeakDb, s.playbackPeakDb)
+        if (stamp != lastSampleStamp) { lastSampleStamp = stamp; lastSampleAt = now }
+        val fresh = now - lastSampleAt <= 500L
+        val levelsFresh = now - lastAtMsAt <= 500L
+        fun target(samplePeak: Float?, fallbackPeak: Float?, level: Float, muted: Boolean): Float? =
+            if (!fresh) null else MixerMath.postFader(
+                if (levelsFresh) samplePeak ?: fallbackPeak else fallbackPeak, level, muted)
+        fun paint(fill: View?, shownDb: Float?) {
+            val f = fill ?: return
+            val lp = f.layoutParams; lp.width = (dp(84) * MixerMath.fraction(shownDb)).toInt(); f.layoutParams = lp
+            f.setBackgroundColor(when (MixerMath.zone(shownDb)) { 2 -> red; 1 -> amber; else -> green })
+        }
+        paint(voiceFill, voiceSmoother.update(target(levels.voicePeakDb, s.voicePeakDb, MicService.voiceLevel, s.micMuted), now))
+        paint(callFill, callSmoother.update(target(levels.callPeakDb, s.callPeakDb, MicService.callLevel, MicService.callMuted), now))
+        paint(gameFill, gameSmoother.update(target(levels.gamePeakDb, s.gamePeakDb ?: s.playbackPeakDb, MicService.gameLevel, MicService.internalMuted), now))
+        val callVisibility = if (s.splitInternal) View.VISIBLE else View.GONE
+        if (callRow?.visibility != callVisibility) { callRow?.visibility = callVisibility; root?.post { snap() } }
+        // Without a separate call track the game row carries game + call together; say so.
+        gameName?.text = when {
+            s.splitInternal || s.shizuku?.contains("call") != true -> if (pt) "JOGO" else "GAME"
+            else -> "J+CALL"
+        }
+        voicePct?.text = "${(MicService.voiceLevel * 100).toInt()}%"
+        callPct?.text = "${(MicService.callLevel * 100).toInt()}%"
+        gamePct?.text = "${(MicService.gameLevel * 100).toInt()}%"
+        voiceMuteBtn?.text = if (s.micMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
+        callMuteBtn?.text = if (MicService.callMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
+        gameMuteBtn?.text = if (MicService.internalMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
     }
 
     private fun time(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
         else "%d:%02d".format(seconds / 60, seconds % 60)
 
-    /** Called on the main thread about every 250 ms by MicService. */
+    /** Called on the main thread about every 250 ms by MicService. The mixer bars have
+     *  their own 50 ms tick while visible (syncMeterTicker); render only keeps the
+     *  timer/chips and the CALL row's visibility in step with the recording state. */
     fun render(s: ProbeState) {
         if (root == null) return
+        lastState = s
         val text = time(s.seconds)
         if (text != lastText) { timer?.text = text; bubbleTimer?.text = text; lastText = text }
         val blink = s.paused || (System.currentTimeMillis() / 500) % 2 == 0L
@@ -287,27 +387,25 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             chip.setTextColor(if (active) Color.BLACK else dim)
             chip.background = if (active) round(cyan, 12) else round(Color.TRANSPARENT, 12, 1, dim)
         }
-        if (mixerOpen) {
-            fun paint(fill: View?, db: Float?, level: Float, muted: Boolean) {
-                val shown = MixerMath.postFader(db, level, muted)
-                val f = fill ?: return
-                val lp = f.layoutParams; lp.width = (dp(84) * MixerMath.fraction(shown)).toInt(); f.layoutParams = lp
-                f.setBackgroundColor(when (MixerMath.zone(shown)) { 2 -> red; 1 -> amber; else -> green })
-            }
-            paint(voiceFill, s.voicePeakDb, MicService.voiceLevel, s.micMuted)
-            paint(gameFill, s.playbackPeakDb, MicService.gameLevel, s.internalMuted)
-            voicePct?.text = "${(MicService.voiceLevel * 100).toInt()}%"
-            gamePct?.text = "${(MicService.gameLevel * 100).toInt()}%"
-            voiceMuteBtn?.text = if (s.micMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
-            gameMuteBtn?.text = if (s.internalMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
+        val callVisibility = if (s.splitInternal) View.VISIBLE else View.GONE
+        if (callRow?.visibility != callVisibility) {
+            callRow?.visibility = callVisibility
+            if (mixerOpen && !minimized) root?.post { snap() }
         }
         bubble?.background = round(Color.argb(220, 0, 0, 0), 22, 2, dotColor)
         applyAlpha()
+        syncMeterTicker()
     }
 
     fun close() {
+        meterTicking = false; meterHandler.removeCallbacks(meterTick)
         root?.let { runCatching { wm.removeView(it) } }
         root = null; panel = null; bubble = null; dot = null; bubbleDot = null; timer = null; bubbleTimer = null; mixerView = null
-        micChip = null; gameChip = null; toggle = null; params = null
+        micChip = null; gameChip = null; toggle = null; params = null; lastState = null; mixerOpen = false
+        voiceFill = null; callRow = null; callFill = null; gameFill = null
+        voicePct = null; callPct = null; gamePct = null
+        voiceMuteBtn = null; callMuteBtn = null; gameMuteBtn = null; gameName = null
+        voiceSmoother.reset(); callSmoother.reset(); gameSmoother.reset()
+        lastSampleStamp = null; lastAtMs = null
     }
 }
