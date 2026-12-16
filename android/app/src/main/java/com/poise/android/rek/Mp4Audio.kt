@@ -58,7 +58,10 @@ object Mp4Audio {
              delaySamples: Int, internalOffsetUs: Long, target: File?, voiceMix: Float = 1f, gameMix: Float = 0.65f, master: Float = 1f,
              duckDb: Float = 0f, autoBalance: Boolean = false, targetFd: java.io.FileDescriptor? = null,
              levels: Pair<Float?, Float?>? = null, call: File? = null, callOffsetUs: Long = 0,
-             callMix: Float = 0.65f, progress: (Float) -> Unit = {}): Float {
+             callMix: Float = 0.65f,
+             voiceMutes: List<MuteInterval> = emptyList(), gameMutes: List<MuteInterval> = emptyList(),
+             callMutes: List<MuteInterval> = emptyList(),
+             progress: (Float) -> Unit = {}): Float {
         require(target != null || targetFd != null)
         val audio = File(video.parentFile, video.name + ".aac.m4a")
         var applied = Float.NaN
@@ -80,7 +83,8 @@ object Mp4Audio {
                             applied = Loudness.balanceGainDb(v, g)
                             voiceLevel = voiceMix * AudioMath.linear(applied)
                         }
-                        encode(voice, game, callPcm, rate, audio, voiceLevel, gameMix, callMix, master, duckDb) { progress(it * 0.45f) }
+                        encode(voice, game, callPcm, rate, audio, voiceLevel, gameMix, callMix, master, duckDb,
+                            voiceMutes, gameMutes, callMutes) { progress(it * 0.45f) }
                     } finally { callPcm?.close() }
                 } finally { game?.close() }
             } finally { voice?.close() }
@@ -92,6 +96,9 @@ object Mp4Audio {
     }
     private fun encode(voice: Pcm?, game: Pcm?, call: Pcm?, rate: Int, file: File, voiceMix: Float,
                        gameMix: Float, callMix: Float, master: Float, duckDb: Float,
+                       voiceMutes: List<MuteInterval> = emptyList(),
+                       gameMutes: List<MuteInterval> = emptyList(),
+                       callMutes: List<MuteInterval> = emptyList(),
                        progress: (Float) -> Unit) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
@@ -108,6 +115,11 @@ object Mp4Audio {
             // Ducking lowers the game/combined track only; a split call track is never ducked.
             val ducker = if (voice != null && game != null && duckDb > 0.1f) Ducker(rate, duckDb) else null
             val end = maxOf(voice?.end ?: 0, game?.end ?: 0, call?.end ?: 0)
+            // Mixer mute automation: each channel is silenced exactly inside its muted
+            // stretches on the video timeline; outside them the slider level applies.
+            val voiceGate = MuteGate(voiceMutes, rate)
+            val gameGate = MuteGate(gameMutes, rate)
+            val callGate = MuteGate(callMutes, rate)
             var position = 0L
             var sentEos = false
             var receivedEos = false
@@ -126,11 +138,15 @@ object Mp4Audio {
                         b.clear(); b.order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         val n = minOf(b.remaining() / 2L, end - position).coerceAtLeast(0).toInt()
                         for (j in 0 until n) {
-                            val v = voice?.at(position + j) ?: 0
-                            val g = game?.at(position + j) ?: 0
-                            val c = call?.at(position + j) ?: 0
-                            val duck = ducker?.next(v * voiceMix / 32768f) ?: 1f
-                            b.putShort(MixMath.sample3(v, g, c, voiceMix, gameMix * duck, callMix, master))
+                            val at = position + j
+                            val vGain = if (voiceGate.mutedAt(at)) 0f else voiceMix
+                            val gGain = if (gameGate.mutedAt(at)) 0f else gameMix
+                            val cGain = if (callGate.mutedAt(at)) 0f else callMix
+                            val v = voice?.at(at) ?: 0
+                            val g = game?.at(at) ?: 0
+                            val c = call?.at(at) ?: 0
+                            val duck = ducker?.next(v * vGain / 32768f) ?: 1f
+                            b.putShort(MixMath.sample3(v, g, c, vGain, gGain * duck, cGain, master))
                         }
                         val pts = position * 1_000_000L / rate
                         codec.queueInputBuffer(i, 0, n * 2, pts, if (n == 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
