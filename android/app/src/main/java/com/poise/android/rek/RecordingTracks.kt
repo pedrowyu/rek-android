@@ -21,13 +21,25 @@ data class RecordingTracks(
     val rawVoice: File,
     /** Voice WAV as mixed into the original video (live denoiser + gain), for the A/B preview. */
     val treatedVoice: File?,
-    /** Game/call/internal WAV, never processed by the cleanup. Null when none was captured. */
+    /**
+     * Game/media WAV when the recording split game and call, or the combined game+call WAV
+     * when it did not (the pre-split meaning). Never processed by the cleanup.
+     * Null when none was captured.
+     */
     val internal: File?,
+    /**
+     * Call-only WAV (friends' voices, USAGE_VOICE_COMMUNICATION) for split recordings.
+     * Null for combined recordings: there is no separate call channel to remix.
+     */
+    val call: File? = null,
     val rate: Int = 48000,
     val micOffsetUs: Long = 0,
     val internalOffsetUs: Long = 0,
+    val callOffsetUs: Long = 0,
     val voiceMix: Float = 1f,
     val gameMix: Float = 0.65f,
+    /** Call channel level as mixed (split recordings only). */
+    val callMix: Float = 0.65f,
     val masterMix: Float = 1f,
     val duckDb: Float = 0f,
     val autoBalance: Boolean = false,
@@ -46,11 +58,14 @@ object RecordingTracksStore {
         p.setProperty("rawVoice", tracks.rawVoice.name)
         tracks.treatedVoice?.let { p.setProperty("treatedVoice", it.name) }
         tracks.internal?.let { p.setProperty("internal", it.name) }
+        tracks.call?.let { p.setProperty("call", it.name) }
         p.setProperty("rate", tracks.rate.toString())
         p.setProperty("micOffsetUs", tracks.micOffsetUs.toString())
         p.setProperty("internalOffsetUs", tracks.internalOffsetUs.toString())
+        p.setProperty("callOffsetUs", tracks.callOffsetUs.toString())
         p.setProperty("voiceMix", tracks.voiceMix.toString())
         p.setProperty("gameMix", tracks.gameMix.toString())
+        p.setProperty("callMix", tracks.callMix.toString())
         p.setProperty("masterMix", tracks.masterMix.toString())
         p.setProperty("duckDb", tracks.duckDb.toString())
         p.setProperty("autoBalance", tracks.autoBalance.toString())
@@ -105,11 +120,14 @@ object RecordingTracksStore {
                 id = id, rawVoice = raw,
                 treatedVoice = p.getProperty("treatedVoice")?.let { File(dir, it) }?.takeIf { it.exists() },
                 internal = p.getProperty("internal")?.let { File(dir, it) }?.takeIf { it.exists() },
+                call = p.getProperty("call")?.let { File(dir, it) }?.takeIf { it.exists() },
                 rate = p.getProperty("rate")?.toIntOrNull() ?: 48000,
                 micOffsetUs = p.getProperty("micOffsetUs")?.toLongOrNull() ?: 0,
                 internalOffsetUs = p.getProperty("internalOffsetUs")?.toLongOrNull() ?: 0,
+                callOffsetUs = p.getProperty("callOffsetUs")?.toLongOrNull() ?: 0,
                 voiceMix = p.getProperty("voiceMix")?.toFloatOrNull() ?: 1f,
                 gameMix = p.getProperty("gameMix")?.toFloatOrNull() ?: 0.65f,
+                callMix = p.getProperty("callMix")?.toFloatOrNull() ?: 0.65f,
                 masterMix = p.getProperty("masterMix")?.toFloatOrNull() ?: 1f,
                 duckDb = p.getProperty("duckDb")?.toFloatOrNull() ?: 0f,
                 autoBalance = p.getProperty("autoBalance")?.toBoolean() ?: false,
