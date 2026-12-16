@@ -116,12 +116,16 @@ class MossCleanService : Service() {
             WavFiles.processVoice(cleanedRaw, cleanedTreated, tracks.rate, 480, null,
                 tracks.gainDb, tracks.agc)
             state.value = state.value.copy(phase = "remix", progress = 0.84f)
+            // Split recordings remix game + call untouched at their saved levels; the
+            // cleanup still processes only the microphone track.
             Mp4Audio.join(sourceCopy, cleanedTreated, tracks.internal, tracks.rate,
                 tracks.micOffsetUs, 0, tracks.internalOffsetUs, output,
                 tracks.voiceMix, tracks.gameMix, tracks.masterMix, tracks.duckDb,
-                tracks.autoBalance, null, null) { f ->
-                state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
-            }
+                tracks.autoBalance, null, null,
+                call = tracks.call, callOffsetUs = tracks.callOffsetUs, callMix = tracks.callMix,
+                progress = { f ->
+                    state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
+                })
             check(!cancelFlag.get()) { ERR_CANCELLED }
             state.value = state.value.copy(phase = "save", progress = 0.99f)
             return GalleryExport.saveVideoNamed(this, output,
@@ -185,11 +189,17 @@ object MossPreview {
                 .coerceAtLeast(0)
             readPcm(it, internalStart, segmentSamples)
         }
+        // Split recordings: the call joins both preview mixes unprocessed, as in the remix.
+        val call = tracks.call?.let {
+            val callStart = (start + (tracks.micOffsetUs - tracks.callOffsetUs) * rate / 1_000_000L)
+                .coerceAtLeast(0)
+            readPcm(it, callStart, segmentSamples)
+        }
         val dir = File(context.cacheDir, "moss-preview").apply { mkdirs() }
         val originalFile = File(dir, "preview_original.wav")
         val cleanedFile = File(dir, "preview_limpo.wav")
-        writeMix(originalFile, originalVoice, internal, tracks)
-        writeMix(cleanedFile, cleanedLeveled, internal, tracks)
+        writeMix(originalFile, originalVoice, internal, call, tracks)
+        writeMix(cleanedFile, cleanedLeveled, internal, call, tracks)
         return Result(originalFile, cleanedFile, start / rate)
     }
 
@@ -206,13 +216,16 @@ object MossPreview {
         return out
     }
 
-    private fun writeMix(file: File, voice: FloatArray, internal: FloatArray?, tracks: RecordingTracks) {
+    private fun writeMix(file: File, voice: FloatArray, internal: FloatArray?, call: FloatArray?,
+                         tracks: RecordingTracks) {
         WavWriter(file, tracks.rate).use { writer ->
             val out = FloatArray(voice.size)
             for (i in voice.indices) {
                 val v = (voice[i] * 32767f).toInt()
                 val g = internal?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
-                out[i] = MixMath.sample(v, g, tracks.voiceMix, tracks.gameMix, tracks.masterMix) / 32767f
+                val c = call?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
+                out[i] = MixMath.sample3(v, g, c, tracks.voiceMix, tracks.gameMix,
+                    tracks.callMix, tracks.masterMix) / 32767f
             }
             writer.write(out)
         }
