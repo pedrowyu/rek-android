@@ -375,20 +375,20 @@ class RekActivity : ComponentActivity() {
                 MixerChannel("call", t("Call (amigos)", "Call (friends)"), callMix, s.callMuted, null,
                     peakOf = { it.callPeakDb }, fallbackPeakDb = s.callPeakDb,
                     onLevel = { callMix = it; MicService.callLevel = it },
-                    onMute = { MicService.callMuted = !MicService.callMuted })
+                    onMute = { MicService.toggleCallMute() })
                 MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted, null,
                     peakOf = { it.gamePeakDb }, fallbackPeakDb = s.gamePeakDb ?: s.playbackPeakDb,
                     onLevel = { gameMix = it; MicService.gameLevel = it },
-                    onMute = { MicService.internalMuted = !MicService.internalMuted })
+                    onMute = { MicService.toggleInternalMute() })
             } else if (s.hasPlayback) MixerChannel("game",
                 if (s.shizuku?.contains("call") == true) t("Jogo + call (amigos)", "Game + call (friends)")
                 else t("Áudio interno (jogo)", "Internal audio (game)"),
                 gameMix, s.internalMuted, null,
                 peakOf = { it.gamePeakDb }, fallbackPeakDb = s.playbackPeakDb,
                 onLevel = { gameMix = it; MicService.gameLevel = it },
-                onMute = { MicService.internalMuted = !MicService.internalMuted })
-            Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Ajustar vale durante a gravação e fica no vídeo final; mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
-                "Green = good, yellow = loud, red = clipping. The white tick is the held peak. Changes apply while recording and stay in the final video; moving the voice slider turns automatic balance off for this recording."),
+                onMute = { MicService.toggleInternalMute() })
+            Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Mutar silencia o canal só na gravação, no trecho em que ficar mutado; você continua ouvindo o jogo e a call, e os amigos continuam te ouvindo. Mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
+                "Green = good, yellow = loud, red = clipping. The white tick is the held peak. Muting silences the channel only in the recording, for exactly the stretch it stays muted; you keep hearing the game and the call, and friends keep hearing you. Moving the voice slider turns automatic balance off for this recording."),
                 color = Rek.Sub, fontSize = 12.sp)
             val shz = s.shizuku
             when {
