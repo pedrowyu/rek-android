@@ -244,13 +244,13 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         box.addView(voice.row)
         val call = mixerChannel("CALL",
             onStep = { d -> MicService.callLevel = MixerMath.step(MicService.callLevel, d); paintMixer() },
-            onMute = { MicService.callMuted = !MicService.callMuted; paintMixer() })
+            onMute = { MicService.toggleCallMute(); paintMixer() })
         callRow = call.row; callFill = call.fill; callPct = call.pct; callMuteBtn = call.muteBtn
         call.row.visibility = View.GONE // shown by render/paintMixer only when splitInternal
         box.addView(call.row)
         val game = mixerChannel(if (pt) "JOGO" else "GAME",
             onStep = { d -> MicService.gameLevel = MixerMath.step(MicService.gameLevel, d); paintMixer() },
-            onMute = { MicService.internalMuted = !MicService.internalMuted; paintMixer() })
+            onMute = { MicService.toggleInternalMute(); paintMixer() })
         gameFill = game.fill; gamePct = game.pct; gameMuteBtn = game.muteBtn; gameName = game.name
         box.addView(game.row)
         return box
