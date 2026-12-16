@@ -71,6 +71,7 @@ class RekActivity : ComponentActivity() {
     private var fps by mutableStateOf(30)
     private var bitrate by mutableStateOf(8)
     private var voiceMix by mutableStateOf(1f)
+    private var callMix by mutableStateOf(0.65f)
     private var gameMix by mutableStateOf(0.65f)
     private var masterMix by mutableStateOf(1f)
     private var duck by mutableStateOf(6f)
@@ -111,7 +112,7 @@ class RekActivity : ComponentActivity() {
         resolution = p.getInt("resolution", 1080).takeIf { it in listOf(480, 720, 1080, 1440) } ?: 1080
         fps = p.getInt("fps", 30).takeIf { it in listOf(24, 30, 60) } ?: 30
         bitrate = p.getInt("bitrate", 8).coerceIn(2, 24)
-        voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1.5f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1.5f)
+        voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1.5f); callMix = p.getFloat("callMix", 0.65f).coerceIn(0f, 1.5f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1.5f)
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
         autoBalance = p.getBoolean("autoBalance", true)
@@ -124,7 +125,7 @@ class RekActivity : ComponentActivity() {
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance)
+            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
             .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
     }
@@ -274,19 +275,19 @@ class RekActivity : ComponentActivity() {
     }
 
     /**
-     * Beta 22 OBS-style mixer channel: live VU bar (green/yellow/red), held peak marker, clip
-     * lamp, volume slider and mute. Levels are post-fader. There are two real tracks in every
-     * capture mode today — voice, and internal audio (game + call already mixed by Android /
-     * the Shizuku loopback) — so the mixer shows two honest channels, never a fake third.
+     * OBS-style mixer channel (Beta 22, fluid bars since the split-channel update): live VU bar (green/yellow/red),
+     * held peak marker, clip lamp + ESTOUROU badge, volume slider and mute. Levels are
+     * post-fader. When the backend really captures the call on its own track
+     * (ProbeState.splitInternal) the mixer shows three honest channels — voice, call, game;
+     * otherwise game + call arrive already mixed, so it shows two and never fakes a third.
+     * [peakOf] picks this channel's peak out of each MicService.mixerLevels sample
+     * (~50 ms / 20 Hz); [fallbackPeakDb] is the same peak from the slower ProbeState tick,
+     * used only while a sample carries no value for this channel.
      */
-    @Composable private fun MixerChannel(title: String, db: Float?, peakDb: Float?, level: Float, muted: Boolean,
-                                         note: String?, onLevel: (Float) -> Unit, onMute: () -> Unit) {
-        val hold = remember(title) { PeakHold() }
-        val shownDb = MixerMath.postFader(db, level, muted)
-        val shownPeak = MixerMath.postFader(peakDb, level, muted)
-        val now = System.currentTimeMillis()
-        val heldPeak = hold.update(shownPeak, now)
-        val clipping = hold.clipping(now)
+    @Composable private fun MixerChannel(key: String, title: String, level: Float, muted: Boolean,
+                                         note: String?, peakOf: (MixerLevels) -> Float?, fallbackPeakDb: Float?,
+                                         onLevel: (Float) -> Unit, onMute: () -> Unit) {
+        var clipping by remember(key) { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -294,7 +295,7 @@ class RekActivity : ComponentActivity() {
                 Text(note ?: if (muted) t("mutado", "muted") else "${(level * 100).toInt()}%",
                     color = if (muted) Rek.Red else Rek.Cyan, fontSize = 14.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
             }
-            VuMeter(shownDb, heldPeak, clipping, muted)
+            LiveVu(key, level, muted, peakOf, fallbackPeakDb) { clipping = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Slider(level, onLevel, valueRange = 0f..1.5f, modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Rek.Sky,
@@ -304,26 +305,86 @@ class RekActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The bar itself, animated once per display frame (~60 fps) from the backend's 20 Hz
+     * peak samples: MeterSmoother attacks instantly on a louder sample and decays at
+     * 30 dB/s between samples, so it no longer steps at the old 250 ms state tick.
+     * PeakHold is fed once per new sample (not per frame, or the held peak and the clip
+     * latch would keep re-arming on the same sample); between samples only its decay is
+     * re-read. If samples stop arriving (paused/finalizing), the bar decays to silence
+     * instead of freezing lit. Only this composable recomposes per frame.
+     */
+    @Composable private fun LiveVu(key: String, level: Float, muted: Boolean,
+                                   peakOf: (MixerLevels) -> Float?, fallbackPeakDb: Float?,
+                                   onClipping: (Boolean) -> Unit) {
+        val smoother = remember(key) { MeterSmoother() }
+        val hold = remember(key) { PeakHold() }
+        var shownDb by remember(key) { mutableStateOf<Float?>(null) }
+        var heldPeak by remember(key) { mutableStateOf<Float?>(null) }
+        var clipping by remember(key) { mutableStateOf(false) }
+        val levelNow by rememberUpdatedState(level)
+        val mutedNow by rememberUpdatedState(muted)
+        val peakOfNow by rememberUpdatedState(peakOf)
+        val fallbackNow by rememberUpdatedState(fallbackPeakDb)
+        val onClippingNow by rememberUpdatedState(onClipping)
+        LaunchedEffect(key) {
+            var lastSample: Pair<Long, Float?>? = null
+            var lastSampleFrameMs = 0L
+            var lastAtMs: Long? = null
+            var lastAtMsFrameMs = 0L
+            var rawPeak: Float? = null
+            while (true) withFrameMillis { frameMs ->
+                val levels = MicService.mixerLevels.value
+                if (levels.atMs != lastAtMs) { lastAtMs = levels.atMs; lastAtMsFrameMs = frameMs }
+                val sample = levels.atMs to fallbackNow
+                if (sample != lastSample) {
+                    lastSample = sample; lastSampleFrameMs = frameMs
+                    // If the 20 Hz samples ever stall, fall back to the ProbeState peak
+                    // instead of freezing on the last mixerLevels value.
+                    rawPeak = if (frameMs - lastAtMsFrameMs <= 500L) peakOfNow(levels) ?: fallbackNow else fallbackNow
+                    hold.update(MixerMath.postFader(rawPeak, levelNow, mutedNow), frameMs)
+                }
+                val fresh = frameMs - lastSampleFrameMs <= 500L
+                shownDb = smoother.update(
+                    if (fresh) MixerMath.postFader(rawPeak, levelNow, mutedNow) else null, frameMs)
+                heldPeak = hold.update(null, frameMs)
+                clipping = hold.clipping(frameMs)
+                onClippingNow(clipping)
+            }
+        }
+        VuMeter(shownDb, heldPeak, clipping, muted)
+    }
+
     @Composable private fun LiveCard(s: ProbeState) {
         // Keep the sliders in sync when the floating panel changes levels during the recording.
         LaunchedEffect(s.seconds, s.active) {
-            if (s.active) { voiceMix = MicService.voiceLevel; gameMix = MicService.gameLevel; autoBalance = MicService.autoBalance }
+            if (s.active) { voiceMix = MicService.voiceLevel; callMix = MicService.callLevel; gameMix = MicService.gameLevel; autoBalance = MicService.autoBalance }
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SectionTitle(t("Mixer ao vivo", "Live mixer"))
-            if (s.hasMic) MixerChannel(t("Minha voz", "My voice"), if (s.micMuted) null else s.outputDb, s.voicePeakDb,
-                voiceMix, s.micMuted,
+            if (s.hasMic) MixerChannel("voice", t("Minha voz", "My voice"), voiceMix, s.micMuted,
                 when { s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
                        s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null },
+                peakOf = { it.voicePeakDb }, fallbackPeakDb = s.voicePeakDb,
                 onLevel = { voiceMix = it; MicService.voiceLevel = it
                     // Manual voice adjustment wins over automatic balance for this recording.
                     if (autoBalance) { autoBalance = false; MicService.autoBalance = false } },
                 onMute = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) })
-            if (s.hasPlayback) MixerChannel(
+            if (s.hasPlayback && s.splitInternal) {
+                MixerChannel("call", t("Call (amigos)", "Call (friends)"), callMix, s.callMuted, null,
+                    peakOf = { it.callPeakDb }, fallbackPeakDb = s.callPeakDb,
+                    onLevel = { callMix = it; MicService.callLevel = it },
+                    onMute = { MicService.callMuted = !MicService.callMuted })
+                MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted, null,
+                    peakOf = { it.gamePeakDb }, fallbackPeakDb = s.gamePeakDb ?: s.playbackPeakDb,
+                    onLevel = { gameMix = it; MicService.gameLevel = it },
+                    onMute = { MicService.internalMuted = !MicService.internalMuted })
+            } else if (s.hasPlayback) MixerChannel("game",
                 if (s.shizuku?.contains("call") == true) t("Jogo + call (amigos)", "Game + call (friends)")
                 else t("Áudio interno (jogo)", "Internal audio (game)"),
-                s.playbackDb, s.playbackPeakDb, gameMix, s.internalMuted, null,
+                gameMix, s.internalMuted, null,
+                peakOf = { it.gamePeakDb }, fallbackPeakDb = s.playbackPeakDb,
                 onLevel = { gameMix = it; MicService.gameLevel = it },
                 onMute = { MicService.internalMuted = !MicService.internalMuted })
             Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Ajustar vale durante a gravação e fica no vídeo final; mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
@@ -580,11 +641,15 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun MixDrawer(s: ProbeState) {
         fun pct(v: Float) = "${(v * 100).toInt()}%"
-        Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + t(" · Jogo/call ", " · Game/call ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
+        Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + " · Call " + pct(callMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
             Toggle(t("Equilibrar voz e call automaticamente", "Balance voice and call automatically"),
                 t("Mede os dois volumes no fim e deixa sua voz um pouco acima da call", "Measures both levels at the end and puts your voice slightly above the call"), autoBalance) { autoBalance = it; MicService.autoBalance = it }
             Level(t("Sua voz", "Your voice"), pct(voiceMix), voiceMix, 0f..1.5f, hint = if (autoBalance) t("Ajuste fino por cima do equilíbrio automático.", "Fine-tune on top of automatic balance.") else null) { voiceMix = it; MicService.voiceLevel = it }
-            Level(t("Jogo e call (amigos)", "Game and call (friends)"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled) { gameMix = it; MicService.gameLevel = it }
+            Level(t("Call (amigos)", "Call (friends)"), pct(callMix), callMix, 0f..1.5f, enabled = playbackEnabled,
+                hint = t("Vale quando o Shizuku separa a call do jogo. Sem Shizuku, a call não é capturada separada e entra junto no volume do Jogo.",
+                    "Applies when Shizuku captures the call separately from the game. Without Shizuku the call is not captured separately and follows the Game volume.")) { callMix = it; MicService.callLevel = it }
+            Level(t("Jogo", "Game"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled,
+                hint = t("Sem Shizuku, este volume vale para jogo e call juntos.", "Without Shizuku, this volume covers game and call together.")) { gameMix = it; MicService.gameLevel = it }
             Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
             Level(t("Destaque da sua voz", "Voice priority"), if (duck < 0.5f) t("desligado", "off") else "-${duck.toInt()} dB", duck, 0f..12f, steps = 11,
                 hint = t("Abaixa jogo e call enquanto você fala (só na gravação).", "Lowers game and call while you talk (recording only).")) { duck = it; MicService.duckDb = it }
@@ -674,7 +739,7 @@ class RekActivity : ComponentActivity() {
                 .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source)
                 .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
-                .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix)
+                .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("callMix", callMix).putExtra("gameMix", gameMix)
                 .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
