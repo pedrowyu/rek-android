@@ -58,3 +58,34 @@ do Shizuku entregam os dois já misturados numa trilha interna só. Fingir um te
   segurando o arquivo final.
 - Nada validado em aparelho ainda: qualidade do ajuste, sincronia dos sliders do painel e
   comportamento em call real precisam do teste do Pedro no A54.
+
+## Atualização pós-teste do Pedro (2026-12-16)
+
+Pedro testou e reportou: barrinhas meio travadas e pedido para separar jogo e call.
+
+### Fluidez
+
+- Picos por trilha agora são publicados a cada ~50 ms (20 Hz) num fluxo próprio
+  (`MicService.mixerLevels`); o estado geral continua a 250 ms.
+- No app, a barrinha anima por frame (~60 fps) com suavização estilo OBS (ataque
+  instantâneo, queda de 30 dB/s); pico segurado e lâmpada de clip continuam corretos.
+- No painel flutuante, as barrinhas atualizam a cada 50 ms enquanto o mixer está
+  aberto e visível; fechar/minimizar/invisível para o ticker.
+
+### Jogo e call separados (tentativa com fallback)
+
+Com Shizuku no Android 14+, o shell agora tenta registrar **uma** AudioPolicy com
+**dois** mixes loopback de usages disjuntos: call só `VOICE_COMMUNICATION`, jogo
+`MEDIA/GAME/UNKNOWN`. Se funcionar, são três trilhas reais (voz / call / jogo) e o
+mixer mostra três canais com slider e mute próprios; ducking abaixa só o jogo,
+equilíbrio automático compara voz × call, e o sidecar guarda a trilha da call para a
+limpeza MossFormer2 remixar igual.
+
+Se qualquer etapa falhar (registro, sink, início da captura), cai automaticamente
+para o canal combinado "Jogo + call" da Beta 22 original, com o motivo no
+diagnóstico. Sem Shizuku, continua canal único de jogo.
+
+**Não confirmado em aparelho ainda**: sink inicializado mas silencioso, vazamento
+entre canais (app marcando usage errado), eco/volume dobrado no fone e sincronia
+call × jogo em pausa/gravação longa só o teste no A54 diz. Diagnóstico esperado em
+call + jogo: label `mic + call + game` e `split=1`.
