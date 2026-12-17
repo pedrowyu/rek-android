@@ -176,8 +176,9 @@ class RekActivity : ComponentActivity() {
         NavigationBar(containerColor = Rek.Card, tonalElevation = 0.dp) {
             listOf(Triple(Icons.Default.Home, t("Gravar", "Record"), 0), Triple(Icons.Default.PlayArrow, t("Galeria", "Gallery"), 1),
                 Triple(Icons.Default.Settings, t("Ajustes", "Settings"), 2), Triple(Icons.Default.Info, t("Diagnóstico", "Diagnostics"), 3)).forEach { (icon, label, i) ->
-                NavigationBarItem(selected = tab == i, onClick = { onTab(i) }, icon = { Icon(icon, contentDescription = null) },
-                    label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                NavigationBarItem(selected = tab == i, onClick = { onTab(i) }, alwaysShowLabel = true,
+                    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                    label = { Text(label, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = Color.White, selectedTextColor = Rek.Text,
                         indicatorColor = Rek.Blue, unselectedIconColor = Rek.Sub, unselectedTextColor = Rek.Sub))
             }
@@ -529,9 +530,9 @@ class RekActivity : ComponentActivity() {
                 t("Áudio interno", "Internal audio") to s.playbackStatus,
                 t("Reinícios / proteções", "Restarts / guards") to "${s.micRestarts} / ${s.guardYields}",
                 t("Lacunas preenchidas", "Gaps filled") to "${s.micPaddedMs} ms").forEach { (k, v) ->
-                Row(Modifier.fillMaxWidth()) {
-                    Text(k, color = Rek.Sub, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text(v, color = Rek.Text, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                    Text(k, color = Rek.Sub, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                    Text(v, color = Rek.Text, fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
                 }
             }
             s.report?.let { report -> ActionButton(t("Enviar relatório da call", "Share call report"), Modifier.fillMaxWidth(), primary = true) {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.0
+- First stable release, graduating the Beta 22 feature set validated on the Galaxy A54:
+  screen + internal audio + microphone on separate tracks, game/call/voice separation
+  with Shizuku (honest combined fallback), OBS-style live mixer with per-stretch mute,
+  draggable side-strip floating panel with invisible mode and notification controls,
+  MossFormer2 noise cleanup on the voice track only with A/B preview, live DeepFilterNet3/
+  GTCRN voice AI, automatic voice/call balance and a built-in gallery.
+- Fix: the bottom-bar "Diagnóstico" label could overlap its icon on narrow phones /
+  large font scales; icon and one-line label now keep separate rows. Diagnostic rows
+  also gained spacing and top alignment so long values never crowd their labels.
+- Visible beta wording removed from the app (call diagnostic report header, old-recording
+  cleanup notice).
+
 ## 0.1.0-beta22 (not validated on device)
 - OBS-style live audio mixer while recording: one channel per real track — "My voice" and
   "Game + call (friends)" / "Internal audio (game)" — each with a live VU bar

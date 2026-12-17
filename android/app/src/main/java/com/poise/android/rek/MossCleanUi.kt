@@ -218,8 +218,8 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
                     }
                     else -> {
                         if (!tracks!!.exact) Text(
-                            t("Gravação anterior à Beta 21: trilhas encontradas pelo nome, volumes padrão na remixagem.",
-                                "Pre-Beta-21 recording: tracks found by name, default volumes in the remix."),
+                            t("Gravação antiga: trilhas encontradas pelo nome, volumes padrão na remixagem.",
+                                "Older recording: tracks found by name, default volumes in the remix."),
                             color = Rek.Sub, fontSize = 12.sp
                         )
                         job.error?.takeIf { job.recordingId == tracks!!.id }?.let {
