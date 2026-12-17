@@ -59,6 +59,7 @@ class MicService : Service() {
         const val STOP = "rek.mic.STOP"
         const val PAUSE = "rek.mic.PAUSE"
         const val MUTE = "rek.mic.MUTE"
+        const val PANEL = "rek.mic.PANEL"
         const val CHANNEL = "rek_recording"
         /** Safety cap (Beta 17 removed the 10-minute beta limit). Recording also stops when storage runs low. */
         const val LIMIT_MS = 3 * 3_600_000L
@@ -146,7 +147,9 @@ class MicService : Service() {
     private var hasScreen = false
     private var worker: Thread? = null
     private var overlay: FloatingControls? = null
-    private var lastNotified: Pair<Boolean, Boolean>? = null
+    private var lastNotified: Triple<Boolean, Boolean, Boolean>? = null
+    private var panelOpen = false
+    private var floatingHiddenWanted = false
     @Volatile private var shellLink: IRekShell? = null
     private var shizukuNote = "Shizuku: not requested"
     private val main = Handler(Looper.getMainLooper())
@@ -164,7 +167,8 @@ class MicService : Service() {
         overlay?.render(state.value)
     }
     private fun refreshNotification(s: ProbeState, force: Boolean = false) {
-        val key = s.paused to muteWanted.get()
+        panelOpen = overlay?.isPanelOpen() ?: panelOpen
+        val key = Triple(s.paused, muteWanted.get(), panelOpen)
         if (!force && key == lastNotified) return
         lastNotified = key
         runCatching { getSystemService(NotificationManager::class.java).notify(2301, notification(s.paused, hasScreen, s.seconds)) }
@@ -181,13 +185,45 @@ class MicService : Service() {
         if (!paused) builder.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - seconds * 1000)
         else builder.setContentText("%d:%02d".format(seconds / 60, seconds % 60))
         if (screen) builder.addAction(R.drawable.ic_wave, if (paused) "Continuar / Resume" else "Pausar / Pause", action(2, PAUSE))
-        if (hasMic) builder.addAction(R.drawable.ic_wave, if (muteWanted.get()) "Ativar voz / Unmute" else "Mutar voz / Mute", action(4, MUTE))
+        // Pedro (2026-12-17): Parar, Pausar and Abrir/Fechar painel on the notification,
+        // usable with a game in front. Android shows at most 3 actions, so the panel
+        // toggle takes the old voice-mute slot (voice mute stays on the panel/mixer).
+        builder.addAction(R.drawable.ic_wave,
+            if (panelOpen) "Fechar painel / Close panel" else "Abrir painel / Open panel", action(5, PANEL))
         return builder.build()
+    }
+    /** Notification Abrir/Fechar painel: shows/hides the floating strip without
+     *  touching the recording. Creates the overlay on demand if it was not started
+     *  with the recording (and overlay permission exists). */
+    private fun togglePanel() {
+        if (!running.get()) return
+        main.post {
+            var created = false
+            if (overlay == null) {
+                val a11y = RekControlAccessibilityService.instance
+                if (a11y != null || Settings.canDrawOverlays(this)) {
+                    overlay = FloatingControls(a11y ?: this, a11y != null, ::togglePause,
+                        { running.set(false) }, if (hasMic) ::toggleMute else null, hasScreen,
+                        floatingHiddenWanted)
+                    runCatching { overlay?.show() }.onFailure { overlay = null }
+                    created = overlay != null
+                }
+            }
+            // Just created for "Abrir painel": open it, don't toggle it straight shut.
+            panelOpen = when {
+                overlay == null -> false
+                created && overlay!!.isPanelOpen() -> true
+                else -> overlay!!.togglePanelFromNotification()
+            }
+            refreshNotification(state.value, force = true)
+            overlay?.render(state.value)
+        }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { running.set(false); return START_NOT_STICKY }
-        if (intent?.action == PAUSE) { togglePause(); return START_NOT_STICKY }
+        if (intent?.action == PAUSE) { togglePause(); refreshNotification(state.value, force = true); return START_NOT_STICKY }
         if (intent?.action == MUTE) { toggleMute(); return START_NOT_STICKY }
+        if (intent?.action == PANEL) { togglePanel(); return START_NOT_STICKY }
         if (intent?.action != START || worker != null || !running.compareAndSet(false, true)) return START_NOT_STICKY
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("projection", Intent::class.java) else intent.getParcelableExtra<Intent>("projection")
@@ -214,6 +250,7 @@ class MicService : Service() {
         shizukuNote = "Shizuku: wanted=${intent.getBooleanExtra("shizukuWanted", false)}, status=${intent.getStringExtra("shizukuStatus") ?: "?"}, used=$useShizuku"
         if (useShizuku) ShizukuBridge.bind()
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
+        panelOpen = false; floatingHiddenWanted = intent.getBooleanExtra("floatingHidden", false)
         state.value = ProbeState(active = true, message = "Starting", hasMic = mic, hasPlayback = playback && data != null)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "REK recording", NotificationManager.IMPORTANCE_LOW))
@@ -226,6 +263,8 @@ class MicService : Service() {
                 overlay = FloatingControls(a11y ?: this, a11y != null, ::togglePause, { running.set(false) }, if (mic) ::toggleMute else null, data != null,
                     intent.getBooleanExtra("floatingHidden", false))
                 runCatching { overlay?.show() }.onFailure { overlay = null }
+                panelOpen = overlay?.isPanelOpen() ?: false
+                refreshNotification(state.value, force = true)
             }
         } catch (e: Exception) {
             running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY

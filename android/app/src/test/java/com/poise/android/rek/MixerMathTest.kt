@@ -166,4 +166,15 @@ class MixerMathTest {
         assertTrue(PanelPlacement.mixerBeforeStrip(true)) // docked right: card left of strip
         assertFalse(PanelPlacement.mixerBeforeStrip(false)) // docked left: card right of strip
     }
+    @Test fun reorderOnlyWhenSideActuallyChanges() {
+        // Dragging right -> left with the mixer open must reorder exactly once.
+        assertTrue(PanelPlacement.needsReorder(false, mixerPresent = true, mixerFirst = true))
+        assertTrue(PanelPlacement.needsReorder(true, mixerPresent = true, mixerFirst = false))
+        // Already on the inner side: no detach/re-add (the left-drag crash path).
+        assertFalse(PanelPlacement.needsReorder(true, mixerPresent = true, mixerFirst = true))
+        assertFalse(PanelPlacement.needsReorder(false, mixerPresent = true, mixerFirst = false))
+        // No mixer card: strip alone never needs reordering.
+        assertFalse(PanelPlacement.needsReorder(false, mixerPresent = false, mixerFirst = false))
+        assertFalse(PanelPlacement.needsReorder(true, mixerPresent = false, mixerFirst = true))
+    }
 }

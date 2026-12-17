@@ -128,3 +128,24 @@ posição ficam salvos e a faixa é recolocada dentro da tela ao girar
 Beta 19 continua igual (transparente, toque revela, segundo toque abre) e nada do
 painel aparece no vídeo gravado. Fechar o mixer, minimizar ou ficar invisível para
 o ticker das barrinhas.
+
+
+## Painel C — correção e ajustes (2026-12-17)
+
+Relato do Pedro no A54: mixers funcionando normal, painel bugado — arrastar a faixa para
+o lado esquerdo crashava o app; pediu faixa menor, botão Invisível perto do REC e abrir/
+fechar o painel pela notificação, com Parar, Pausar e Abrir painel.
+
+- **Crash**: `snap()`/toque reordenavam os filhos do overlay (`removeAllViews` + re-add)
+  de forma síncrona dentro do próprio handler de toque da alça REC/tempo, desanexando a
+  view tocada no meio do gesto. Agora snap/toque rodam depois do dispatch do toque
+  (`view.post`), e `orderChildren()` não desanexa nada quando a ordem já está certa.
+- **Menor**: faixa de 64dp para 52dp, botões de 42dp para 34dp, fontes/paddings menores;
+  cartão do mixer estreitado junto (barrinha 64dp → 52dp). Toque continua confortável e
+  os rótulos legíveis.
+- **Ordem**: REC/tempo, **Invisível**, Pausar, Voz, Mixer, Parar.
+- **Notificação**: ações Parar, Pausar/Continuar e Abrir painel/Fechar painel. Abrir
+  restaura a faixa visível mesmo se estava minimizada, invisível ou fechada (e cria o
+  overlay na hora se ele não subiu com a gravação, havendo permissão); fechar esconde o
+  overlay inteiro sem parar a gravação. O Android mostra no máximo 3 ações, então o
+  mutar-voz da notificação saiu — ele continua no painel e no mixer.

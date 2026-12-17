@@ -38,6 +38,18 @@
   the user keeps hearing game/call and friends keep hearing the user. Unit tests cover
   the tracker, gain, sidecar encoding and the sample gate.
 
+- Panel fix after Pedro's A54 test (2026-12-17; mixers OK, panel buggy): dragging the
+  side strip to the left edge crashed the app — snap/tap reordered the overlay children
+  synchronously inside the grip's own touch handler, detaching the touched view
+  mid-gesture. Snap/tap now run after touch dispatch, and child reordering is skipped
+  when the order already matches. The strip is visibly smaller (52 dp wide, 34 dp
+  buttons; mixer card narrowed too) and Invisible now sits right under REC/timer
+  (REC, Invisible, Pause, Voice, Mixer, Stop). The recording notification now carries
+  Parar / Pausar (Continuar) / Abrir painel (Fechar painel): opening restores the strip
+  visible even if it was minimized/invisible/closed, closing hides the whole overlay
+  without touching the recording; the voice-mute notification action gave up its slot
+  (Android shows at most 3 actions; voice mute stays on the panel/mixer).
+
 - Side-strip floating panel (preview C, chosen by Pedro from previews A/B/C on
   2026-12-16): narrow vertical strip docked to the left or right edge — REC + timer,
   pause/resume, quick voice mute, Mixer, Invisible, Stop — with the mixer card opening

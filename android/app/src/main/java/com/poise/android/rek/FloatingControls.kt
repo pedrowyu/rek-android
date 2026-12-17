@@ -23,9 +23,11 @@ import kotlin.math.abs
 
 /**
  * Beta 22 side-strip floating panel (preview C, chosen by Pedro from previews A/B/C on
- * 2026-12-16): a narrow vertical strip docked to the left or right edge — REC + timer,
- * pause/resume, quick voice mute, Mixer (opens the mixer card beside the strip, on the
- * inner side), Invisible, Stop, minimize-to-bubble. Drag the REC/timer grip to move it:
+ * 2026-12-16; compacted 2026-12-17 after Pedro's A54 test — smaller strip, Invisible
+ * right under REC/timer, open/close from the recording notification): a narrow vertical
+ * strip docked to the left or right edge — REC + timer, Invisible, pause/resume, quick
+ * voice mute, Mixer (opens the mixer card beside the strip, on the inner side), Stop,
+ * minimize-to-bubble. Drag the REC/timer grip to move it:
  * it snaps to the nearest edge and the side/vertical position are remembered, so it can
  * stay clear of each game's action buttons in portrait and landscape.
  * Hosted as an accessibility overlay when REK Control is enabled, otherwise as an app overlay.
@@ -93,7 +95,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             meterHandler.postDelayed(this, METER_TICK_MS)
         }
     }
-    private fun mixerVisible() = root != null && mixerOpen && !minimized &&
+    private fun mixerVisible() = root != null && !panelClosed && mixerOpen && !minimized &&
         (!hidden || System.currentTimeMillis() < revealUntil)
     /** Starts the 50 ms bar tick only while the mixer is actually on screen; stops it otherwise. */
     private fun syncMeterTicker() {
@@ -123,6 +125,28 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         else { hidden = false; applyAlpha(); setMinimized(false); syncMeterTicker() }
     }
     private var lastText = ""
+    /** Closed from the recording notification: whole overlay gone (strip + bubble),
+     *  recording untouched. Opening restores the strip visible (not minimized/hidden). */
+    private var panelClosed = false
+    fun isPanelOpen() = root != null && !panelClosed && !minimized && !hidden
+    /** Notification action: returns the new open state. */
+    fun togglePanelFromNotification(): Boolean {
+        if (root == null) return false
+        if (isPanelOpen()) {
+            panelClosed = true
+            root?.visibility = View.GONE
+            syncMeterTicker()
+            return false
+        }
+        panelClosed = false
+        hidden = false; revealUntil = 0L
+        root?.visibility = View.VISIBLE
+        setMinimized(false)
+        applyAlpha()
+        root?.post { dock() }
+        syncMeterTicker()
+        return true
+    }
 
     private val cyan = Color.parseColor("#00E7EE")
     private val blue = Color.parseColor("#0055EF")
@@ -164,11 +188,17 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                     }
                     true
                 }
+                // Defer snap/tap until after this touch event finishes dispatching:
+                // snap() reorders root children (removeAllViews + re-add) and tap
+                // minimizes (GONE + reorder). Doing that synchronously inside the
+                // grip's own touch handler detaches the touched view mid-gesture,
+                // which crashed the app when dragging the strip to the left edge
+                // (Pedro, A54, 2026-12-17). Posting runs it right after dispatch.
                 MotionEvent.ACTION_UP -> {
-                    if (moved) snap() else onTap?.invoke()
+                    if (moved) view.post { snap() } else view.post { onTap?.invoke() }
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> { if (moved) snap(); true }
+                MotionEvent.ACTION_CANCEL -> { if (moved) view.post { snap() }; true }
                 else -> false
             }
         }
@@ -199,12 +229,14 @@ class FloatingControls(private val context: Context, private val accessibilityOv
     private fun orderChildren() {
         val r = root ?: return; val strip = panel ?: return
         val mixer = mixerView; val bub = bubble
-        r.removeAllViews()
         val anchor = if (minimized && bub != null) bub else strip
-        if (PanelPlacement.mixerBeforeStrip(sideRight)) {
-            mixer?.let { r.addView(it) }; r.addView(anchor)
-        } else {
-            r.addView(anchor); mixer?.let { r.addView(it) }
+        val desired = if (PanelPlacement.mixerBeforeStrip(sideRight))
+            listOfNotNull(mixer, anchor) else listOfNotNull(anchor, mixer)
+        val current = (0 until r.childCount).map { r.getChildAt(it) }
+        if (current == desired) return // already in order: never detach views for nothing
+        runCatching {
+            r.removeAllViews()
+            desired.forEach { if (it.parent == null) r.addView(it) }
         }
     }
 
@@ -219,10 +251,10 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         root?.post { dock() }
     }
 
-    private fun smallButton(text: String, description: String, action: () -> Unit) = label(text, 13f).apply {
+    private fun smallButton(text: String, description: String, action: () -> Unit) = label(text, 11f).apply {
         contentDescription = description
         background = round(Color.parseColor("#1A2233"), 12)
-        setPadding(dp(9), dp(6), dp(9), dp(6))
+        setPadding(dp(7), dp(5), dp(7), dp(5))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) }
         setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
     }
@@ -231,7 +263,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT) }
         val bar = FrameLayout(context).apply {
             background = round(Color.parseColor("#1C2332"), 5)
-            layoutParams = LinearLayout.LayoutParams(dp(64), dp(10)).apply { marginStart = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(9)).apply { marginStart = dp(6) }
             addView(fill)
         }
         return bar to fill
@@ -240,13 +272,13 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                            val muteBtn: TextView, val name: TextView)
     private fun mixerChannel(name: String, onStep: (Float) -> Unit, onMute: () -> Unit): MixerRow {
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(3), dp(4), dp(3)) }
-        val nameView = label(name, 11f, cyan).apply { layoutParams = LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT) }
+            setPadding(dp(3), dp(2), dp(3), dp(2)) }
+        val nameView = label(name, 10f, cyan).apply { layoutParams = LinearLayout.LayoutParams(dp(40), LinearLayout.LayoutParams.WRAP_CONTENT) }
         row.addView(nameView)
         val (bar, fill) = vuBar(); row.addView(bar)
         row.addView(smallButton("−", if (pt) "Baixar $name" else "Lower $name") { onStep(-0.1f) })
-        val pct = label("100%", 11f, Color.WHITE, mono = true).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT) }
+        val pct = label("100%", 10f, Color.WHITE, mono = true).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT) }
         row.addView(pct)
         row.addView(smallButton("+", if (pt) "Aumentar $name" else "Raise $name") { onStep(0.1f) })
         val muteBtn = smallButton(if (pt) "MUTAR" else "MUTE", if (pt) "Mutar $name" else "Mute $name", onMute)
@@ -257,18 +289,18 @@ class FloatingControls(private val context: Context, private val accessibilityOv
      *  container; icon/label are exposed so render() can repaint state (pause, mute). */
     private fun stripButton(icon: String, text: String, description: String, background: Int,
                             action: () -> Unit): Triple<LinearLayout, TextView, TextView> {
-        val iconView = label(icon, 17f).apply {
-            this.background = round(background, 22)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+        val iconView = label(icon, 14f).apply {
+            this.background = round(background, 18)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             gravity = Gravity.CENTER
         }
-        val textView = label(text, 9f, Color.parseColor("#C7D2E0")).apply {
+        val textView = label(text, 8f, Color.parseColor("#C7D2E0")).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) }
         }
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(2), dp(4), dp(2), dp(4))
-            layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(1), dp(3), dp(1), dp(3))
+            layoutParams = LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT)
             contentDescription = description
             addView(iconView); addView(textView)
             setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
@@ -278,7 +310,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
     private fun buildMixer(): LinearLayout {
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
+            setPadding(dp(6), dp(5), dp(6), dp(6))
             background = round(Color.argb(235, 0, 0, 0), 20, 1, blue)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6); marginEnd = dp(6) }
             visibility = View.GONE
@@ -319,23 +351,25 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         // Side strip (preview C): REC + timer grip, then icon+label entries.
         val panelView = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(10), dp(4), dp(8))
-            background = round(Color.argb(235, 0, 0, 0), 26, 1, cyan)
-            layoutParams = LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(3), dp(7), dp(3), dp(6))
+            background = round(Color.argb(235, 0, 0, 0), 22, 1, cyan)
+            layoutParams = LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         val grip = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setPadding(dp(2), dp(2), dp(2), dp(4))
             contentDescription = if (pt) "Arraste para mover o painel, toque para minimizar" else "Drag to move the panel, tap to minimize"
         }
-        dot = circleDot(12).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 }.also { grip.addView(it) }
-        grip.addView(label("REC", 10f, red).apply {
+        dot = circleDot(9).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 }.also { grip.addView(it) }
+        grip.addView(label("REC", 9f, red).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
         })
-        timer = label("0:00", 13f, mono = true).apply {
+        timer = label("0:00", 11f, mono = true).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
         }.also { grip.addView(it) }
         panelView.addView(grip)
+        panelView.addView(stripButton("◌", if (pt) "Invisível" else "Invisible",
+            if (pt) "Deixar invisível" else "Make invisible", Color.parseColor("#1A2233")) { setHidden(true) }.first)
         if (screen) {
             val (box, icon, text) = stripButton("❚❚", if (pt) "Pausar" else "Pause",
                 if (pt) "Pausar ou continuar" else "Pause or resume", blue, pause)
@@ -356,19 +390,17 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             root?.post { dock() }
         }
         mixerBtn = mixerBox; panelView.addView(mixerBox)
-        panelView.addView(stripButton("◌", if (pt) "Invisível" else "Invisible",
-            if (pt) "Deixar invisível" else "Make invisible", Color.parseColor("#1A2233")) { setHidden(true) }.first)
         panelView.addView(stripButton("■", if (pt) "Parar" else "Stop",
             if (pt) "Parar gravação" else "Stop recording", red, stop).first)
 
         val bubbleView = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             background = round(Color.argb(220, 0, 0, 0), 22, 2, red)
             contentDescription = if (pt) "Toque para abrir os controles do REK" else "Tap to open REK controls"
         }
         bubbleDot = circleDot(8).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 }.also { bubbleView.addView(it) }
-        bubbleTimer = label("0:00", 11f, mono = true).apply {
+        bubbleTimer = label("0:00", 10f, mono = true).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
         }.also { bubbleView.addView(it) }
 
@@ -410,7 +442,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                 if (levelsFresh) samplePeak ?: fallbackPeak else fallbackPeak, level, muted)
         fun paint(fill: View?, shownDb: Float?) {
             val f = fill ?: return
-            val lp = f.layoutParams; lp.width = (dp(64) * MixerMath.fraction(shownDb)).toInt(); f.layoutParams = lp
+            val lp = f.layoutParams; lp.width = (dp(52) * MixerMath.fraction(shownDb)).toInt(); f.layoutParams = lp
             f.setBackgroundColor(when (MixerMath.zone(shownDb)) { 2 -> red; 1 -> amber; else -> green })
         }
         paint(voiceFill, voiceSmoother.update(target(levels.voicePeakDb, s.voicePeakDb, MicService.voiceLevel, s.micMuted), now))
@@ -450,16 +482,16 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         voiceBtn?.let { box ->
             when {
                 s.micMuted -> { voiceIcon?.text = "✕"; voiceIcon?.setTextColor(Color.WHITE)
-                    voiceIcon?.background = round(Color.parseColor("#7A1020"), 22)
+                    voiceIcon?.background = round(Color.parseColor("#7A1020"), 18)
                     voiceLabel?.text = if (pt) "Mudo" else "Muted" }
                 s.silenced == true -> { voiceIcon?.text = "!"; voiceIcon?.setTextColor(Color.BLACK)
-                    voiceIcon?.background = round(amber, 22); voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                    voiceIcon?.background = round(amber, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
                 s.micSource == "-" -> { voiceIcon?.text = "×"; voiceIcon?.setTextColor(Color.WHITE)
-                    voiceIcon?.background = round(dim, 22); voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                    voiceIcon?.background = round(dim, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
                 s.inputDb > -50f -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(Color.BLACK)
-                    voiceIcon?.background = round(cyan, 22); voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                    voiceIcon?.background = round(cyan, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
                 else -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(cyan)
-                    voiceIcon?.background = round(Color.parseColor("#1A2233"), 22)
+                    voiceIcon?.background = round(Color.parseColor("#1A2233"), 18)
                     voiceLabel?.text = if (pt) "Voz" else "Voice" }
             }
             box.contentDescription = if (s.micMuted) (if (pt) "Reativar voz na gravação" else "Unmute recording microphone")
@@ -490,6 +522,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         voiceFill = null; callRow = null; callFill = null; gameFill = null
         voicePct = null; callPct = null; gamePct = null
         voiceMuteBtn = null; callMuteBtn = null; gameMuteBtn = null; gameName = null
+        panelClosed = false
         voiceSmoother.reset(); callSmoother.reset(); gameSmoother.reset()
         lastSampleStamp = null; lastAtMs = null
     }

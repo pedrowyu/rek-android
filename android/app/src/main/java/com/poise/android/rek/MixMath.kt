@@ -291,4 +291,13 @@ object PanelPlacement {
 
     /** Mixer card goes on the inner side of the strip: left of it when docked right. */
     fun mixerBeforeStrip(right: Boolean): Boolean = right
+
+    /**
+     * Whether root children must be reordered for [right]: only when a mixer card is
+     * present and it is not already on the inner side. Reordering detaches views, so
+     * skipping it when nothing changes (and deferring it out of touch dispatch) is
+     * what keeps dragging the strip to the other edge from crashing the overlay.
+     */
+    fun needsReorder(right: Boolean, mixerPresent: Boolean, mixerFirst: Boolean): Boolean =
+        mixerPresent && mixerFirst != mixerBeforeStrip(right)
 }
