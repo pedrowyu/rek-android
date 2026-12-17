@@ -30,8 +30,8 @@ android {
         minSdk = 29  // Android 10+ required for AudioPlaybackCapture
         targetSdk = 34
         // Bump both for each release and tag it v<versionName>: the update check compares the tag
-        versionCode = 26
-        versionName = "0.1.0-beta20"
+        versionCode = 27
+        versionName = "0.1.0-beta21"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -158,6 +158,10 @@ dependencies {
     // Shizuku (optional advanced mode: ADB shell permissions granted by the user, no root)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // ONNX Runtime: MossFormer2 offline voice cleanup (Beta 21). The model itself is an
+    // optional user download, never bundled; arm64-v8a filter above keeps the APK lean.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     // Coroutines for async audio processing
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
