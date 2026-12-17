@@ -3,7 +3,7 @@
 Gravador de tela Android feito para gameplay e chamadas: grava o jogo, a call e a sua voz
 em trilhas separadas, com mixer ao vivo e limpeza de ruído por IA — tudo no aparelho.
 
-> **Estado: Beta 22 (0.1.0-beta22)**, validada no Samsung Galaxy A54 (Android 16) com
+> **Estado: versão 1.0.0**, validada no Samsung Galaxy A54 (Android 16) com
 > Discord em modo Shizuku. Em outros aparelhos o comportamento pode variar — veja
 > [Limitações](#limitações-honestas).
 
@@ -58,7 +58,7 @@ A permissão de internet existe só para você baixar o modelo opcional de limpe
 
 ## Limitações honestas
 
-- Beta: testado de verdade no Galaxy A54; outros aparelhos/marcas podem se comportar diferente,
+- Testado de verdade no Galaxy A54; outros aparelhos/marcas podem se comportar diferente,
   principalmente na captura de call.
 - Se o aparelho/app só entregar áudio misturado, jogo e call compartilham um canal só
   ("Jogo + call") — o REK mostra isso em vez de fingir separação.
