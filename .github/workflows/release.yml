@@ -3,9 +3,6 @@ name: REK release
 # Release (tag + notes + APK) stays a human decision.
 on:
   workflow_dispatch:
-  push:
-    branches: [release/publico-beta22]
-    paths: ['.github/workflows/release.yml']
 permissions:
   contents: read
 jobs:
