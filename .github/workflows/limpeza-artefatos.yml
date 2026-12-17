@@ -1,6 +1,9 @@
 name: Limpeza temporaria de artefatos
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/mixer-audio]
+    paths: [.github/workflows/limpeza-artefatos.yml]
 permissions:
   actions: write
 jobs:
