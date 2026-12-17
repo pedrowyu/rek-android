@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.1.0-beta22 (not validated on device)
+- OBS-style live audio mixer while recording: one channel per real track — "My voice" and
+  "Game + call (friends)" / "Internal audio (game)" — each with a live VU bar
+  (green/yellow/red), held peak marker, clip lamp that stays lit for 3 s after an overload,
+  volume slider and mute. Levels are post-fader (after the slider), like OBS.
+- Game and call are one internal track in every capture mode today (Android playback capture
+  and the Shizuku loopback both deliver them already mixed), so the mixer shows two honest
+  channels instead of a fake separate call channel.
+- The mixer lives on the Record tab during recording and inside the floating panel (≡ button:
+  VU bar, -/+ and mute per channel), without changing the invisible-panel mode.
+- Moving the voice slider during a recording turns automatic voice/call balance off for that
+  recording (manual adjustment wins); the game/call slider and mutes apply to the final video
+  and are written to the Beta 21 tracks sidecar, so MossFormer2 cleanup remixes the same way.
+- Peaks are true sample peaks of each track, measured live (app mic, Shizuku mic, playback
+  capture and Shizuku loopback); unit tests cover meter zones, clipping, peak hold and mute.
+
+- Follow-up after Pedro's device test (2026-12-16): mixer bars no longer feel stuck —
+  per-track peaks are published every ~50 ms (20 Hz) and the app animates the bars per
+  frame (~60 fps) with OBS-style ballistics (instant attack, 30 dB/s fall); the floating
+  panel updates its bars every 50 ms while the mixer is open and visible.
+- Game and call separation attempt (Shizuku, Android 14+): one AudioPolicy with two
+  loopback mixes of disjoint usages (call = VOICE_COMMUNICATION only, game =
+  MEDIA/GAME/UNKNOWN) gives three real tracks and three mixer channels with independent
+  slider/mute; ducking lowers only the game, automatic balance compares voice vs call,
+  and the tracks sidecar keeps the call track so MossFormer2 cleanup remixes the same.
+  Any failure falls back automatically to the combined "Game + call" channel with the
+  reason in diagnostics. Not device-confirmed yet: silent-but-initialized sink, channel
+  leakage, doubled playback and call/game sync need the A54 test.
+- Mute fix after Pedro's A54 test (2026-12-16, "o mute não tá pegando"): game/call mute
+  was only read once at finalize time, so muting mid-recording and unmuting before
+  stopping left the whole track audible in the MP4. Every mute toggle (voice, call, game,
+  combined fallback; app and floating panel) is now timestamped on the recording timeline
+  and the final mix silences exactly the muted stretches, restoring the slider level on
+  unmute. The stretches are saved in the tracks sidecar, so the MossFormer2 cleanup remix
+  and its A/B preview silence the same parts. Muting still only affects the recording:
+  the user keeps hearing game/call and friends keep hearing the user. Unit tests cover
+  the tracker, gain, sidecar encoding and the sample gate.
+
+- Panel fix after Pedro's A54 test (2026-12-17; mixers OK, panel buggy): dragging the
+  side strip to the left edge crashed the app — snap/tap reordered the overlay children
+  synchronously inside the grip's own touch handler, detaching the touched view
+  mid-gesture. Snap/tap now run after touch dispatch, and child reordering is skipped
+  when the order already matches. The strip is visibly smaller (52 dp wide, 34 dp
+  buttons; mixer card narrowed too) and Invisible now sits right under REC/timer
+  (REC, Invisible, Pause, Voice, Mixer, Stop). The recording notification now carries
+  Parar / Pausar (Continuar) / Abrir painel (Fechar painel): opening restores the strip
+  visible even if it was minimized/invisible/closed, closing hides the whole overlay
+  without touching the recording; the voice-mute notification action gave up its slot
+  (Android shows at most 3 actions; voice mute stays on the panel/mixer).
+
+- Side-strip floating panel (preview C, chosen by Pedro from previews A/B/C on
+  2026-12-16): narrow vertical strip docked to the left or right edge — REC + timer,
+  pause/resume, quick voice mute, Mixer, Invisible, Stop — with the mixer card opening
+  beside the strip on the inner side (three channels when split, two in the combined
+  fallback; fluid bars, -/+, % and per-channel mute with timestamped mute automation).
+  Dragging the REC/timer grip switches sides and repositions vertically to stay clear
+  of game action buttons; side and position persist and the strip is clamped back on
+  screen on rotation (portrait/landscape). Tapping the grip minimizes to the bubble;
+  the Beta 19 invisible mode is unchanged and nothing of the panel appears in the
+  recording. Unit tests cover side choice, edge docking and vertical clamping.
+
 ## 0.1.0-beta21 (not validated on device)
 - "Limpar ruído (IA)" in the gallery player: MossFormer2_SE_48K offline cleanup of the microphone
   track only, with a 15 s before/after preview, background job with progress and cancel, and a new
