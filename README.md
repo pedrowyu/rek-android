@@ -1,16 +1,89 @@
 # REK — Record. Relive. Repeat.
 
-Gravador de tela Android em desenvolvimento, inspirado na experiência do Glip e no motor de áudio do [Poise Android](https://github.com/chabandou/poise-android).
+Gravador de tela Android feito para gameplay e chamadas: grava o jogo, a call e a sua voz
+em trilhas separadas, com mixer ao vivo e limpeza de ruído por IA — tudo no aparelho.
 
-**Estado:** Beta 16 — gravação de call validada pelo usuário no Galaxy A54 (Android 16) com Discord no **modo Shizuku**: sua voz e a voz da call, sem root. Sem Shizuku, apps comuns recebem silêncio no microfone durante chamadas nesse aparelho. Consulte [Beta 10](docs/BETA-10.md) e o [CHANGELOG](CHANGELOG.md).
+> **Estado: Beta 22 (0.1.0-beta22)**, validada no Samsung Galaxy A54 (Android 16) com
+> Discord em modo Shizuku. Em outros aparelhos o comportamento pode variar — veja
+> [Limitações](#limitações-honestas).
 
-## Prioridade
-Samsung Galaxy A54 (SM-A546E), Android 16 / One UI 8.5, fone com fio, Discord e WhatsApp. Compensar a voz baixa do usuário na gravação sem alterar o áudio da chamada. Capturar apenas fontes autorizadas pelo Android e com ciência dos participantes.
+## Baixar e instalar
 
-## Código
-A base original foi importada em `android/`, fixada no commit upstream `2014cd0d06b2effa24b1ab1c95013f785f38dc80`. Preservar avisos, modelos e créditos. O APK de referência do Poise não é REK; o workflow REK alpha build compila o app independente.
+1. Baixe o APK na página de **Releases** deste repositório.
+2. Abra o arquivo no celular e permita instalar de fontes desconhecidas quando o Android pedir.
+3. Abra o REK e conceda as permissões que ele pedir (microfone, notificações, sobreposição
+   para o painel flutuante).
+
+Requer **Android 10 ou mais novo** e processador **arm64** (a maioria dos celulares atuais).
+
+> Se você já usava uma beta de teste do REK, desinstale a antiga antes de instalar a versão
+> pública: a chave de assinatura mudou (é uma única vez). Suas gravações na galeria
+> (Filmes › REK) não são apagadas.
+
+## Recursos
+
+- **Gravação de tela + áudio interno + microfone** em trilhas separadas, MP4 direto na galeria.
+- **Call + jogo juntos**: com Shizuku, separa sua voz, a call (amigos) e o jogo em canais próprios.
+- **Mixer ao vivo estilo OBS**: barrinhas de volume (verde/amarelo/vermelho), marca de pico,
+  aviso de estouro, slider e mute por canal — no app e no painel flutuante. Mutar silencia
+  só o trecho mutado no vídeo final.
+- **Painel flutuante lateral** arrastável, com modo invisível (não aparece na gravação) e
+  controle pela notificação: Parar, Pausar/Continuar, Abrir/Fechar painel.
+- **Limpeza de ruído por IA (MossFormer2)**: depois de gravar, limpa só a sua voz, com prévia
+  de ~15 s antes/depois. O original nunca é alterado; gera uma cópia `_limpo`.
+- **IA de voz ao vivo** (DeepFilterNet3 / GTCRN, do Poise) e balanceamento automático
+  voz × call.
+- Galeria própria com player, português e inglês, tema AMOLED preto/azul/ciano.
+
+## Requisitos e Shizuku
+
+- Para gravar **chamadas** (Discord/WhatsApp) com a sua voz junto, o REK usa o
+  [Shizuku](https://shizuku.rikka.app/) — acesso de shell via depuração sem fio, **sem root**.
+  No Galaxy A54 isso é obrigatório: sem Shizuku, o Android entrega silêncio no microfone
+  durante chamadas. Em outros aparelhos pode variar.
+- O Shizuku precisa ser reativado após reiniciar o celular (limitação dele, não do REK).
+- Avise os participantes da chamada de que você está gravando.
+
+## Modelo de limpeza (opcional)
+
+O modelo MossFormer2 (~94 MB) **não vem no APK**: você baixa dentro do app, só se quiser,
+em Ajustes › Microfone e IA (use Wi-Fi). O app confere o tamanho e o SHA-256 antes de
+aceitar, e dá para apagar o modelo depois. A limpeza roda 100% no aparelho; pode levar
+minutos e esquentar em gravações longas.
+
+## Privacidade
+
+Sem conta, sem anúncios, sem telemetria, sem nuvem. Nada é enviado para servidor nenhum.
+A permissão de internet existe só para você baixar o modelo opcional de limpeza.
+
+## Limitações honestas
+
+- Beta: testado de verdade no Galaxy A54; outros aparelhos/marcas podem se comportar diferente,
+  principalmente na captura de call.
+- Se o aparelho/app só entregar áudio misturado, jogo e call compartilham um canal só
+  ("Jogo + call") — o REK mostra isso em vez de fingir separação.
+- A limpeza por IA só funciona em gravações cujas trilhas separadas ainda estão no app,
+  e pode deixar um pouco de ruído residual.
+- Apps com DRM (streaming protegido) gravam tela preta — limitação do Android.
+
+## Reportar problema
+
+Abra uma **Issue** neste repositório com: modelo do celular, versão do Android, o que você
+fez, o que aconteceu e, se der, print da aba Diagnóstico do REK. Não envie senhas nem tokens.
+
+## Créditos e licenças
+
+- Base de áudio e modelos DeepFilterNet3/GTCRN: [Poise Android](https://github.com/chabandou/poise-android)
+  (chabandou), licença MIT — veja [LICENSE](LICENSE). Código importado no commit
+  `2014cd0d06b2effa24b1ab1c95013f785f38dc80`, créditos preservados.
+- MossFormer2_SE_48K: Alibaba SLAB / ClearerVoice-Studio, pesos Apache-2.0. O arquivo ONNX
+  baixado é uma exportação INT8 de terceiro (`ipsilondev/MossFormer2-SE-48K-ONNX`, revisão
+  fixada e hash verificado no app) — detalhes em [docs/BETA-21.md](docs/BETA-21.md).
+- Inferência: ONNX Runtime (Microsoft, MIT). Shizuku: RikkaApps (Apache-2.0).
+- Histórico de versões: [CHANGELOG.md](CHANGELOG.md).
 
 ## Desenvolvimento
-Após a importação: JDK 17, Android SDK 34, NDK e CMake 3.22.1. Execute `cd android && ./gradlew assembleDebug`. A aba Actions disponibilizará artefatos apenas após build bem-sucedido.
 
-Veja [ROADMAP.md](ROADMAP.md), [plano de testes](docs/CALL-TEST.md) e [licença](LICENSE).
+JDK 17, Android SDK 34, NDK e CMake 3.22.1. `cd android && ./gradlew assembleDebug`.
+O APK público de release é gerado pelo workflow de release com chave própria guardada
+fora do repositório — veja [docs/RELEASE-PUBLICO.md](docs/RELEASE-PUBLICO.md).
