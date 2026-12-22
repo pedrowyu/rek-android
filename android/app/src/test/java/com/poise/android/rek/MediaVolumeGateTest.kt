@@ -51,7 +51,7 @@ class MediaVolumeGateTest {
     }
     @Test fun mossSilentWindowThresholds() {
         assertTrue(MossFormerCleaner.isSilentWindow(FloatArray(192000) { 0.0005f }))
-        assertFalse(MossFormerCleaner.isSilentWindow(FloatArray(192000) { 0.01f }))
+        assertFalse(MossFormerCleaner.isSilentWindow(FloatArray(192000) { if (it % 2 == 0) 0.01f else -0.01f }))
         val withWord = FloatArray(192000) { 0.0005f }; withWord[1000] = 0.05f
         assertFalse(MossFormerCleaner.isSilentWindow(withWord)) // a peak means possible speech
     }
