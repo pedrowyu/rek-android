@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0-beta2 (test, not validated on device)
+- Volume control modes in Volumes: Basic (phone media = game, call volume = split
+  call friends, mixer hidden/disabled), Mix (mixer only), Advanced (media + call +
+  mixer together). Call-volume automation is timestamped and preserved in sidecar,
+  final mix and MossFormer2 remix/preview, like media volume.
+- Silence gate: adaptive room-noise floor, stronger -26 dB pause floor; DeepFilter/
+  GTCRN dry blend 12% to reduce robotic voice. MossFormer2 silent windows now -26 dB.
+- Room echo reduction toggle (default on): Android AcousticEchoCanceler +
+  NoiseSuppressor on REK's own mic session (not on RAW/UNPROCESSED source).
+
 ## 1.1.0-beta1 (test, not validated on device)
 - "Follow phone media volume" option in Volumes: lowering the phone media volume now
   lowers the game in the recording too (zero silences it in that stretch), relative to

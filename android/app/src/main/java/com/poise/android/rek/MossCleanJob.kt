@@ -127,7 +127,7 @@ class MossCleanService : Service() {
                 tracks.autoBalance, null, null,
                 call = tracks.call, callOffsetUs = tracks.callOffsetUs, callMix = tracks.callMix,
                 voiceMutes = tracks.voiceMutes, gameMutes = tracks.gameMutes,
-                callMutes = tracks.callMutes, gameGainAutomation = tracks.gameGainAutomation,
+                callMutes = tracks.callMutes, gameGainAutomation = tracks.gameGainAutomation, callGainAutomation = tracks.callGainAutomation,
                 progress = { f ->
                     state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
                 })
@@ -237,7 +237,7 @@ object MossPreview {
                     MuteAutomation.gain(tracks.voiceMix, tracks.voiceMutes, atUs),
                     MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs) *
                         GainAutomation.gainAt(tracks.gameGainAutomation, atUs),
-                    MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs),
+                    MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs) * GainAutomation.gainAt(tracks.callGainAutomation, atUs),
                     tracks.masterMix) / 32767f
             }
             writer.write(out)

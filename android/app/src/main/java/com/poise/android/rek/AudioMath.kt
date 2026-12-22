@@ -23,11 +23,21 @@ class SilenceGate(sampleRate: Int) {
         private set
     private val hangSamples = sampleRate.coerceAtLeast(1000) * 350 / 1000
     private var hangLeft = hangSamples
+    /** Adaptive room-noise floor (dBFS): hiss/reverb tail above the fixed threshold
+     *  used to keep the gate open; now the open threshold rides 9 dB above the floor,
+     *  clamped so quiet speech still opens it. */
+    var noiseFloorDb = -62f
+        private set
     fun update(raw: FloatArray): SilenceGate {
         val level = AudioMath.db(AudioMath.rms(raw))
+        if (level < noiseFloorDb + 3f) noiseFloorDb += (level - noiseFloorDb) * 0.02f
+        else noiseFloorDb += 0.002f // slow rise toward a noisier room
+        noiseFloorDb = noiseFloorDb.coerceIn(-75f, -45f)
+        val openDb = maxOf(-50f, noiseFloorDb + 9f).coerceAtMost(-42f)
+        val closeDb = openDb - 6f
         when {
-            level >= -50f -> { open = true; hangLeft = hangSamples; speech = true }
-            open && level >= -56f -> { hangLeft = hangSamples; speech = true }
+            level >= openDb -> { open = true; hangLeft = hangSamples; speech = true }
+            open && level >= closeDb -> { hangLeft = hangSamples; speech = true }
             else -> {
                 speech = false
                 if (open) { hangLeft -= raw.size; if (hangLeft <= 0) open = false }
@@ -56,7 +66,7 @@ class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
     private var limiter = 1f
     private val release = 1f - exp(-1f / (releaseMs / 1000f * sampleRate.coerceAtLeast(1000)))
     // Silence gate state (see class doc). Thresholds are on the denoised frame RMS.
-    private val gateFloor = AudioMath.linear(-20f)
+    private val gateFloor = AudioMath.linear(-26f) // stronger pause floor: -20 still let hiss through
     private var gateGain = 1f
     private val gateAttack = 1f - exp(-1f / (0.003f * sampleRate.coerceAtLeast(1000)))
     private val gateRelease = 1f - exp(-1f / (0.070f * sampleRate.coerceAtLeast(1000)))

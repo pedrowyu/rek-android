@@ -206,7 +206,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
     companion object {
         const val INPUT_NAME = "fbanks"
         /** Gain for skipped silent windows (-20 dB), matching the live gate floor. */
-        const val SILENT_GAIN = 0.1f
+        const val SILENT_GAIN = 0.05f
         /**
          * True only when the valid part is near silence: AC peak <= -50 dBFS and the
          * loudest 10 ms block RMS <= -58 dBFS. Block RMS (not whole-window RMS) so a

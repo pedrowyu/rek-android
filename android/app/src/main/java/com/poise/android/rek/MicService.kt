@@ -40,7 +40,8 @@ data class ProbeState(
     val splitInternal: Boolean = false, val callPeakDb: Float? = null,
     val gamePeakDb: Float? = null, val callMuted: Boolean = false,
     /** Current "follow phone media volume" gain for the game/combined channel (1 = unchanged). */
-    val mediaGain: Float = 1f, val followMediaVolume: Boolean = false
+    val mediaGain: Float = 1f, val followMediaVolume: Boolean = false,
+    val callGain: Float = 1f, val controlMode: String = "MIX"
 )
 
 /**
@@ -99,7 +100,14 @@ class MicService : Service() {
          */
         @Volatile var followMediaVolume = false
         @Volatile var currentMediaGain = 1f
+        /** Call-volume follow (STREAM_VOICE_CALL) for the split call channel. */
+        @Volatile var followCallVolume = false
+        @Volatile var currentCallGain = 1f
+        /** BASIC (phone volumes only), MIX (mixer only) or ADVANCED (both). */
+        @Volatile var controlMode = "MIX"
+        @Volatile var echoReduce = true
         private val gainTracker = GainTracker()
+        private val callGainTracker = GainTracker()
         private val muteLock = Any()
         private val voiceMuteTracker = MuteTracker()
         private val gameMuteTracker = MuteTracker()
@@ -129,7 +137,7 @@ class MicService : Service() {
         }
         fun resetMuteAutomation() = synchronized(muteLock) {
             voiceMuteTracker.reset(); gameMuteTracker.reset(); callMuteTracker.reset()
-            gainTracker.reset(); currentMediaGain = 1f
+            gainTracker.reset(); callGainTracker.reset(); currentMediaGain = 1f; currentCallGain = 1f
             timelineOriginNs = 0L; pausedAccumMs = 0L; pauseStartMs = 0L
             acceptingMuteEvents = true
         }
@@ -160,6 +168,11 @@ class MicService : Service() {
             if (acceptingMuteEvents) gainTracker.set(currentMediaGain, timelineUs())
         }
         fun finishGainAutomation(): List<GainPoint> = synchronized(muteLock) { gainTracker.finish() }
+        fun noteCallGain(gain: Float) = synchronized(muteLock) {
+            currentCallGain = gain.coerceIn(0f, 2f)
+            if (acceptingMuteEvents) callGainTracker.set(currentCallGain, timelineUs())
+        }
+        fun finishCallGainAutomation(): List<GainPoint> = synchronized(muteLock) { callGainTracker.finish() }
         /** Closes open mute stretches at the recording end; later toggles no longer count. */
         fun finishMuteAutomation(): Triple<List<MuteInterval>, List<MuteInterval>, List<MuteInterval>> =
             synchronized(muteLock) {
@@ -269,7 +282,10 @@ class MicService : Service() {
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
         autoBalance = intent.getBooleanExtra("autoBalance", true)
-        followMediaVolume = intent.getBooleanExtra("followMediaVolume", false)
+        echoReduce = intent.getBooleanExtra("echoReduce", true)
+        controlMode = intent.getStringExtra("controlMode") ?: if (intent.getBooleanExtra("followMediaVolume", false)) "ADVANCED" else "MIX"
+        followMediaVolume = controlMode != "MIX"
+        followCallVolume = controlMode != "MIX"
         internalMuted = false
         callMuted = false
         resetMuteAutomation()
@@ -414,6 +430,7 @@ class MicService : Service() {
                 // Align the GTCRN bypass VAD with the silence gate, so quiet speech
                 // between -50 and -40 dBFS is cleaned instead of bypassed at -20 dB.
                 denoiser?.silenceThresholdDb = -50f
+                denoiser?.residualGain = 0.12f // dry blend: less robotic, gate still kills pause hiss
                 rate = denoiser?.sampleRate ?: 48000
                 frameSize = denoiser?.frameSize ?: 480
                 delay = denoiser?.delaySamples ?: 0
@@ -549,7 +566,7 @@ class MicService : Service() {
                 micStatus = "Capturing via Shizuku"
                 diagnostic.note("App mic not opened: Shizuku mic active")
             } else if (micEnabled) {
-                val m = MicCapture(rate, frameSize)
+                val m = MicCapture(rate, frameSize, echoReduce)
                 mic = m
                 var opened = false
                 while (!opened) {
@@ -581,38 +598,32 @@ class MicService : Service() {
             // Media-volume reference: the phone volume at recording start counts as 100%,
             // so starting at half volume does not halve the game in the recording; only
             // changes from there are followed. Re-armed if the option is toggled live.
-            var mediaRefIndex = -1
-            var mediaRefDb = 0f
-            var followWasOn = false
-            fun mediaDb(index: Int): Float =
-                if (index <= 0) -120f else runCatching {
-                    manager.getStreamVolumeDb(AudioManager.STREAM_MUSIC, index,
-                        mediaOutputType(manager))
+            // One follower per phone stream: media -> game/combined, voice-call -> split
+            // call channel. Reference = volume at recording start (100%); only changes
+            // are followed. Zero/mute silences that channel in the recording.
+            class StreamFollower(val stream: Int, val note: (Float) -> Unit) {
+                var refIndex = -1; var refDb = 0f; var wasOn = false
+                fun db(index: Int): Float = if (index <= 0) -120f else runCatching {
+                    manager.getStreamVolumeDb(stream, index, mediaOutputType(manager))
                 }.getOrDefault(-120f)
-            fun pollMediaVolume() {
-                if (!followMediaVolume) {
-                    if (followWasOn) { followWasOn = false; mediaRefIndex = -1; noteMediaGain(1f) }
-                    return
-                }
-                val index = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val muted = runCatching { manager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
-                if (!followWasOn || mediaRefIndex < 0) {
-                    followWasOn = true; mediaRefIndex = index; mediaRefDb = mediaDb(index)
-                    noteMediaGain(if (index <= 0 || muted) 0f else 1f)
-                    return
-                }
-                val gain = when {
-                    index <= 0 || muted -> 0f
-                    mediaRefIndex <= 0 -> {
-                        // Started at zero: no relative reference, map absolute level instead
-                        // (full phone volume = mixer level, capped at 1).
-                        val maxDb = mediaDb(manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-                        AudioMath.linear(mediaDb(index) - maxDb).coerceIn(0f, 1f)
+                fun poll(on: Boolean) {
+                    if (!on) { if (wasOn) { wasOn = false; refIndex = -1; note(1f) }; return }
+                    val index = manager.getStreamVolume(stream)
+                    val muted = runCatching { manager.isStreamMute(stream) }.getOrDefault(false)
+                    if (!wasOn || refIndex < 0) {
+                        wasOn = true; refIndex = index; refDb = db(index)
+                        note(if (index <= 0 || muted) 0f else 1f); return
                     }
-                    else -> AudioMath.linear(mediaDb(index) - mediaRefDb).coerceIn(0f, 2f)
+                    note(when {
+                        index <= 0 || muted -> 0f
+                        refIndex <= 0 -> AudioMath.linear(db(index) - db(manager.getStreamMaxVolume(stream))).coerceIn(0f, 1f)
+                        else -> AudioMath.linear(db(index) - refDb).coerceIn(0f, 2f)
+                    })
                 }
-                noteMediaGain(gain)
             }
+            val mediaFollower = StreamFollower(AudioManager.STREAM_MUSIC) { noteMediaGain(it) }
+            val callFollower = StreamFollower(AudioManager.STREAM_VOICE_CALL) { noteCallGain(it) }
+            fun pollMediaVolume() { mediaFollower.poll(followMediaVolume); callFollower.poll(followCallVolume) }
             var lastRead = started
             val processor = MicGain(gain, agc, rate)
             val voiceGate = denoiser?.let { SilenceGate(rate) }
@@ -793,7 +804,7 @@ class MicService : Service() {
                         callPeakDb = levelsNow.callPeakDb,
                         gamePeakDb = levelsNow.gamePeakDb,
                         callMuted = callMuted,
-                        mediaGain = currentMediaGain, followMediaVolume = followMediaVolume)
+                        mediaGain = currentMediaGain, followMediaVolume = followMediaVolume, callGain = currentCallGain, controlMode = controlMode)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -864,6 +875,7 @@ class MicService : Service() {
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
                         offline?.silenceThresholdDb = -50f
+                        offline?.residualGain = 0.12f
                         try {
                             val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
                             val appOffset = micOffset * rate / 1_000_000L
@@ -888,6 +900,7 @@ class MicService : Service() {
             // the channel levels, so unmuting mid-recording restores the slider after it.
             val (voiceMutes, gameMutes, callMutes) = finishMuteAutomation()
             val gameGainAutomation = finishGainAutomation()
+            val callGainAutomation = finishCallGainAutomation()
             if (gameGainAutomation.size > 1)
                 diagnostic.note("Media volume automation: ${gameGainAutomation.size} points, last gain %.2f".format(java.util.Locale.US, gameGainAutomation.last().gain))
             if (voiceMutes.isNotEmpty() || gameMutes.isNotEmpty() || callMutes.isNotEmpty())
@@ -918,7 +931,7 @@ class MicService : Service() {
                             gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null,
                             call = callTrack, callOffsetUs = callOffset, callMix = callLevel,
                             voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
-                            gameGainAutomation = gameGainAutomation,
+                            gameGainAutomation = gameGainAutomation, callGainAutomation = callGainAutomation,
                             progress = onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         val g = gallery
@@ -952,7 +965,7 @@ class MicService : Service() {
                     voiceMix = voiceLevel, gameMix = gameLevel,
                     callMix = callLevel, masterMix = masterLevel,
                     voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
-                    gameGainAutomation = gameGainAutomation,
+                    gameGainAutomation = gameGainAutomation, callGainAutomation = callGainAutomation,
                     duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
                     exact = true))
             }

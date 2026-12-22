@@ -95,7 +95,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             meterHandler.postDelayed(this, METER_TICK_MS)
         }
     }
-    private fun mixerVisible() = root != null && !panelClosed && mixerOpen && !minimized &&
+    private fun mixerVisible() = MicService.controlMode != "BASIC" && root != null && !panelClosed && mixerOpen && !minimized &&
         (!hidden || System.currentTimeMillis() < revealUntil)
     /** Starts the 50 ms bar tick only while the mixer is actually on screen; stops it otherwise. */
     private fun syncMeterTicker() {

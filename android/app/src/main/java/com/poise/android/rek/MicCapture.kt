@@ -6,6 +6,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import java.util.concurrent.Executors
 
@@ -13,7 +15,10 @@ import java.util.concurrent.Executors
  * One microphone AudioRecord that can be reopened with another safe source. Never changes the
  * audio mode, routing or volume, so the call app keeps its own microphone path untouched.
  */
-class MicCapture(private val rate: Int, private val frameSize: Int) {
+class MicCapture(private val rate: Int, private val frameSize: Int, private val echoReduce: Boolean = true) {
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    var echoStatus = "-"; private set
     private val callbacks = Executors.newSingleThreadExecutor()
     var record: AudioRecord? = null
         private set
@@ -63,6 +68,16 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
             runCatching { r.unregisterAudioRecordingCallback(callback) }; r.release(); throw e
         }
         record = r; sourceName = name; preferredType = preferred?.type
+        // Room echo/reverb + speaker bleed (video in background): Android AEC/NS on
+        // REK's own session only; call app mic path untouched. UNPROCESSED skips effects.
+        echoStatus = if (!echoReduce) "off" else try {
+            val a = if (name != "UNPROCESSED" && AcousticEchoCanceler.isAvailable())
+                AcousticEchoCanceler.create(r.audioSessionId)?.apply { enabled = true } else null
+            val n = if (name != "UNPROCESSED" && NoiseSuppressor.isAvailable())
+                NoiseSuppressor.create(r.audioSessionId)?.apply { enabled = true } else null
+            aec = a; ns = n
+            "AEC ${if (a?.enabled == true) "on" else "n/a"} · NS ${if (n?.enabled == true) "on" else "n/a"}"
+        } catch (e: Exception) { "unavailable" }
     }
     var preferredType: Int? = null
         private set
@@ -82,6 +97,7 @@ class MicCapture(private val rate: Int, private val frameSize: Int) {
     fun silenced(): Boolean? = configuration()?.isClientSilenced ?: silencedByCallback
 
     fun close() {
+        runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null
         val r = record ?: return
         record = null
         runCatching { r.unregisterAudioRecordingCallback(callback) }
