@@ -108,6 +108,16 @@ class MicService : Service() {
         @Volatile private var pausedAccumMs = 0L
         @Volatile private var pauseStartMs = 0L
         @Volatile private var acceptingMuteEvents = false
+        /** Current media output type for the volume dB curve (headphones before speaker). */
+        fun mediaOutputType(manager: AudioManager): Int {
+            val types = runCatching {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
+            }.getOrDefault(emptySet())
+            return listOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET).firstOrNull { it in types }
+                ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
         /** Current position on the final-video timeline, in microseconds (pauses excluded). */
         fun timelineUs(): Long {
             val origin = timelineOriginNs
