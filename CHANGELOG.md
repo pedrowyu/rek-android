@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta4 (test)
+- Volume follow curve proportional to volume index (Samsung dB curve was compressed:
+  50/100/150 sounded identical, only zero changed).
+- Denoise regression fix: residual dry blend back to 0, fixed gate thresholds/floor
+  (beta1), room-echo AEC default OFF (it broke DeepFilter/GTCRN on the A54).
+- MossFormer2 post faster: XNNPACK EP when available, 6 intra-op threads, 3.5 s hop
+  (0.5 s crossfade). Live MossFormer2 not viable: 4 s window + inference latency/CPU
+  on A54 would delay/desync the recording; post cleanup is the right place.
+
 ## 1.1.0-beta3 (test)
 - Fix beta2 denoise regression: dry blend 12% -> 4%, adaptive gate floor rises 10x
   slower and caps lower (it was gating quiet speech out), Android NoiseSuppressor

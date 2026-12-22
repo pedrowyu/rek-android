@@ -39,9 +39,11 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
 
     init {
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(4)
+            setIntraOpNumThreads(6)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            // XNNPACK accelerates ARM CPU inference when available; fall back silently.
+            runCatching { addXnnpack(mapOf("intra_op_num_threads" to "6")) }
         }
         session = env.createSession(modelFile.absolutePath, options)
         val input = session.inputInfo.values.firstOrNull()
@@ -235,7 +237,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
             return true
         }
         /** Window hop: 3 s, leaving a 1 s crossfade overlap. */
-        const val STEP = 3 * MossFormerDsp.RATE
+        const val STEP = 7 * MossFormerDsp.RATE / 2 // 3.5 s hop, 0.5 s crossfade: ~14% fewer windows
         const val OVERLAP = MossFormerDsp.MODEL_SAMPLES - STEP
 
         /**

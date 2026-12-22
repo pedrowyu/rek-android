@@ -33,7 +33,7 @@ class SilenceGate(sampleRate: Int) {
         if (level < noiseFloorDb + 3f) noiseFloorDb += (level - noiseFloorDb) * 0.02f
         else noiseFloorDb += 0.0002f // very slow rise; beta2 rose 0.2 dB/s and gated quiet speech out
         noiseFloorDb = noiseFloorDb.coerceIn(-75f, -45f)
-        val openDb = maxOf(-50f, noiseFloorDb + 9f).coerceAtMost(-46f)
+        val openDb = -50f // fixed beta1 threshold; adaptive gate hurt denoise perception
         val closeDb = openDb - 6f
         when {
             level >= openDb -> { open = true; hangLeft = hangSamples; speech = true }
@@ -66,7 +66,7 @@ class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
     private var limiter = 1f
     private val release = 1f - exp(-1f / (releaseMs / 1000f * sampleRate.coerceAtLeast(1000)))
     // Silence gate state (see class doc). Thresholds are on the denoised frame RMS.
-    private val gateFloor = AudioMath.linear(-26f) // stronger pause floor: -20 still let hiss through
+    private val gateFloor = AudioMath.linear(-20f)
     private var gateGain = 1f
     private val gateAttack = 1f - exp(-1f / (0.003f * sampleRate.coerceAtLeast(1000)))
     private val gateRelease = 1f - exp(-1f / (0.070f * sampleRate.coerceAtLeast(1000)))

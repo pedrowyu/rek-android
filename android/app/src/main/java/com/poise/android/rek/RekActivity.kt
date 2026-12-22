@@ -77,7 +77,7 @@ class RekActivity : ComponentActivity() {
     private var duck by mutableStateOf(6f)
     private var autoBalance by mutableStateOf(true)
     private var controlMode by mutableStateOf("MIX")
-    private var echoReduce by mutableStateOf(true)
+    private var echoReduce by mutableStateOf(false)
     private var source by mutableStateOf("MIC")
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
@@ -118,7 +118,7 @@ class RekActivity : ComponentActivity() {
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
         autoBalance = p.getBoolean("autoBalance", true)
-        echoReduce = p.getBoolean("echoReduce", true)
+        echoReduce = p.getBoolean("echoReduce", false)
         controlMode = p.getString("controlMode", null) ?: if (p.getBoolean("followMediaVolume", false)) "ADVANCED" else "MIX"
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)

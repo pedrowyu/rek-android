@@ -105,7 +105,7 @@ class MicService : Service() {
         @Volatile var currentCallGain = 1f
         /** BASIC (phone volumes only), MIX (mixer only) or ADVANCED (both). */
         @Volatile var controlMode = "MIX"
-        @Volatile var echoReduce = true
+        @Volatile var echoReduce = false // AEC default off: beta2 AEC broke DF3/GTCRN denoise on A54
         private val gainTracker = GainTracker()
         private val callGainTracker = GainTracker()
         private val muteLock = Any()
@@ -282,7 +282,7 @@ class MicService : Service() {
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
         autoBalance = intent.getBooleanExtra("autoBalance", true)
-        echoReduce = intent.getBooleanExtra("echoReduce", true)
+        echoReduce = intent.getBooleanExtra("echoReduce", false)
         controlMode = intent.getStringExtra("controlMode") ?: if (intent.getBooleanExtra("followMediaVolume", false)) "ADVANCED" else "MIX"
         followMediaVolume = controlMode != "MIX"
         followCallVolume = controlMode != "MIX"
@@ -430,7 +430,7 @@ class MicService : Service() {
                 // Align the GTCRN bypass VAD with the silence gate, so quiet speech
                 // between -50 and -40 dBFS is cleaned instead of bypassed at -20 dB.
                 denoiser?.silenceThresholdDb = -50f
-                denoiser?.residualGain = 0.04f // tiny dry blend only; 0.12 let audible noise back in (beta2)
+                denoiser?.residualGain = 0f // beta2/3 dry blend let noise back; denoise must be pure
                 rate = denoiser?.sampleRate ?: 48000
                 frameSize = denoiser?.frameSize ?: 480
                 delay = denoiser?.delaySamples ?: 0
@@ -614,10 +614,13 @@ class MicService : Service() {
                         wasOn = true; refIndex = index; refDb = db(index)
                         note(if (index <= 0 || muted) 0f else 1f); return
                     }
+                    // Proportional to the volume index: Samsung's dB curve was so
+                    // compressed that 50/100/150 sounded the same (beta3). Index ratio
+                    // is perceptible: half the steps = half the level. Capped at 1.
                     note(when {
                         index <= 0 || muted -> 0f
-                        refIndex <= 0 -> AudioMath.linear(db(index) - db(manager.getStreamMaxVolume(stream))).coerceIn(0f, 1f)
-                        else -> AudioMath.linear(db(index) - refDb).coerceIn(0f, 1f) // cap: raising phone volume past start must not amplify/clip
+                        refIndex <= 0 -> (index.toFloat() / manager.getStreamMaxVolume(stream).coerceAtLeast(1)).coerceIn(0f, 1f)
+                        else -> (index.toFloat() / refIndex).coerceIn(0f, 1f)
                     })
                 }
             }
@@ -875,7 +878,7 @@ class MicService : Service() {
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
                         offline?.silenceThresholdDb = -50f
-                        offline?.residualGain = 0.04f
+                        offline?.residualGain = 0f
                         try {
                             val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
                             val appOffset = micOffset * rate / 1_000_000L
