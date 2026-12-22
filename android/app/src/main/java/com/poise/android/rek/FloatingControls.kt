@@ -447,7 +447,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         }
         paint(voiceFill, voiceSmoother.update(target(levels.voicePeakDb, s.voicePeakDb, MicService.voiceLevel, s.micMuted), now))
         paint(callFill, callSmoother.update(target(levels.callPeakDb, s.callPeakDb, MicService.callLevel, MicService.callMuted), now))
-        paint(gameFill, gameSmoother.update(target(levels.gamePeakDb, s.gamePeakDb ?: s.playbackPeakDb, MicService.gameLevel, MicService.internalMuted), now))
+        paint(gameFill, gameSmoother.update(target(levels.gamePeakDb, s.gamePeakDb ?: s.playbackPeakDb, MicService.gameLevel * MicService.currentMediaGain, MicService.internalMuted), now))
         val callVisibility = if (s.splitInternal) View.VISIBLE else View.GONE
         if (callRow?.visibility != callVisibility) { callRow?.visibility = callVisibility; root?.post { dock() } }
         // Without a separate call track the game row carries game + call together; say so.
@@ -457,7 +457,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         }
         voicePct?.text = "${(MicService.voiceLevel * 100).toInt()}%"
         callPct?.text = "${(MicService.callLevel * 100).toInt()}%"
-        gamePct?.text = "${(MicService.gameLevel * 100).toInt()}%"
+        gamePct?.text = "${(MicService.gameLevel * MicService.currentMediaGain * 100).toInt()}%"
         voiceMuteBtn?.text = if (s.micMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
         callMuteBtn?.text = if (MicService.callMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")
         gameMuteBtn?.text = if (MicService.internalMuted) (if (pt) "ATIVAR" else "UNMUTE") else (if (pt) "MUTAR" else "MUTE")

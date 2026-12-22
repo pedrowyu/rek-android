@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.0-beta1 (test, not validated on device)
+- "Follow phone media volume" option in Volumes: lowering the phone media volume now
+  lowers the game in the recording too (zero silences it in that stretch), relative to
+  the volume at recording start, with timestamped automation preserved in the final mix,
+  the tracks sidecar and the MossFormer2 remix/preview. Split call is never followed;
+  combined game+call follows together, as the UI warns. Live mixer bars show the
+  effective game level.
+- Silence gate after DeepFilter/GTCRN: pauses fade down 20 dB after a 350 ms hang and
+  the AGC freezes on residual noise instead of lifting it. GTCRN bypass VAD aligned to
+  -50 dBFS so quiet speech is cleaned, not bypassed.
+- MossFormer2 cleanup skips near-silent windows (peak/RMS thresholds, -20 dB instead of
+  inference) and reports windows/skipped/model/DSP/total time after cleanup.
+
 ## 1.0.0
 - First stable release, graduating the Beta 22 feature set validated on the Galaxy A54:
   screen + internal audio + microphone on separate tracks, game/call/voice separation

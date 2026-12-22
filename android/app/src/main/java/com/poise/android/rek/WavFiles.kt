@@ -55,6 +55,7 @@ object WavFiles {
     /** Runs the recording-only voice chain (optional AI denoiser, gain, limiter) over a raw WAV. */
     fun processVoice(raw: File, target: File, rate: Int, frameSize: Int, denoiser: Denoiser?, gainDb: Float, agc: Boolean) {
         val gain = MicGain(gainDb, agc, rate)
+        val gate = denoiser?.let { SilenceGate(rate) }
         WavWriter(target, rate).use { writer ->
             BufferedInputStream(FileInputStream(raw), 1 shl 16).use { input ->
                 input.skip(44)
@@ -69,7 +70,7 @@ object WavFiles {
                     bb.rewind()
                     for (i in 0 until frameSize) frame[i] = if (i < n) bb.getShort(i * 2) / 32768f else 0f
                     val filtered = denoiser?.processFrame(frame) ?: frame
-                    val out = gain.process(filtered)
+                    val out = gain.process(filtered, gate?.update(frame))
                     writer.write(if (n == frameSize) out else out.copyOf(n))
                     if (read < bytes.size) break
                 }

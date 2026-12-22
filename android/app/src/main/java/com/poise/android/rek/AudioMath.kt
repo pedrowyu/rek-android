@@ -10,10 +10,44 @@ object AudioMath {
 }
 
 /**
+ * Silence gate decision for the live denoiser path, fed the RAW frame (before the model)
+ * so speech opens it before the denoised output emerges 16-32 ms later. Hysteresis
+ * (-50 open / -56 close dBFS RMS) plus 350 ms hang: pauses close, word gaps do not.
+ * Starts open so the first words are never cut. Pure and unit-tested.
+ */
+class SilenceGate(sampleRate: Int) {
+    var open = true
+        private set
+    /** True when the current raw frame counts as speech (AGC may adapt on it). */
+    var speech = false
+        private set
+    private val hangSamples = sampleRate.coerceAtLeast(1000) * 350 / 1000
+    private var hangLeft = hangSamples
+    fun update(raw: FloatArray): SilenceGate {
+        val level = AudioMath.db(AudioMath.rms(raw))
+        when {
+            level >= -50f -> { open = true; hangLeft = hangSamples; speech = true }
+            open && level >= -56f -> { hangLeft = hangSamples; speech = true }
+            else -> {
+                speech = false
+                if (open) { hangLeft -= raw.size; if (hangLeft <= 0) open = false }
+            }
+        }
+        return this
+    }
+}
+
+/**
  * Recording-only microphone gain: optional AGC, makeup gain ramped across each frame and a
  * per-sample peak limiter (instant attack, smooth release). Beta 04 scaled whole 10 ms frames,
  * which produced audible gain steps ("pumping") at high gain; this version changes gain smoothly
  * and still guarantees no output sample exceeds [ceiling].
+ *
+ * With [silenceGate] (live DeepFilter/GTCRN path) a hysteresis gate runs after the denoiser and
+ * before the makeup gain: Pedro heard a harsh residual whenever he went quiet solo, because the
+ * denoiser output was never gated and the AGC kept lifting what was left. The gate holds open
+ * 350 ms after speech, then fades the pause down 20 dB (not to digital zero), and the AGC is
+ * frozen while the gate is closed so it cannot chase the residual back up.
  */
 class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
               sampleRate: Int = 48000, private val ceiling: Float = 0.95f, releaseMs: Float = 80f) {
@@ -21,20 +55,41 @@ class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
     private var lastMakeup = Float.NaN
     private var limiter = 1f
     private val release = 1f - exp(-1f / (releaseMs / 1000f * sampleRate.coerceAtLeast(1000)))
+    // Silence gate state (see class doc). Thresholds are on the denoised frame RMS.
+    private val gateFloor = AudioMath.linear(-20f)
+    private var gateGain = 1f
+    private val gateAttack = 1f - exp(-1f / (0.003f * sampleRate.coerceAtLeast(1000)))
+    private val gateRelease = 1f - exp(-1f / (0.070f * sampleRate.coerceAtLeast(1000)))
+    /** Current gate gain (1 = open, ~0.1 = closed). For tests/UI. */
+    val currentGateGain: Float get() = gateGain
+    /** AGC gain currently applied, in dB. For tests. */
+    val currentAgcDb: Float get() = agcDb
 
-    fun process(samples: FloatArray): FloatArray {
+    fun process(samples: FloatArray, gate: SilenceGate? = null): FloatArray {
         if (samples.isEmpty()) return samples
         val level = AudioMath.db(AudioMath.rms(samples))
         val cap = maxDb.coerceIn(0f, 30f)
+        val gateTarget = if (gate == null || gate.open) 1f else gateFloor
+        // AGC adapts only on speech frames; on residual noise it stays frozen.
+        val gateClosed = gate != null && !gate.speech
         // AGC target -16 dBFS (Beta 12; was -20) so the user's voice sits closer to Discord's levelled voices.
-        val target = if (!automatic) cap else if (level < -60f) 0f else (-16f - level).coerceIn(0f, cap)
-        agcDb = if (automatic) agcDb + (target - agcDb) * (if (target < agcDb) 0.25f else 0.025f) else target
+        // Frozen while the silence gate is closed: adapting on residual noise is what lifted it.
+        if (!gateClosed) {
+            val target = if (!automatic) cap else if (level < -60f) 0f else (-16f - level).coerceIn(0f, cap)
+            agcDb = if (automatic) agcDb + (target - agcDb) * (if (target < agcDb) 0.25f else 0.025f) else target
+        } else if (!automatic) {
+            agcDb = cap
+        }
         val makeup = AudioMath.linear(agcDb)
         val start = if (lastMakeup.isNaN()) makeup else lastMakeup
         lastMakeup = makeup
         val n = samples.size
         return FloatArray(n) { i ->
-            val g = start + (makeup - start) * (i + 1) / n
+            if (gate != null) {
+                val coeff = if (gateTarget > gateGain) gateAttack else gateRelease
+                gateGain += (gateTarget - gateGain) * coeff
+            }
+            val g = (start + (makeup - start) * (i + 1) / n) * if (gate != null) gateGain else 1f
             val x = samples[i] * g
             val a = abs(x)
             val needed = if (a > ceiling) ceiling / a else 1f

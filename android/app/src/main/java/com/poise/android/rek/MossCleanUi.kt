@@ -215,6 +215,7 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
                     }
                     job.doneGalleryUri != null && job.recordingId == tracks!!.id -> {
                         Badge(t("Cópia limpa salva na galeria ✓", "Cleaned copy saved to gallery ✓"), Rek.Green)
+                        job.detail?.let { Text(it, color = Rek.Sub, fontSize = 12.sp) }
                     }
                     else -> {
                         if (!tracks!!.exact) Text(

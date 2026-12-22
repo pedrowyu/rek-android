@@ -76,6 +76,7 @@ class RekActivity : ComponentActivity() {
     private var masterMix by mutableStateOf(1f)
     private var duck by mutableStateOf(6f)
     private var autoBalance by mutableStateOf(true)
+    private var followMediaVolume by mutableStateOf(false)
     private var source by mutableStateOf("MIC")
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
@@ -116,6 +117,7 @@ class RekActivity : ComponentActivity() {
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
         autoBalance = p.getBoolean("autoBalance", true)
+        followMediaVolume = p.getBoolean("followMediaVolume", false)
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.SAFE } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
@@ -125,7 +127,7 @@ class RekActivity : ComponentActivity() {
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance)
+            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putBoolean("followMediaVolume", followMediaVolume)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
             .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
     }
@@ -287,7 +289,8 @@ class RekActivity : ComponentActivity() {
      */
     @Composable private fun MixerChannel(key: String, title: String, level: Float, muted: Boolean,
                                          note: String?, peakOf: (MixerLevels) -> Float?, fallbackPeakDb: Float?,
-                                         onLevel: (Float) -> Unit, onMute: () -> Unit) {
+                                         onLevel: (Float) -> Unit, onMute: () -> Unit,
+                                         meterLevel: Float = level) {
         var clipping by remember(key) { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,7 +299,7 @@ class RekActivity : ComponentActivity() {
                 Text(note ?: if (muted) t("mutado", "muted") else "${(level * 100).toInt()}%",
                     color = if (muted) Rek.Red else Rek.Cyan, fontSize = 14.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
             }
-            LiveVu(key, level, muted, peakOf, fallbackPeakDb) { clipping = it }
+            LiveVu(key, meterLevel, muted, peakOf, fallbackPeakDb) { clipping = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Slider(level, onLevel, valueRange = 0f..1.5f, modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Rek.Sky,
@@ -377,17 +380,21 @@ class RekActivity : ComponentActivity() {
                     peakOf = { it.callPeakDb }, fallbackPeakDb = s.callPeakDb,
                     onLevel = { callMix = it; MicService.callLevel = it },
                     onMute = { MicService.toggleCallMute() })
-                MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted, null,
+                MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted,
+                    if (s.followMediaVolume) "${(gameMix * 100).toInt()}% × mídia ${(s.mediaGain * 100).toInt()}%" else null,
                     peakOf = { it.gamePeakDb }, fallbackPeakDb = s.gamePeakDb ?: s.playbackPeakDb,
                     onLevel = { gameMix = it; MicService.gameLevel = it },
-                    onMute = { MicService.toggleInternalMute() })
+                    onMute = { MicService.toggleInternalMute() },
+                    meterLevel = gameMix * s.mediaGain)
             } else if (s.hasPlayback) MixerChannel("game",
                 if (s.shizuku?.contains("call") == true) t("Jogo + call (amigos)", "Game + call (friends)")
                 else t("Áudio interno (jogo)", "Internal audio (game)"),
-                gameMix, s.internalMuted, null,
+                gameMix, s.internalMuted,
+                if (s.followMediaVolume) "${(gameMix * 100).toInt()}% × mídia ${(s.mediaGain * 100).toInt()}%" else null,
                 peakOf = { it.gamePeakDb }, fallbackPeakDb = s.playbackPeakDb,
                 onLevel = { gameMix = it; MicService.gameLevel = it },
-                onMute = { MicService.toggleInternalMute() })
+                onMute = { MicService.toggleInternalMute() },
+                meterLevel = gameMix * s.mediaGain)
             Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Mutar silencia o canal só na gravação, no trecho em que ficar mutado; você continua ouvindo o jogo e a call, e os amigos continuam te ouvindo. Mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
                 "Green = good, yellow = loud, red = clipping. The white tick is the held peak. Muting silences the channel only in the recording, for exactly the stretch it stays muted; you keep hearing the game and the call, and friends keep hearing you. Moving the voice slider turns automatic balance off for this recording."),
                 color = Rek.Sub, fontSize = 12.sp)
@@ -645,6 +652,10 @@ class RekActivity : ComponentActivity() {
         Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + " · Call " + pct(callMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
             Toggle(t("Equilibrar voz e call automaticamente", "Balance voice and call automatically"),
                 t("Mede os dois volumes no fim e deixa sua voz um pouco acima da call", "Measures both levels at the end and puts your voice slightly above the call"), autoBalance) { autoBalance = it; MicService.autoBalance = it }
+            Toggle(t("Seguir volume de mídia do celular", "Follow phone media volume"),
+                t("Abaixar o volume de mídia do celular abaixa o jogo na gravação também; no zero, o jogo some da gravação. O volume do início da gravação é a referência. Sem Shizuku separando, jogo e call estão juntos e os amigos abaixam junto; com a call separada, só o jogo segue.",
+                    "Lowering the phone media volume also lowers the game in the recording; at zero, the game disappears from the recording. The volume at recording start is the reference. Without Shizuku splitting, game and call are together and friends go down too; with a split call, only the game follows."),
+                followMediaVolume, playbackEnabled) { followMediaVolume = it; MicService.followMediaVolume = it }
             Level(t("Sua voz", "Your voice"), pct(voiceMix), voiceMix, 0f..1.5f, hint = if (autoBalance) t("Ajuste fino por cima do equilíbrio automático.", "Fine-tune on top of automatic balance.") else null) { voiceMix = it; MicService.voiceLevel = it }
             Level(t("Call (amigos)", "Call (friends)"), pct(callMix), callMix, 0f..1.5f, enabled = playbackEnabled,
                 hint = t("Vale quando o Shizuku separa a call do jogo. Sem Shizuku, a call não é capturada separada e entra junto no volume do Jogo.",
@@ -741,7 +752,7 @@ class RekActivity : ComponentActivity() {
                 .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("callMix", callMix).putExtra("gameMix", gameMix)
-                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
+                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("followMediaVolume", followMediaVolume).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }

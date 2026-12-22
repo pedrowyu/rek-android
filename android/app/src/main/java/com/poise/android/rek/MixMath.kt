@@ -273,6 +273,100 @@ class MuteGate(intervals: List<MuteInterval>, rate: Int) {
 }
 
 /**
+ * One media-volume gain point on the final-video timeline. The gain is relative to the
+ * phone media volume when recording started (1 = unchanged, 0 = media at zero/muted).
+ */
+data class GainPoint(val atUs: Long, val gain: Float)
+
+/**
+ * "Follow phone media volume" automation. Android playback capture is pre-output-volume,
+ * so lowering the phone volume used to change only what Pedro heard, not the recording.
+ * MicService polls STREAM_MUSIC and records gain points; the final mix and the MossFormer2
+ * remix apply them to the game/combined channel with a short ramp, so zeroing the phone
+ * volume silences the game in exactly that stretch and restoring it brings the game back.
+ * The captured WAV stays untouched. Pure and unit-tested.
+ */
+object GainAutomation {
+    const val RAMP_US = 80_000L
+    fun normalize(points: List<GainPoint>): List<GainPoint> {
+        val out = mutableListOf<GainPoint>()
+        for (p in points.sortedBy { it.atUs }) {
+            val point = GainPoint(p.atUs.coerceAtLeast(0), p.gain.coerceIn(0f, 2f))
+            val last = out.lastOrNull()
+            when {
+                last == null -> out.add(point)
+                point.atUs == last.atUs -> out[out.lastIndex] = point
+                point.gain != last.gain -> out.add(point)
+            }
+        }
+        return out
+    }
+    /** Smoothed gain at [positionUs]: each point ramps from the previous gain over [RAMP_US]. */
+    fun gainAt(points: List<GainPoint>, positionUs: Long): Float {
+        val pts = normalize(points)
+        if (pts.isEmpty()) return 1f
+        var prev = pts.first()
+        if (positionUs < prev.atUs) return prev.gain
+        for (i in 1 until pts.size) {
+            val next = pts[i]
+            if (positionUs < next.atUs) return prev.gain
+            if (positionUs < next.atUs + RAMP_US) {
+                val f = (positionUs - next.atUs).toFloat() / RAMP_US
+                return prev.gain + (next.gain - prev.gain) * f
+            }
+            prev = next
+        }
+        return prev.gain
+    }
+    /** Sidecar form: "atUs:gain,atUs:gain"; empty list encodes as "". */
+    fun encode(points: List<GainPoint>): String =
+        normalize(points).joinToString(",") { "${it.atUs}:${it.gain}" }
+    fun decode(text: String?): List<GainPoint> {
+        if (text.isNullOrBlank()) return emptyList()
+        return normalize(text.split(",").mapNotNull { part ->
+            val bits = part.trim().split(":")
+            if (bits.size != 2) null else {
+                val at = bits[0].toLongOrNull(); val gain = bits[1].toFloatOrNull()
+                if (at == null || gain == null) null else GainPoint(at, gain)
+            }
+        })
+    }
+}
+
+/** Records media-volume gain changes against the recording timeline. */
+class GainTracker {
+    private val points = mutableListOf<GainPoint>()
+    var current: Float = 1f
+        private set
+    fun reset() { points.clear(); current = 1f }
+    fun set(gain: Float, atUs: Long) {
+        val g = gain.coerceIn(0f, 2f)
+        if (points.isNotEmpty() && kotlin.math.abs(g - current) < 0.001f) return
+        current = g
+        points.add(GainPoint(atUs.coerceAtLeast(0), g))
+    }
+    fun finish(): List<GainPoint> = GainAutomation.normalize(points)
+}
+
+/** Sample-accurate smoothed gain for the encode loop (position only moves forward). */
+class GainGate(points: List<GainPoint>, rate: Int) {
+    private val pts = GainAutomation.normalize(points)
+    private val rampSamples = (GainAutomation.RAMP_US * rate / 1_000_000L).coerceAtLeast(1)
+    private val starts = pts.map { it.atUs * rate / 1_000_000L }
+    private var index = 0
+    fun gainAt(position: Long): Float {
+        if (pts.isEmpty()) return 1f
+        while (index + 1 < pts.size && position >= starts[index + 1] + rampSamples) index++
+        val next = index + 1
+        if (next < pts.size && position >= starts[next]) {
+            val f = ((position - starts[next]).toFloat() / rampSamples).coerceIn(0f, 1f)
+            return pts[index].gain + (pts[next].gain - pts[index].gain) * f
+        }
+        return pts[index].gain
+    }
+}
+
+/**
  * Pure placement math for the Beta 22 side-strip floating panel (preview C, chosen by
  * Pedro from previews A/B/C on 2026-12-16). Kept Android-free so side choice, edge
  * snapping and vertical clamping (portrait and landscape) are unit-testable.

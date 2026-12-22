@@ -32,7 +32,9 @@ class MossCleanService : Service() {
         val phase: String = "",
         val progress: Float? = null,
         val doneGalleryUri: String? = null,
-        val error: String? = null
+        val error: String? = null,
+        /** MossFormer2 timing/skip summary of the last cleanup, for diagnosis. */
+        val detail: String? = null
     )
 
     companion object {
@@ -108,6 +110,7 @@ class MossCleanService : Service() {
                 cleaner.cleanFile(tracks.rawVoice, cleanedRaw, cancelFlag) { f ->
                     state.value = state.value.copy(phase = "clean", progress = 0.02f + f * 0.76f)
                 }
+                state.value = state.value.copy(detail = cleaner.lastStats.summary())
             }
             check(!cancelFlag.get()) { ERR_CANCELLED }
             state.value = state.value.copy(phase = "level", progress = 0.8f)
@@ -124,7 +127,7 @@ class MossCleanService : Service() {
                 tracks.autoBalance, null, null,
                 call = tracks.call, callOffsetUs = tracks.callOffsetUs, callMix = tracks.callMix,
                 voiceMutes = tracks.voiceMutes, gameMutes = tracks.gameMutes,
-                callMutes = tracks.callMutes,
+                callMutes = tracks.callMutes, gameGainAutomation = tracks.gameGainAutomation,
                 progress = { f ->
                     state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
                 })
@@ -232,7 +235,8 @@ object MossPreview {
                 val c = call?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
                 out[i] = MixMath.sample3(v, g, c,
                     MuteAutomation.gain(tracks.voiceMix, tracks.voiceMutes, atUs),
-                    MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs),
+                    MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs) *
+                        GainAutomation.gainAt(tracks.gameGainAutomation, atUs),
                     MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs),
                     tracks.masterMix) / 32767f
             }

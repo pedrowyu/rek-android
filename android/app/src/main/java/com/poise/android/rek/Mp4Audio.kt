@@ -61,6 +61,7 @@ object Mp4Audio {
              callMix: Float = 0.65f,
              voiceMutes: List<MuteInterval> = emptyList(), gameMutes: List<MuteInterval> = emptyList(),
              callMutes: List<MuteInterval> = emptyList(),
+             gameGainAutomation: List<GainPoint> = emptyList(),
              progress: (Float) -> Unit = {}): Float {
         require(target != null || targetFd != null)
         val audio = File(video.parentFile, video.name + ".aac.m4a")
@@ -84,7 +85,7 @@ object Mp4Audio {
                             voiceLevel = voiceMix * AudioMath.linear(applied)
                         }
                         encode(voice, game, callPcm, rate, audio, voiceLevel, gameMix, callMix, master, duckDb,
-                            voiceMutes, gameMutes, callMutes) { progress(it * 0.45f) }
+                            voiceMutes, gameMutes, callMutes, gameGainAutomation) { progress(it * 0.45f) }
                     } finally { callPcm?.close() }
                 } finally { game?.close() }
             } finally { voice?.close() }
@@ -99,6 +100,7 @@ object Mp4Audio {
                        voiceMutes: List<MuteInterval> = emptyList(),
                        gameMutes: List<MuteInterval> = emptyList(),
                        callMutes: List<MuteInterval> = emptyList(),
+                       gameGainAutomation: List<GainPoint> = emptyList(),
                        progress: (Float) -> Unit) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var writer: MediaMuxer? = null
@@ -120,6 +122,10 @@ object Mp4Audio {
             val voiceGate = MuteGate(voiceMutes, rate)
             val gameGate = MuteGate(gameMutes, rate)
             val callGate = MuteGate(callMutes, rate)
+            // Media-volume automation multiplies the game/combined channel only; a split
+            // call channel keeps its own level. Combined mode therefore also follows the
+            // phone volume for friends' voices, which the UI warns about.
+            val mediaGain = GainGate(gameGainAutomation, rate)
             var position = 0L
             var sentEos = false
             var receivedEos = false
@@ -140,7 +146,7 @@ object Mp4Audio {
                         for (j in 0 until n) {
                             val at = position + j
                             val vGain = if (voiceGate.mutedAt(at)) 0f else voiceMix
-                            val gGain = if (gameGate.mutedAt(at)) 0f else gameMix
+                            val gGain = if (gameGate.mutedAt(at)) 0f else gameMix * mediaGain.gainAt(at)
                             val cGain = if (callGate.mutedAt(at)) 0f else callMix
                             val v = voice?.at(at) ?: 0
                             val g = game?.at(at) ?: 0

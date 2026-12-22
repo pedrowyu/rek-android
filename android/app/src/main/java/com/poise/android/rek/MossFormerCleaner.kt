@@ -17,6 +17,23 @@ import kotlin.math.cos
  * last window end-aligned. Internal/game/call audio is never passed through here.
  */
 class MossFormerCleaner(modelFile: File) : AutoCloseable {
+    /** Timing/skip counters for the last clean()/cleanFile() run, shown after cleanup. */
+    data class Stats(val windows: Int = 0, val skippedSilent: Int = 0,
+                     val modelMs: Long = 0, val dspMs: Long = 0, val totalMs: Long = 0) {
+        fun summary(): String =
+            "MossFormer2: $windows windows ($skippedSilent silent skipped), model ${modelMs} ms, DSP ${dspMs} ms, total ${totalMs} ms"
+    }
+    var lastStats: Stats = Stats()
+        private set
+    private var statWindows = 0
+    private var statSkipped = 0
+    private var statModelNs = 0L
+    private var statDspNs = 0L
+    private fun resetStats() { statWindows = 0; statSkipped = 0; statModelNs = 0; statDspNs = 0 }
+    private fun finishStats(startedNs: Long) {
+        lastStats = Stats(statWindows, statSkipped, statModelNs / 1_000_000,
+            statDspNs / 1_000_000, (System.nanoTime() - startedNs) / 1_000_000)
+    }
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
 
@@ -32,15 +49,30 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
     }
 
     /** Cleans exactly one 4 s window ([MossFormerDsp.MODEL_SAMPLES] samples, 48 kHz mono). */
-    fun cleanWindow(samples: FloatArray): FloatArray {
+    fun cleanWindow(samples: FloatArray, valid: Int = samples.size): FloatArray {
         require(samples.size == MossFormerDsp.MODEL_SAMPLES)
+        statWindows++
+        // Silent windows skip the model entirely: solo recordings are full of pauses and
+        // each skipped 4 s window saves a full inference. The window is turned down 20 dB
+        // instead of zeroed, and the usual crossfade weights still apply, so joins with
+        // neighbouring cleaned windows stay smooth. Thresholds are conservative (peak and
+        // RMS both near silence) so quiet speech is never skipped.
+        if (isSilentWindow(samples, valid)) {
+            statSkipped++
+            return FloatArray(samples.size) { samples[it] * SILENT_GAIN }
+        }
+        val dspStart = System.nanoTime()
         val features = MossFormerDsp.features(samples)
         check(features.size == MossFormerDsp.MODEL_FRAMES * MossFormerDsp.FEATURES) {
             "features ${features.size}"
         }
         val shape = longArrayOf(1, MossFormerDsp.MODEL_FRAMES.toLong(), MossFormerDsp.FEATURES.toLong())
+        statDspNs += System.nanoTime() - dspStart
         OnnxTensor.createTensor(env, FloatBuffer.wrap(features), shape).use { tensor ->
+            val modelStart = System.nanoTime()
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
+                statModelNs += System.nanoTime() - modelStart
+                val dsp2Start = System.nanoTime()
                 @Suppress("UNCHECKED_CAST")
                 val mask3d = result[0].value as Array<Array<FloatArray>>
                 val mask = FloatArray(MossFormerDsp.MODEL_FRAMES * MossFormerDsp.BINS)
@@ -50,7 +82,9 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
                 val spec = MossFormerDsp.stft(samples)
                 check(spec.frames == MossFormerDsp.MODEL_FRAMES) { "stft frames ${spec.frames}" }
                 MossFormerDsp.applyMask(spec, mask)
-                return MossFormerDsp.istft(spec, samples.size)
+                val cleaned = MossFormerDsp.istft(spec, samples.size)
+                statDspNs += System.nanoTime() - dsp2Start
+                return cleaned
             }
         }
     }
@@ -62,6 +96,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
     fun clean(samples: FloatArray, cancel: AtomicBoolean = AtomicBoolean(false),
               progress: (Float) -> Unit = {}): FloatArray {
         if (samples.isEmpty()) return samples
+        resetStats(); val statsStart = System.nanoTime()
         val starts = windowStarts(samples.size)
         val out = FloatArray(samples.size)
         val weights = FloatArray(samples.size)
@@ -72,7 +107,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
                 val idx = start + i
                 samples[if (idx < samples.size) idx else maxOf(0, 2 * samples.size - 2 - idx)]
             }
-            val cleaned = cleanWindow(window)
+            val cleaned = cleanWindow(window, minOf(window.size, samples.size - start))
             for (i in cleaned.indices) {
                 val idx = start + i
                 if (idx >= samples.size) break
@@ -83,6 +118,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
             progress((index + 1).toFloat() / starts.size)
         }
         for (i in out.indices) if (weights[i] > 0f) out[i] /= weights[i]
+        finishStats(statsStart)
         return out
     }
 
@@ -92,6 +128,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
      */
     fun cleanFile(rawWav: File, outWav: File, cancel: AtomicBoolean,
                   progress: (Float) -> Unit = {}): Long {
+        resetStats(); val statsStart = System.nanoTime()
         val total = WavFiles.samples(rawWav)
         require(total > 0) { MossCleanService.ERR_EMPTY_VOICE_TRACK }
         val starts = windowStarts(total.toInt())
@@ -105,9 +142,9 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
                 starts.forEachIndexed { index, start ->
                     check(!cancel.get()) { "cancelled" }
                     val window = readWindow(input, start, total)
-                    val cleaned = cleanWindow(window)
-                    val isLast = index == starts.lastIndex
                     val valid = minOf(MossFormerDsp.MODEL_SAMPLES.toLong(), total - start).toInt()
+                    val cleaned = cleanWindow(window, valid)
+                    val isLast = index == starts.lastIndex
                     val acc = FloatArray(valid)
                     val accW = FloatArray(valid)
                     for (i in 0 until valid) {
@@ -139,6 +176,7 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
             }
         }
         check(written == total) { "wrote $written of $total" }
+        finishStats(statsStart)
         return written
     }
 
@@ -167,6 +205,35 @@ class MossFormerCleaner(modelFile: File) : AutoCloseable {
 
     companion object {
         const val INPUT_NAME = "fbanks"
+        /** Gain for skipped silent windows (-20 dB), matching the live gate floor. */
+        const val SILENT_GAIN = 0.1f
+        /**
+         * True only when the valid part is near silence: AC peak <= -50 dBFS and the
+         * loudest 10 ms block RMS <= -58 dBFS. Block RMS (not whole-window RMS) so a
+         * short quiet word in 4 s of pause can never be skipped; DC removed per block
+         * so offset/hum cannot block skipping forever. Reflected padding past [valid]
+         * is ignored.
+         */
+        fun isSilentWindow(samples: FloatArray, valid: Int = samples.size): Boolean {
+            val n = valid.coerceIn(0, samples.size)
+            if (n == 0) return true
+            val block = MossFormerDsp.RATE / 100
+            var i = 0
+            while (i < n) {
+                val end = minOf(n, i + block)
+                var mean = 0.0; var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE
+                for (j in i until end) { mean += samples[j]; if (samples[j] < lo) lo = samples[j]; if (samples[j] > hi) hi = samples[j] }
+                mean /= (end - i)
+                val peak = maxOf(hi - mean.toFloat(), mean.toFloat() - lo)
+                if (AudioMath.db(peak) > -50f) return false
+                var sum = 0.0
+                for (j in i until end) { val d = samples[j] - mean; sum += d * d }
+                val rms = kotlin.math.sqrt(sum / (end - i)).toFloat()
+                if (AudioMath.db(rms) > -58f) return false
+                i = end
+            }
+            return true
+        }
         /** Window hop: 3 s, leaving a 1 s crossfade overlap. */
         const val STEP = 3 * MossFormerDsp.RATE
         const val OVERLAP = MossFormerDsp.MODEL_SAMPLES - STEP
