@@ -73,10 +73,10 @@ class MicCapture(private val rate: Int, private val frameSize: Int, private val 
         echoStatus = if (!echoReduce) "off" else try {
             val a = if (name != "UNPROCESSED" && AcousticEchoCanceler.isAvailable())
                 AcousticEchoCanceler.create(r.audioSessionId)?.apply { enabled = true } else null
-            val n = if (name != "UNPROCESSED" && NoiseSuppressor.isAvailable())
-                NoiseSuppressor.create(r.audioSessionId)?.apply { enabled = true } else null
-            aec = a; ns = n
-            "AEC ${if (a?.enabled == true) "on" else "n/a"} · NS ${if (n?.enabled == true) "on" else "n/a"}"
+            // No NoiseSuppressor: it fights DeepFilter/GTCRN (beta2 denoise stopped
+            // working). AEC alone handles speaker bleed/echo.
+            aec = a; ns = null
+            "AEC ${if (a?.enabled == true) "on" else "n/a"}"
         } catch (e: Exception) { "unavailable" }
     }
     var preferredType: Int? = null

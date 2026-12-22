@@ -30,8 +30,8 @@ android {
         minSdk = 29  // Android 10+ required for AudioPlaybackCapture
         targetSdk = 34
         // Bump both for each release and tag it v<versionName>: the update check compares the tag
-        versionCode = 31
-        versionName = "1.1.0-beta2"
+        versionCode = 32
+        versionName = "1.1.0-beta3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

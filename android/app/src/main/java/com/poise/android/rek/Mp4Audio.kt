@@ -149,8 +149,8 @@ object Mp4Audio {
                         for (j in 0 until n) {
                             val at = position + j
                             val vGain = if (voiceGate.mutedAt(at)) 0f else voiceMix
-                            val gGain = if (gameGate.mutedAt(at)) 0f else gameMix * mediaGain.gainAt(at)
-                            val cGain = if (callGate.mutedAt(at)) 0f else callMix * callGain.gainAt(at)
+                            val gGain = if (gameGate.mutedAt(at)) 0f else (gameMix * mediaGain.gainAt(at)).coerceAtMost(1f)
+                            val cGain = if (callGate.mutedAt(at)) 0f else (callMix * callGain.gainAt(at)).coerceAtMost(1f)
                             val v = voice?.at(at) ?: 0
                             val g = game?.at(at) ?: 0
                             val c = call?.at(at) ?: 0

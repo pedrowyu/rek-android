@@ -164,12 +164,12 @@ class MicService : Service() {
         }
         /** Records one media-volume gain point on the recording timeline. */
         fun noteMediaGain(gain: Float) = synchronized(muteLock) {
-            currentMediaGain = gain.coerceIn(0f, 2f)
+            currentMediaGain = gain.coerceIn(0f, 1f)
             if (acceptingMuteEvents) gainTracker.set(currentMediaGain, timelineUs())
         }
         fun finishGainAutomation(): List<GainPoint> = synchronized(muteLock) { gainTracker.finish() }
         fun noteCallGain(gain: Float) = synchronized(muteLock) {
-            currentCallGain = gain.coerceIn(0f, 2f)
+            currentCallGain = gain.coerceIn(0f, 1f)
             if (acceptingMuteEvents) callGainTracker.set(currentCallGain, timelineUs())
         }
         fun finishCallGainAutomation(): List<GainPoint> = synchronized(muteLock) { callGainTracker.finish() }
@@ -430,7 +430,7 @@ class MicService : Service() {
                 // Align the GTCRN bypass VAD with the silence gate, so quiet speech
                 // between -50 and -40 dBFS is cleaned instead of bypassed at -20 dB.
                 denoiser?.silenceThresholdDb = -50f
-                denoiser?.residualGain = 0.12f // dry blend: less robotic, gate still kills pause hiss
+                denoiser?.residualGain = 0.04f // tiny dry blend only; 0.12 let audible noise back in (beta2)
                 rate = denoiser?.sampleRate ?: 48000
                 frameSize = denoiser?.frameSize ?: 480
                 delay = denoiser?.delaySamples ?: 0
@@ -617,7 +617,7 @@ class MicService : Service() {
                     note(when {
                         index <= 0 || muted -> 0f
                         refIndex <= 0 -> AudioMath.linear(db(index) - db(manager.getStreamMaxVolume(stream))).coerceIn(0f, 1f)
-                        else -> AudioMath.linear(db(index) - refDb).coerceIn(0f, 2f)
+                        else -> AudioMath.linear(db(index) - refDb).coerceIn(0f, 1f) // cap: raising phone volume past start must not amplify/clip
                     })
                 }
             }
@@ -875,7 +875,7 @@ class MicService : Service() {
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
                         offline?.silenceThresholdDb = -50f
-                        offline?.residualGain = 0.12f
+                        offline?.residualGain = 0.04f
                         try {
                             val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
                             val appOffset = micOffset * rate / 1_000_000L

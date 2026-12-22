@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0-beta3 (test)
+- Fix beta2 denoise regression: dry blend 12% -> 4%, adaptive gate floor rises 10x
+  slower and caps lower (it was gating quiet speech out), Android NoiseSuppressor
+  removed (AEC only; NS fought DeepFilter/GTCRN).
+- Fix duplicated/clipping game audio at high media volume: media/call follow gain
+  capped at 1.0 (never amplifies past the reference) and effective game/call mix
+  gain capped at 1.0 in the final mix.
+
 ## 1.1.0-beta2 (test, not validated on device)
 - Volume control modes in Volumes: Basic (phone media = game, call volume = split
   call friends, mixer hidden/disabled), Mix (mixer only), Advanced (media + call +

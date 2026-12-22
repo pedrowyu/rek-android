@@ -31,9 +31,9 @@ class SilenceGate(sampleRate: Int) {
     fun update(raw: FloatArray): SilenceGate {
         val level = AudioMath.db(AudioMath.rms(raw))
         if (level < noiseFloorDb + 3f) noiseFloorDb += (level - noiseFloorDb) * 0.02f
-        else noiseFloorDb += 0.002f // slow rise toward a noisier room
+        else noiseFloorDb += 0.0002f // very slow rise; beta2 rose 0.2 dB/s and gated quiet speech out
         noiseFloorDb = noiseFloorDb.coerceIn(-75f, -45f)
-        val openDb = maxOf(-50f, noiseFloorDb + 9f).coerceAtMost(-42f)
+        val openDb = maxOf(-50f, noiseFloorDb + 9f).coerceAtMost(-46f)
         val closeDb = openDb - 6f
         when {
             level >= openDb -> { open = true; hangLeft = hangSamples; speech = true }
