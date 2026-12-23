@@ -14,6 +14,12 @@ import kotlin.math.sqrt
  * window (periodic=false, center=false), 961 bins. The network predicts a real mask that
  * multiplies the STFT magnitude; phase comes from the noisy signal. No Android dependencies so
  * the math is unit-testable on the JVM.
+ *
+ * Performance (beta7): the hot path is Float with precomputed twiddle tables and an iterative
+ * mixed-radix FFT (1920 = 2^7*3*5, digit-reversed input, no allocation, no trig per butterfly).
+ * Scratch buffers live in a [ThreadLocal], so windows may be processed in parallel from several
+ * threads; all shared tables are immutable after init. The Double [fft] entry point is kept
+ * (same iterative algorithm in Double) for exactness checks.
  */
 object MossFormerDsp {
     const val RATE = 48000
@@ -30,14 +36,241 @@ object MossFormerDsp {
     fun frameCount(samples: Int): Int =
         if (samples < WINDOW) 0 else 1 + (samples - WINDOW) / HOP
 
-    private val hamming = DoubleArray(WINDOW) { 0.54 - 0.46 * cos(2 * PI * it / (WINDOW - 1)) }
+    private val hamming = FloatArray(WINDOW) { (0.54 - 0.46 * cos(2 * PI * it / (WINDOW - 1))).toFloat() }
+    private val hammingSq = FloatArray(WINDOW) { hamming[it] * hamming[it] }
 
-    // ---- FFT (mixed radix: 1920 = 2^7 * 3 * 5, handled by Bluestein-free naive DFT on factors) ----
+    // ---- Precomputed tables (immutable, shared across threads) ----
 
-    /** In-place complex FFT for any size via Cooley-Tukey factorization (2/3/5 and generic). */
+    // Twiddles W_N^j = exp(-2*pi*i*j/N) stored as cos(2*pi*j/N), sin(2*pi*j/N);
+    // forward uses -sin, inverse +sin.
+    private val cos1920 = FloatArray(WINDOW) { cos(2 * PI * it / WINDOW).toFloat() }
+    private val sin1920 = FloatArray(WINDOW) { sin(2 * PI * it / WINDOW).toFloat() }
+    private val cos1920D = DoubleArray(WINDOW) { cos(2 * PI * it / WINDOW) }
+    private val sin1920D = DoubleArray(WINDOW) { sin(2 * PI * it / WINDOW) }
+
+    /** FFT size of the fbank path: torchaudio round_to_power_of_two pads 1920 -> 2048. */
+    const val FBANK_FFT = 2048
+    const val FBANK_BINS = FBANK_FFT / 2 + 1
+
+    private val cos2048 = FloatArray(FBANK_FFT / 2) { cos(2 * PI * it / FBANK_FFT).toFloat() }
+    private val sin2048 = FloatArray(FBANK_FFT / 2) { sin(2 * PI * it / FBANK_FFT).toFloat() }
+    private val bitRev2048 = IntArray(FBANK_FFT) {
+        var r = 0; var v = it
+        repeat(11) { r = (r shl 1) or (v and 1); v = v shr 1 }
+        r
+    }
+
+    /**
+     * Mixed-radix digit reversal for 1920 with factor order 2,2,2,2,2,2,2,3,5 (outermost
+     * first, as in the old recursive Cooley-Tukey): input element n goes to perm1920[n] so the
+     * bottom-up stages below can run in place.
+     */
+    private val perm1920 = IntArray(WINDOW) { n ->
+        val radices = intArrayOf(2, 2, 2, 2, 2, 2, 2, 3, 5)
+        var rest = n
+        var pos = 0
+        var weight = WINDOW
+        for (r in radices) {
+            weight /= r
+            pos += (rest % r) * weight
+            rest /= r
+        }
+        pos
+    }
+
+    // Bottom-up stages: (radix, size). Sizes grow 5 -> 15 -> 30 -> ... -> 1920.
+    private val stageRadix = intArrayOf(5, 3, 2, 2, 2, 2, 2, 2, 2)
+    private val stageSize = intArrayOf(5, 15, 30, 60, 120, 240, 480, 960, 1920)
+
+    // Small DFT matrices for radix 3 and 5: entry [g*r+f] = exp(-2*pi*i*f*g/r), stored as
+    // cos / sin(2*pi*f*g/r) with the sign applied per direction, like the twiddle tables.
+    private fun dftMatrixCos(r: Int) =
+        FloatArray(r * r) { cos(2 * PI * (it / r) * (it % r) / r).toFloat() }
+    private fun dftMatrixSin(r: Int) =
+        FloatArray(r * r) { sin(2 * PI * (it / r) * (it % r) / r).toFloat() }
+    private val dft3Cos = dftMatrixCos(3); private val dft3Sin = dftMatrixSin(3)
+    private val dft5Cos = dftMatrixCos(5); private val dft5Sin = dftMatrixSin(5)
+    private fun dftMatrixCosD(r: Int) =
+        DoubleArray(r * r) { cos(2 * PI * (it / r) * (it % r) / r) }
+    private fun dftMatrixSinD(r: Int) =
+        DoubleArray(r * r) { sin(2 * PI * (it / r) * (it % r) / r) }
+    private val dft3CosD = dftMatrixCosD(3); private val dft3SinD = dftMatrixSinD(3)
+    private val dft5CosD = dftMatrixCosD(5); private val dft5SinD = dftMatrixSinD(5)
+
+    /** Reusable per-thread scratch; never shared between threads, so parallel windows are safe. */
+    private class Scratch {
+        val fftRe = FloatArray(WINDOW); val fftIm = FloatArray(WINDOW)
+        val fftReD = DoubleArray(WINDOW); val fftImD = DoubleArray(WINDOW)
+        val fbRe = FloatArray(FBANK_FFT); val fbIm = FloatArray(FBANK_FFT)
+        val power = FloatArray(FBANK_BINS)
+        val frame = FloatArray(WINDOW)
+        val tmpRe = FloatArray(5); val tmpIm = FloatArray(5)
+        val tmpReD = DoubleArray(5); val tmpImD = DoubleArray(5)
+        var logMel = FloatArray(0)
+        var delta = FloatArray(0)
+        var deltaDelta = FloatArray(0)
+        var olaOut = FloatArray(0)
+        var olaNorm = FloatArray(0)
+        fun ensureFeatures(n: Int) {
+            if (logMel.size < n) { logMel = FloatArray(n); delta = FloatArray(n); deltaDelta = FloatArray(n) }
+        }
+        fun ensureOla(n: Int) {
+            if (olaOut.size < n) { olaOut = FloatArray(n); olaNorm = FloatArray(n) }
+        }
+    }
+
+    private val scratch = object : ThreadLocal<Scratch>() {
+        override fun initialValue(): Scratch = Scratch()
+    }
+
+    // ---- FFT ----
+
+    /**
+     * In-place iterative mixed-radix FFT of size [WINDOW]. Input must already be in
+     * digit-reversed order ([perm1920]); output is in natural order. No allocation.
+     */
+    private fun fft1920Permuted(re: FloatArray, im: FloatArray, inverse: Boolean, s: Scratch) {
+        val sign = if (inverse) 1f else -1f
+        for (stage in stageRadix.indices) {
+            val r = stageRadix[stage]
+            val size = stageSize[stage]
+            val m = size / r
+            val twStep = WINDOW / size
+            if (r == 2) {
+                var base = 0
+                while (base < WINDOW) {
+                    for (k in 0 until m) {
+                        val i0 = base + k
+                        val i1 = i0 + m
+                        val t = k * twStep
+                        val wr = cos1920[t]; val wi = sign * sin1920[t]
+                        val vr = re[i1] * wr - im[i1] * wi
+                        val vi = re[i1] * wi + im[i1] * wr
+                        re[i1] = re[i0] - vr; im[i1] = im[i0] - vi
+                        re[i0] += vr; im[i0] += vi
+                    }
+                    base += size
+                }
+            } else {
+                val matCos = if (r == 3) dft3Cos else dft5Cos
+                val matSin = if (r == 3) dft3Sin else dft5Sin
+                val aRe = s.tmpRe; val aIm = s.tmpIm
+                var base = 0
+                while (base < WINDOW) {
+                    for (k in 0 until m) {
+                        for (f in 0 until r) {
+                            val idx = base + f * m + k
+                            val t = (f * k * twStep) % WINDOW
+                            val wr = cos1920[t]; val wi = sign * sin1920[t]
+                            aRe[f] = re[idx] * wr - im[idx] * wi
+                            aIm[f] = re[idx] * wi + im[idx] * wr
+                        }
+                        for (g in 0 until r) {
+                            var sr = 0f; var si = 0f
+                            val row = g * r
+                            for (f in 0 until r) {
+                                val wr = matCos[row + f]; val wi = sign * matSin[row + f]
+                                sr += aRe[f] * wr - aIm[f] * wi
+                                si += aRe[f] * wi + aIm[f] * wr
+                            }
+                            val idx = base + g * m + k
+                            re[idx] = sr; im[idx] = si
+                        }
+                    }
+                    base += size
+                }
+            }
+        }
+    }
+
+    /** Double twin of [fft1920Permuted], for the exact [fft] entry point. */
+    private fun fft1920PermutedD(re: DoubleArray, im: DoubleArray, inverse: Boolean, s: Scratch) {
+        val sign = if (inverse) 1.0 else -1.0
+        for (stage in stageRadix.indices) {
+            val r = stageRadix[stage]
+            val size = stageSize[stage]
+            val m = size / r
+            val twStep = WINDOW / size
+            if (r == 2) {
+                var base = 0
+                while (base < WINDOW) {
+                    for (k in 0 until m) {
+                        val i0 = base + k
+                        val i1 = i0 + m
+                        val t = k * twStep
+                        val wr = cos1920D[t]; val wi = sign * sin1920D[t]
+                        val vr = re[i1] * wr - im[i1] * wi
+                        val vi = re[i1] * wi + im[i1] * wr
+                        re[i1] = re[i0] - vr; im[i1] = im[i0] - vi
+                        re[i0] += vr; im[i0] += vi
+                    }
+                    base += size
+                }
+            } else {
+                val matCos = if (r == 3) dft3CosD else dft5CosD
+                val matSin = if (r == 3) dft3SinD else dft5SinD
+                val aRe = s.tmpReD; val aIm = s.tmpImD
+                var base = 0
+                while (base < WINDOW) {
+                    for (k in 0 until m) {
+                        for (f in 0 until r) {
+                            val idx = base + f * m + k
+                            val t = (f * k * twStep) % WINDOW
+                            val wr = cos1920D[t]; val wi = sign * sin1920D[t]
+                            aRe[f] = re[idx] * wr - im[idx] * wi
+                            aIm[f] = re[idx] * wi + im[idx] * wr
+                        }
+                        for (g in 0 until r) {
+                            var sr = 0.0; var si = 0.0
+                            val row = g * r
+                            for (f in 0 until r) {
+                                val wr = matCos[row + f]; val wi = sign * matSin[row + f]
+                                sr += aRe[f] * wr - aIm[f] * wi
+                                si += aRe[f] * wi + aIm[f] * wr
+                            }
+                            val idx = base + g * m + k
+                            re[idx] = sr; im[idx] = si
+                        }
+                    }
+                    base += size
+                }
+            }
+        }
+    }
+
+    /** In-place complex FFT, natural order in and out. Fast path for size [WINDOW]. */
+    fun fft(re: FloatArray, im: FloatArray, inverse: Boolean) {
+        require(im.size == re.size)
+        if (re.size == WINDOW) {
+            val s = scratch.get()
+            for (i in 0 until WINDOW) { s.fftRe[perm1920[i]] = re[i]; s.fftIm[perm1920[i]] = im[i] }
+            fft1920Permuted(s.fftRe, s.fftIm, inverse, s)
+            s.fftRe.copyInto(re); s.fftIm.copyInto(im)
+        } else {
+            // Generic fallback (not used by the model path): widen to Double.
+            val rd = DoubleArray(re.size) { re[it].toDouble() }
+            val id = DoubleArray(im.size) { im[it].toDouble() }
+            fft(rd, id, inverse)
+            for (i in re.indices) { re[i] = rd[i].toFloat(); im[i] = id[i].toFloat() }
+        }
+    }
+
+    /** In-place complex FFT in Double, natural order in and out. Fast path for size [WINDOW]. */
     fun fft(re: DoubleArray, im: DoubleArray, inverse: Boolean) {
+        require(im.size == re.size)
+        if (re.size == WINDOW) {
+            val s = scratch.get()
+            for (i in 0 until WINDOW) { s.fftReD[perm1920[i]] = re[i]; s.fftImD[perm1920[i]] = im[i] }
+            fft1920PermutedD(s.fftReD, s.fftImD, inverse, s)
+            s.fftReD.copyInto(re); s.fftImD.copyInto(im)
+        } else {
+            fftGeneric(re, im, inverse)
+        }
+    }
+
+    /** Recursive Cooley-Tukey for arbitrary sizes (fallback only; 1920 never lands here). */
+    private fun fftGeneric(re: DoubleArray, im: DoubleArray, inverse: Boolean) {
         val n = re.size
-        require(im.size == n)
         if (n == 1) return
         val factor = when {
             n % 2 == 0 -> 2
@@ -45,7 +278,7 @@ object MossFormerDsp {
             n % 5 == 0 -> 5
             else -> n
         }
-        if (factor == n) { // prime size: naive DFT (does not happen for 1920)
+        if (factor == n) { // prime size: naive DFT
             val outRe = DoubleArray(n); val outIm = DoubleArray(n)
             for (k in 0 until n) {
                 var sr = 0.0; var si = 0.0
@@ -67,7 +300,7 @@ object MossFormerDsp {
             subRe[f][i] = re[i * factor + f]
             subIm[f][i] = im[i * factor + f]
         }
-        for (f in 0 until factor) fft(subRe[f], subIm[f], inverse)
+        for (f in 0 until factor) fftGeneric(subRe[f], subIm[f], inverse)
         val sign = if (inverse) 1.0 else -1.0
         for (k in 0 until n) {
             val km = k % m
@@ -82,61 +315,68 @@ object MossFormerDsp {
         }
     }
 
-    /** Iterative radix-2 FFT for the 2048-point fbank path (no per-call allocation). */
-    fun fftPow2(re: DoubleArray, im: DoubleArray) {
-        val n = re.size
-        var j = 0
-        for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-            j = j xor bit
-            if (i < j) {
-                var tmp = re[i]; re[i] = re[j]; re[j] = tmp
-                tmp = im[i]; im[i] = im[j]; im[j] = tmp
-            }
-        }
+    /**
+     * Iterative radix-2 FFT for the 2048-point fbank path. Input must already be in
+     * bit-reversed order ([bitRev2048]); output is in natural order. No allocation.
+     */
+    private fun fft2048Permuted(re: FloatArray, im: FloatArray) {
         var len = 2
-        while (len <= n) {
-            val ang = -2 * PI / len
-            val wr = cos(ang); val wi = sin(ang)
-            var i = 0
-            while (i < n) {
-                var cwr = 1.0; var cwi = 0.0
-                for (k in 0 until len / 2) {
-                    val ur = re[i + k]; val ui = im[i + k]
-                    val vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi
-                    val vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr
-                    re[i + k] = ur + vr; im[i + k] = ui + vi
-                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
-                    val nextWr = cwr * wr - cwi * wi
-                    cwi = cwr * wi + cwi * wr
-                    cwr = nextWr
+        while (len <= FBANK_FFT) {
+            val m = len / 2
+            val twStep = FBANK_FFT / len
+            var base = 0
+            while (base < FBANK_FFT) {
+                for (k in 0 until m) {
+                    val i0 = base + k
+                    val i1 = i0 + m
+                    val t = k * twStep
+                    val wr = cos2048[t]; val wi = -sin2048[t]
+                    val vr = re[i1] * wr - im[i1] * wi
+                    val vi = re[i1] * wi + im[i1] * wr
+                    re[i1] = re[i0] - vr; im[i1] = im[i0] - vi
+                    re[i0] += vr; im[i0] += vi
                 }
-                i += len
+                base += len
             }
             len = len shl 1
         }
     }
 
+    /** Forward radix-2 FFT of size [FBANK_FFT], natural order in and out. */
+    fun fftPow2(re: FloatArray, im: FloatArray) {
+        require(re.size == FBANK_FFT && im.size == FBANK_FFT)
+        val s = scratch.get()
+        for (i in 0 until FBANK_FFT) { s.fbRe[bitRev2048[i]] = re[i]; s.fbIm[bitRev2048[i]] = im[i] }
+        fft2048Permuted(s.fbRe, s.fbIm)
+        s.fbRe.copyInto(re); s.fbIm.copyInto(im)
+    }
+
     // ---- STFT / iSTFT (center=false: frame t covers [t*HOP, t*HOP+WINDOW), zero-padded tail) ----
 
     class Spectrum(val frames: Int) {
-        val re = Array(frames) { DoubleArray(BINS) }
-        val im = Array(frames) { DoubleArray(BINS) }
+        val re = Array(frames) { FloatArray(BINS) }
+        val im = Array(frames) { FloatArray(BINS) }
     }
 
     fun stft(samples: FloatArray, scale: Double = 32768.0): Spectrum {
         val frames = frameCount(samples.size)
         val spec = Spectrum(frames)
-        val re = DoubleArray(WINDOW); val im = DoubleArray(WINDOW)
+        val s = scratch.get()
+        val re = s.fftRe; val im = s.fftIm
+        val scaleF = scale.toFloat()
         for (t in 0 until frames) {
             val start = t * HOP
-            for (i in 0 until WINDOW) {
-                val idx = start + i
-                re[i] = if (idx < samples.size) samples[idx] * scale * hamming[i] else 0.0
-                im[i] = 0.0
+            val available = minOf(WINDOW, samples.size - start)
+            for (i in 0 until available) {
+                val p = perm1920[i]
+                re[p] = samples[start + i] * scaleF * hamming[i]
+                im[p] = 0f
             }
-            fft(re, im, inverse = false)
+            for (i in available until WINDOW) {
+                val p = perm1920[i]
+                re[p] = 0f; im[p] = 0f
+            }
+            fft1920Permuted(re, im, inverse = false, s)
             re.copyInto(spec.re[t], 0, 0, BINS)
             im.copyInto(spec.im[t], 0, 0, BINS)
         }
@@ -145,26 +385,35 @@ object MossFormerDsp {
 
     /** Overlap-add inverse of [stft]; returns exactly [length] samples, divided by [scale]. */
     fun istft(spec: Spectrum, length: Int, scale: Double = 32768.0): FloatArray {
-        val out = DoubleArray(length)
-        val norm = DoubleArray(length)
-        val re = DoubleArray(WINDOW); val im = DoubleArray(WINDOW)
+        val s = scratch.get()
+        s.ensureOla(length)
+        val out = s.olaOut; val norm = s.olaNorm
+        out.fill(0f, 0, length); norm.fill(0f, 0, length)
+        val re = s.fftRe; val im = s.fftIm
+        val invWindow = 1f / WINDOW
         for (t in 0 until spec.frames) {
-            for (k in 0 until BINS) { re[k] = spec.re[t][k]; im[k] = spec.im[t][k] }
-            for (k in BINS until WINDOW) { // conjugate symmetry
-                re[k] = spec.re[t][WINDOW - k]
-                im[k] = -spec.im[t][WINDOW - k]
+            val specRe = spec.re[t]; val specIm = spec.im[t]
+            for (k in 0 until BINS) {
+                val p = perm1920[k]
+                re[p] = specRe[k]; im[p] = specIm[k]
             }
-            fft(re, im, inverse = true)
+            for (k in BINS until WINDOW) { // conjugate symmetry
+                val p = perm1920[k]
+                re[p] = specRe[WINDOW - k]
+                im[p] = -specIm[WINDOW - k]
+            }
+            fft1920Permuted(re, im, inverse = true, s)
             val start = t * HOP
-            for (i in 0 until WINDOW) {
+            val count = minOf(WINDOW, length - start)
+            for (i in 0 until count) {
                 val idx = start + i
-                if (idx >= length) break
-                out[idx] += re[i] / WINDOW * hamming[i]
-                norm[idx] += hamming[i] * hamming[i]
+                out[idx] += re[i] * invWindow * hamming[i]
+                norm[idx] += hammingSq[i]
             }
         }
+        val invScale = (1.0 / scale).toFloat()
         return FloatArray(length) { i ->
-            if (norm[i] > 1e-8) (out[i] / norm[i] / scale).toFloat() else 0f
+            if (norm[i] > 1e-8f) out[i] / norm[i] * invScale else 0f
         }
     }
 
@@ -173,10 +422,11 @@ object MossFormerDsp {
         require(mask.size >= spec.frames * BINS)
         for (t in 0 until spec.frames) {
             val base = t * BINS
+            val specRe = spec.re[t]; val specIm = spec.im[t]
             for (k in 0 until BINS) {
-                val m = mask[base + k].toDouble()
-                spec.re[t][k] *= m
-                spec.im[t][k] *= m
+                val m = mask[base + k]
+                specRe[k] *= m
+                specIm[k] *= m
             }
         }
     }
@@ -184,31 +434,43 @@ object MossFormerDsp {
     // ---- Kaldi fbank ----
 
     private fun melScale(freq: Double) = 1127.0 * ln(1.0 + freq / 700.0)
-    private fun invMelScale(mel: Double) = 700.0 * (kotlin.math.exp(mel / 1127.0) - 1.0)
-
-    /** FFT size of the fbank path: torchaudio round_to_power_of_two pads 1920 -> 2048. */
-    const val FBANK_FFT = 2048
-    const val FBANK_BINS = FBANK_FFT / 2 + 1
 
     /**
-     * Triangular mel filterbank [MEL_BINS][FBANK_BINS], torchaudio get_mel_banks style:
-     * triangles in the mel domain over FFT bins 0..1023 (last column zero), peak 1, no norm.
+     * Sparse triangular mel filterbank, torchaudio get_mel_banks style: triangles in the mel
+     * domain over FFT bins 0..1023 (last column zero), peak 1, no norm. Each filter keeps only
+     * its non-zero span [melStart, melEnd] with the weights for that span.
      */
-    val melFilters: Array<DoubleArray> by lazy {
+    private val melStart: IntArray
+    private val melEnd: IntArray
+    private val melWeights: Array<FloatArray>
+
+    init {
         val lowMel = melScale(20.0)
         val highMel = melScale(RATE / 2.0)
         val melDelta = (highMel - lowMel) / (MEL_BINS + 1)
         val binWidth = RATE.toDouble() / FBANK_FFT
-        Array(MEL_BINS) { m ->
+        melStart = IntArray(MEL_BINS)
+        melEnd = IntArray(MEL_BINS)
+        melWeights = Array(MEL_BINS) { m ->
             val left = lowMel + m * melDelta
             val center = lowMel + (m + 1) * melDelta
             val right = lowMel + (m + 2) * melDelta
-            DoubleArray(FBANK_BINS) { k ->
+            var start = -1
+            var end = -1
+            val dense = DoubleArray(FBANK_BINS) { k ->
                 if (k >= FBANK_FFT / 2) 0.0 else {
                     val mel = melScale(binWidth * k)
                     max(0.0, minOf((mel - left) / (center - left), (right - mel) / (right - center)))
                 }
             }
+            for (k in dense.indices) if (dense[k] != 0.0) {
+                if (start < 0) start = k
+                end = k
+            }
+            if (start < 0) { start = 0; end = -1 }
+            melStart[m] = start
+            melEnd[m] = end
+            FloatArray(maxOf(0, end - start + 1)) { dense[start + it].toFloat() }
         }
     }
 
@@ -220,52 +482,80 @@ object MossFormerDsp {
      */
     fun features(samples: FloatArray, seed: Long = 42L): FloatArray {
         val frames = frameCount(samples.size)
-        val logMel = Array(frames) { DoubleArray(MEL_BINS) }
+        val s = scratch.get()
+        s.ensureFeatures(frames * MEL_BINS)
+        val logMel = s.logMel
         val random = java.util.Random(seed)
-        val frame = DoubleArray(WINDOW)
-        val re = DoubleArray(FBANK_FFT); val im = DoubleArray(FBANK_FFT)
+        val frame = s.frame
+        val re = s.fbRe; val im = s.fbIm
+        val power = s.power
         for (t in 0 until frames) {
             val start = t * HOP
+            val available = minOf(WINDOW, samples.size - start)
             var mean = 0.0
-            for (i in 0 until WINDOW) {
-                val idx = start + i
-                val v = (if (idx < samples.size) samples[idx] * 32768.0 else 0.0) + random.nextGaussian()
-                frame[i] = v
+            for (i in 0 until available) {
+                val v = samples[start + i] * 32768.0 + random.nextGaussian()
+                frame[i] = v.toFloat()
                 mean += v
             }
-            mean /= WINDOW
-            var prev = frame[0] - mean
-            for (i in 0 until WINDOW) {
-                val v = frame[i] - mean
-                val emphasized = if (i == 0) v - 0.97 * v else v - 0.97 * prev
-                prev = v
-                re[i] = emphasized * hamming[i]
-                im[i] = 0.0
+            for (i in available until WINDOW) {
+                val v = random.nextGaussian()
+                frame[i] = v.toFloat()
+                mean += v
             }
-            for (i in WINDOW until FBANK_FFT) { re[i] = 0.0; im[i] = 0.0 }
-            fftPow2(re, im)
+            val meanF = (mean / WINDOW).toFloat()
+            var prev = frame[0] - meanF
+            for (i in 0 until WINDOW) {
+                val v = frame[i] - meanF
+                val emphasized = if (i == 0) v - 0.97f * v else v - 0.97f * prev
+                prev = v
+                val p = bitRev2048[i]
+                re[p] = emphasized * hamming[i]
+                im[p] = 0f
+            }
+            for (i in WINDOW until FBANK_FFT) {
+                val p = bitRev2048[i]
+                re[p] = 0f; im[p] = 0f
+            }
+            fft2048Permuted(re, im)
+            for (k in 0 until FBANK_BINS) power[k] = re[k] * re[k] + im[k] * im[k]
+            val base = t * MEL_BINS
             for (m in 0 until MEL_BINS) {
-                var energy = 0.0
-                val filter = melFilters[m]
-                for (k in 0 until FBANK_BINS) {
-                    val w = filter[k]
-                    if (w != 0.0) energy += w * (re[k] * re[k] + im[k] * im[k])
-                }
-                logMel[t][m] = ln(max(energy, 1.1920929e-7))
+                var energy = 0f
+                val weights = melWeights[m]
+                var k = melStart[m]
+                for (w in weights) energy += w * power[k++]
+                logMel[base + m] = ln(max(energy, 1.1920929e-7f))
             }
         }
-        val delta = deltas(logMel)
-        val deltaDelta = deltas(delta)
+        deltasFlat(logMel, s.delta, frames, MEL_BINS)
+        deltasFlat(s.delta, s.deltaDelta, frames, MEL_BINS)
         val out = FloatArray(frames * FEATURES)
         for (t in 0 until frames) {
-            val base = t * FEATURES
-            for (m in 0 until MEL_BINS) {
-                out[base + m] = logMel[t][m].toFloat()
-                out[base + MEL_BINS + m] = delta[t][m].toFloat()
-                out[base + 2 * MEL_BINS + m] = deltaDelta[t][m].toFloat()
-            }
+            val src = t * MEL_BINS
+            val dst = t * FEATURES
+            logMel.copyInto(out, dst, src, src + MEL_BINS)
+            s.delta.copyInto(out, dst + MEL_BINS, src, src + MEL_BINS)
+            s.deltaDelta.copyInto(out, dst + 2 * MEL_BINS, src, src + MEL_BINS)
         }
         return out
+    }
+
+    /** torchaudio compute_deltas with win_length=5 on a flat [frames][dims] array, no allocation. */
+    private fun deltasFlat(x: FloatArray, out: FloatArray, frames: Int, dims: Int) {
+        if (frames == 0) return
+        val invDenom = 1f / 10f // 2 * (1^2 + 2^2)
+        for (t in 0 until frames) {
+            val plus1 = minOf(t + 1, frames - 1) * dims
+            val minus1 = maxOf(t - 1, 0) * dims
+            val plus2 = minOf(t + 2, frames - 1) * dims
+            val minus2 = maxOf(t - 2, 0) * dims
+            val base = t * dims
+            for (d in 0 until dims) {
+                out[base + d] = ((x[plus1 + d] - x[minus1 + d]) +
+                    2f * (x[plus2 + d] - x[minus2 + d])) * invDenom
+            }
+        }
     }
 
     /** torchaudio compute_deltas with win_length=5: slope over ±2 frames, edge replication. */

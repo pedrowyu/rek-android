@@ -1,5 +1,6 @@
 package com.poise.android.rek
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,7 +33,14 @@ class MossCleanService : Service() {
         val phase: String = "",
         val progress: Float? = null,
         val doneGalleryUri: String? = null,
-        val error: String? = null
+        val error: String? = null,
+        /** MossFormer2 timing/skip summary of the last cleanup, for diagnosis. */
+        val detail: String? = null,
+        /** Estimated seconds left in the clean phase, from non-skipped windows. */
+        val etaSeconds: Long? = null,
+        /** Model windows done/total in the clean phase (0 until the scan runs). */
+        val cleanWindowsDone: Int = 0,
+        val cleanWindowsTotal: Int = 0
     )
 
     companion object {
@@ -59,6 +67,29 @@ class MossCleanService : Service() {
 
         fun cancel() { cancelFlag.set(true) }
         fun clearResult() { if (!state.value.running) state.value = State() }
+
+        /**
+         * Effective wall ms per model window on this phone, measured from the last
+         * cleanup (parallel lanes included) and persisted for the pre-start estimate.
+         * The default is a rough guess until the first cleanup measures the real rate.
+         */
+        fun msPerWindow(context: Context): Long =
+            context.getSharedPreferences("rek_moss", Context.MODE_PRIVATE)
+                .getLong("ms_per_window", DEFAULT_MS_PER_WINDOW)
+
+        fun recordMsPerWindow(context: Context, measuredMs: Long) {
+            val prefs = context.getSharedPreferences("rek_moss", Context.MODE_PRIVATE)
+            val previous = prefs.getLong("ms_per_window", 0L)
+            // Smooth so one hot/short run does not swing the estimate wildly.
+            val value = if (previous > 0) (previous + measuredMs) / 2 else measuredMs
+            prefs.edit().putLong("ms_per_window", value.coerceIn(200L, 20_000L)).apply()
+        }
+
+        const val DEFAULT_MS_PER_WINDOW = 2_000L
+
+        /** Two ONNX sessions may duplicate ~94 MB of weights: not on low-RAM phones. */
+        fun allowParallel(context: Context): Boolean =
+            !(context.getSystemService(ActivityManager::class.java)?.isLowRamDevice ?: false)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,17 +135,56 @@ class MossCleanService : Service() {
             state.value = state.value.copy(phase = "copy", progress = 0.01f)
             copySource(videoUri, videoFile, sourceCopy)
             state.value = state.value.copy(phase = "clean", progress = 0.02f)
-            MossFormerCleaner(MossFormerModel.file(this)).use { cleaner ->
-                cleaner.cleanFile(tracks.rawVoice, cleanedRaw, cancelFlag) { f ->
-                    state.value = state.value.copy(phase = "clean", progress = 0.02f + f * 0.76f)
+            // beta5: remove speaker bleed from the voice track first, using the recorded
+            // internal/call tracks as exact reference. MossFormer2 cannot remove the
+            // video/game leaking through the mic (it is not noise); without this the
+            // remix carried that audio twice, delayed through the room.
+            val bleedRefs = listOfNotNull(
+                tracks.internal?.let { BleedCanceller.Ref(it, tracks.internalOffsetUs) },
+                tracks.call?.let { BleedCanceller.Ref(it, tracks.callOffsetUs) })
+            val voiceForMoss = if (bleedRefs.isEmpty()) tracks.rawVoice else {
+                val noBleed = File(work, "${tracks.id}_voice_nobleed.wav")
+                val bleed = runCatching {
+                    BleedCanceller.cancelFile(tracks.rawVoice, tracks.micOffsetUs, bleedRefs,
+                        tracks.rate, noBleed, cancelFlag)
+                }.getOrNull()
+                if (bleed != null) state.value = state.value.copy(detail = bleed.summary())
+                if (bleed?.applied == true) noBleed else { noBleed.delete(); tracks.rawVoice }
+            }
+            // Classify windows first (one extra read of the voice WAV, cheap next to
+            // inference): the estimate and the during-clean ETA count only windows
+            // that will actually run the model, not pauses/noise-only stretches.
+            val plan = runCatching { MossFormerCleaner.scanPlan(voiceForMoss) }.getOrNull()
+            if (plan != null) {
+                state.value = state.value.copy(phase = "clean",
+                    etaSeconds = plan.estimateMs(msPerWindow(this)) / 1000,
+                    cleanWindowsDone = 0, cleanWindowsTotal = plan.modelWindows)
+            }
+            MossFormerCleaner(MossFormerModel.file(this), parallel = allowParallel(this)).use { cleaner ->
+                cleaner.cleanFile(voiceForMoss, cleanedRaw, cancelFlag, plan = plan,
+                    progress = { f ->
+                        state.value = state.value.copy(phase = "clean", progress = 0.02f + f * 0.76f)
+                    },
+                    onProgress = { p ->
+                        state.value = state.value.copy(
+                            cleanWindowsDone = p.modelDone,
+                            cleanWindowsTotal = p.modelTotal ?: state.value.cleanWindowsTotal,
+                            // Keep the pre-start estimate until the measured rate is ready.
+                            etaSeconds = p.etaSeconds ?: state.value.etaSeconds)
+                    })
+                val stats = cleaner.lastStats
+                if (stats.modelWindows > 0) {
+                    recordMsPerWindow(this, stats.totalMs / stats.modelWindows)
                 }
+                state.value = state.value.copy(etaSeconds = null,
+                    detail = listOfNotNull(state.value.detail, stats.summary()).joinToString(" | "))
             }
             check(!cancelFlag.get()) { ERR_CANCELLED }
             state.value = state.value.copy(phase = "level", progress = 0.8f)
             // Same gain/AGC/limiter chain the treated track got, minus the live denoiser:
             // MossFormer2 replaces it on the raw voice instead of stacking on top of it.
             WavFiles.processVoice(cleanedRaw, cleanedTreated, tracks.rate, 480, null,
-                tracks.gainDb, tracks.agc)
+                tracks.gainDb, tracks.agc, postGate = true, gateIntensity = GateIntensity.from(tracks.gateMode))
             state.value = state.value.copy(phase = "remix", progress = 0.84f)
             // Split recordings remix game + call untouched at their saved levels; the
             // cleanup still processes only the microphone track.
@@ -124,7 +194,7 @@ class MossCleanService : Service() {
                 tracks.autoBalance, null, null,
                 call = tracks.call, callOffsetUs = tracks.callOffsetUs, callMix = tracks.callMix,
                 voiceMutes = tracks.voiceMutes, gameMutes = tracks.gameMutes,
-                callMutes = tracks.callMutes,
+                callMutes = tracks.callMutes, gameGainAutomation = tracks.gameGainAutomation, callGainAutomation = tracks.callGainAutomation,
                 progress = { f ->
                     state.value = state.value.copy(phase = "remix", progress = 0.84f + f * 0.15f)
                 })
@@ -134,6 +204,7 @@ class MossCleanService : Service() {
                 RecordingTracksStore.galleryName(tracks.id, "_limpo"))
         } finally {
             sourceCopy.delete(); cleanedRaw.delete(); cleanedTreated.delete(); output.delete()
+            File(work, "${tracks.id}_voice_nobleed.wav").delete()
         }
     }
 
@@ -180,8 +251,21 @@ object MossPreview {
         val rate = tracks.rate
         val segmentSamples = 15 * rate
         val start = bestSegmentStart(tracks.rawVoice, rate, segmentSamples)
-        val rawSegment = readPcm(tracks.rawVoice, start, segmentSamples)
-        val cleanedVoice = MossFormerCleaner(MossFormerModel.file(context)).use { it.clean(rawSegment, cancel) }
+        // Preview must match the real cleanup: bleed-cancelled voice into MossFormer2.
+        val bleedRefs = listOfNotNull(
+            tracks.internal?.let { BleedCanceller.Ref(it, tracks.internalOffsetUs) },
+            tracks.call?.let { BleedCanceller.Ref(it, tracks.callOffsetUs) })
+        val previewDir = File(context.cacheDir, "moss-preview").apply { mkdirs() }
+        val noBleed = File(previewDir, "preview_nobleed.wav")
+        val voiceSource = if (bleedRefs.isEmpty()) tracks.rawVoice else {
+            val bleed = runCatching {
+                BleedCanceller.cancelFile(tracks.rawVoice, tracks.micOffsetUs, bleedRefs, rate, noBleed, cancel)
+            }.getOrNull()
+            if (bleed?.applied == true) noBleed else tracks.rawVoice
+        }
+        val rawSegment = readPcm(voiceSource, start, segmentSamples)
+        val cleanedVoice = MossFormerCleaner(MossFormerModel.file(context),
+            parallel = MossCleanService.allowParallel(context)).use { it.clean(rawSegment, cancel) }
         val cleanedLeveled = level(cleanedVoice, tracks)
         val originalVoice = tracks.treatedVoice
             ?.let { readPcm(it, start, segmentSamples) }
@@ -209,12 +293,16 @@ object MossPreview {
     }
 
     private fun level(samples: FloatArray, tracks: RecordingTracks): FloatArray {
-        val gain = MicGain(tracks.gainDb, tracks.agc, tracks.rate)
+        // Same post-Moss silence gate as the full cleanup (beta5 anti-hiss).
+        val gain = MicGain(tracks.gainDb, tracks.agc, tracks.rate, gateFloorDb = -28f)
+        val gate = SilenceGate(tracks.rate)
+        val precision = PrecisionNoiseGate(tracks.rate, GateIntensity.from(tracks.gateMode))
         val out = FloatArray(samples.size)
         var pos = 0
         while (pos < samples.size) {
             val n = minOf(480, samples.size - pos)
-            val processed = gain.process(samples.copyOfRange(pos, pos + n))
+            val frame = samples.copyOfRange(pos, pos + n)
+            val processed = gain.process(precision.process(frame), gate.update(frame))
             processed.copyInto(out, pos)
             pos += n
         }
@@ -232,8 +320,9 @@ object MossPreview {
                 val c = call?.getOrNull(i)?.let { (it * 32767f).toInt() } ?: 0
                 out[i] = MixMath.sample3(v, g, c,
                     MuteAutomation.gain(tracks.voiceMix, tracks.voiceMutes, atUs),
-                    MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs),
-                    MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs),
+                    MuteAutomation.gain(tracks.gameMix, tracks.gameMutes, atUs) *
+                        GainAutomation.gainAt(tracks.gameGainAutomation, atUs),
+                    MuteAutomation.gain(tracks.callMix, tracks.callMutes, atUs) * GainAutomation.gainAt(tracks.callGainAutomation, atUs),
                     tracks.masterMix) / 32767f
             }
             writer.write(out)

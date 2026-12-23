@@ -76,10 +76,18 @@ class RekActivity : ComponentActivity() {
     private var masterMix by mutableStateOf(1f)
     private var duck by mutableStateOf(6f)
     private var autoBalance by mutableStateOf(true)
+    private var controlMode by mutableStateOf("MIX")
+    private var echoReduce by mutableStateOf(false)
+    private var micNoFx by mutableStateOf(false)
+    private var micPriority by mutableStateOf("SOLO")
     private var source by mutableStateOf("MIC")
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
     private var model by mutableStateOf("Off")
+    private var gateMode by mutableStateOf("STANDARD")
+    private var denoiseIntensity by mutableStateOf(100f)
+    private var monitorEnabled by mutableStateOf(false)
+    private var monitorVolume by mutableStateOf(0.5f)
     private var autoGallery by mutableStateOf(true)
     private var useShizuku by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
@@ -116,29 +124,38 @@ class RekActivity : ComponentActivity() {
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
         autoBalance = p.getBoolean("autoBalance", true)
-        source = p.getString("source", "MIC")?.takeIf { it in MicSources.SAFE } ?: "MIC"
+        echoReduce = false // 2.0: opcao removida da aba
+        micNoFx = false // beta15 experimental worsened call; beta16 dual replaces it
+        micPriority = runCatching { p.getString("micPriority", "SOLO") }.getOrDefault("SOLO")?.takeIf { it in listOf("SOLO","CALL") } ?: "SOLO" // beta17: saved AUTO -> Solo
+        controlMode = p.getString("controlMode", null) ?: if (p.getBoolean("followMediaVolume", false)) "ADVANCED" else "MIX"
+        source = p.getString("source", "MIC")?.takeIf { it in MicSources.ALL } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
+        gateMode = p.getString("gateMode", "STANDARD")?.takeIf { it in listOf("OFF", "LIGHT", "STANDARD", "STRONG") } ?: "STANDARD"
+        // beta8 crash guard: never let a prefs type mismatch kill startup
+        denoiseIntensity = runCatching { p.getFloat("denoiseIntensity", 100f) }.getOrDefault(100f).let { if (it.isFinite()) it.coerceIn(0f, 100f) else 100f }
+        monitorEnabled = false // beta9: monitoring never auto-starts; Pedro enables it in settings
+        monitorVolume = runCatching { p.getFloat("monitorVolume", 0.5f) }.getOrDefault(0.5f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f }
         autoGallery = p.getBoolean("autoGallery", true)
         useShizuku = p.getBoolean("shizuku", false)
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance)
-            .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model)
+            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putString("controlMode", controlMode).putBoolean("echoReduce", echoReduce).putBoolean("micNoFx", micNoFx).putString("micPriority", micPriority)
+            .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model).putString("gateMode", gateMode).putFloat("denoiseIntensity", denoiseIntensity).putBoolean("monitorEnabled", monitorEnabled).putFloat("monitorVolume", monitorVolume)
             .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        loadSettings()
-        ShizukuBridge.init()
+        runCatching { loadSettings() }
+        runCatching { ShizukuBridge.init() }
         window.statusBarColor = android.graphics.Color.BLACK
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
-            var tab by rememberSaveable { mutableIntStateOf(0) }
+            var tab by remember { mutableIntStateOf(0) } // beta9: never restore saved tab on startup
             MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Sky, onPrimary = Color.Black, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
@@ -287,7 +304,8 @@ class RekActivity : ComponentActivity() {
      */
     @Composable private fun MixerChannel(key: String, title: String, level: Float, muted: Boolean,
                                          note: String?, peakOf: (MixerLevels) -> Float?, fallbackPeakDb: Float?,
-                                         onLevel: (Float) -> Unit, onMute: () -> Unit) {
+                                         onLevel: (Float) -> Unit, onMute: () -> Unit,
+                                         meterLevel: Float = level) {
         var clipping by remember(key) { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,7 +314,7 @@ class RekActivity : ComponentActivity() {
                 Text(note ?: if (muted) t("mutado", "muted") else "${(level * 100).toInt()}%",
                     color = if (muted) Rek.Red else Rek.Cyan, fontSize = 14.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
             }
-            LiveVu(key, level, muted, peakOf, fallbackPeakDb) { clipping = it }
+            LiveVu(key, meterLevel, muted, peakOf, fallbackPeakDb) { clipping = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Slider(level, onLevel, valueRange = 0f..1.5f, modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Rek.Sky,
@@ -363,7 +381,10 @@ class RekActivity : ComponentActivity() {
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SectionTitle(t("Mixer ao vivo", "Live mixer"))
+            SectionTitle(if (s.controlMode == "BASIC") t("Controle pelo celular", "Phone volume control") else t("Mixer ao vivo", "Live mixer"))
+            if (s.controlMode == "BASIC") Text(t("Modo Básico: use os botões de volume do celular — mídia controla o jogo, volume da chamada controla os amigos (call separada). Mixer desativado neste modo. Jogo agora: ${"%.0f".format(s.mediaGain * 100)}% · Call agora: ${"%.0f".format(s.callGain * 100)}%.",
+                "Basic mode: use the phone volume buttons — media controls the game, call volume controls friends (split call). Mixer disabled in this mode."), color = Rek.Sub, fontSize = 13.sp)
+            if (s.controlMode != "BASIC") {
             if (s.hasMic) MixerChannel("voice", t("Minha voz", "My voice"), voiceMix, s.micMuted,
                 when { s.callBlocked -> t("pausada p/ proteger a call", "paused to protect call")
                        s.silenced == true -> t("silenciada pelo Android", "silenced by Android"); else -> null },
@@ -373,22 +394,29 @@ class RekActivity : ComponentActivity() {
                     if (autoBalance) { autoBalance = false; MicService.autoBalance = false } },
                 onMute = { startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) })
             if (s.hasPlayback && s.splitInternal) {
-                MixerChannel("call", t("Call (amigos)", "Call (friends)"), callMix, s.callMuted, null,
+                MixerChannel("call", t("Call (amigos)", "Call (friends)"), callMix, s.callMuted,
+                    if (s.controlMode != "MIX") "${(callMix * 100).toInt()}% × chamada ${(s.callGain * 100).toInt()}%" else null,
                     peakOf = { it.callPeakDb }, fallbackPeakDb = s.callPeakDb,
                     onLevel = { callMix = it; MicService.callLevel = it },
-                    onMute = { MicService.toggleCallMute() })
-                MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted, null,
+                    onMute = { MicService.toggleCallMute() },
+                    meterLevel = callMix * s.callGain)
+                MixerChannel("game", t("Jogo", "Game"), gameMix, s.internalMuted,
+                    if (s.followMediaVolume) "${(gameMix * 100).toInt()}% × mídia ${(s.mediaGain * 100).toInt()}%" else null,
                     peakOf = { it.gamePeakDb }, fallbackPeakDb = s.gamePeakDb ?: s.playbackPeakDb,
                     onLevel = { gameMix = it; MicService.gameLevel = it },
-                    onMute = { MicService.toggleInternalMute() })
+                    onMute = { MicService.toggleInternalMute() },
+                    meterLevel = gameMix * s.mediaGain)
             } else if (s.hasPlayback) MixerChannel("game",
                 if (s.shizuku?.contains("call") == true) t("Jogo + call (amigos)", "Game + call (friends)")
                 else t("Áudio interno (jogo)", "Internal audio (game)"),
-                gameMix, s.internalMuted, null,
+                gameMix, s.internalMuted,
+                if (s.followMediaVolume) "${(gameMix * 100).toInt()}% × mídia ${(s.mediaGain * 100).toInt()}%" else null,
                 peakOf = { it.gamePeakDb }, fallbackPeakDb = s.playbackPeakDb,
                 onLevel = { gameMix = it; MicService.gameLevel = it },
-                onMute = { MicService.toggleInternalMute() })
-            Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Mutar silencia o canal só na gravação, no trecho em que ficar mutado; você continua ouvindo o jogo e a call, e os amigos continuam te ouvindo. Mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
+                onMute = { MicService.toggleInternalMute() },
+                meterLevel = gameMix * s.mediaGain)
+            }
+            if (s.controlMode != "BASIC") Text(t("Barrinha verde = bom, amarela = alto, vermelha = estourando. O risquinho branco é o pico. Mutar silencia o canal só na gravação, no trecho em que ficar mutado; você continua ouvindo o jogo e a call, e os amigos continuam te ouvindo. Mexer no volume da voz desliga o equilíbrio automático nesta gravação.",
                 "Green = good, yellow = loud, red = clipping. The white tick is the held peak. Muting silences the channel only in the recording, for exactly the stretch it stays muted; you keep hearing the game and the call, and friends keep hearing you. Moving the voice slider turns automatic balance off for this recording."),
                 color = Rek.Sub, fontSize = 12.sp)
             val shz = s.shizuku
@@ -645,6 +673,20 @@ class RekActivity : ComponentActivity() {
         Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + " · Call " + pct(callMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
             Toggle(t("Equilibrar voz e call automaticamente", "Balance voice and call automatically"),
                 t("Mede os dois volumes no fim e deixa sua voz um pouco acima da call", "Measures both levels at the end and puts your voice slightly above the call"), autoBalance) { autoBalance = it; MicService.autoBalance = it }
+            Text(t("Controle de volume", "Volume control"), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Segmented(listOf("BASIC" to t("Básico", "Basic"), "MIX" to "Mix", "ADVANCED" to t("Avançado", "Advanced")), controlMode, playbackEnabled) {
+                controlMode = it; MicService.controlMode = it
+                MicService.followMediaVolume = it != "MIX"; MicService.followCallVolume = it != "MIX"
+            }
+            Text(when (controlMode) {
+                "BASIC" -> t("Controle em mídia do celular: botões de volume controlam a gravação — mídia = jogo, volume da chamada = amigos (com call separada pelo Shizuku). Mixer some/desativa. Sem separação, jogo+call seguem a mídia juntos. Volume do início é a referência; zero silencia o canal.",
+                    "Phone media control: volume buttons control the recording — media = game, call volume = friends (split call). Mixer hidden/disabled.")
+                "ADVANCED" -> t("Mídia + chamada + mixer juntos: botões do celular e sliders multiplicam. Sem separação, jogo+call seguem a mídia juntos.",
+                    "Media + call + mixer together: phone buttons and sliders multiply.")
+                else -> t("Só o mixer: sliders controlam tudo, botões do celular não afetam a gravação.",
+                    "Mixer only: sliders control everything, phone buttons do not affect the recording.")
+            }, color = Rek.Sub, fontSize = 12.sp)
+            if (controlMode != "BASIC") {
             Level(t("Sua voz", "Your voice"), pct(voiceMix), voiceMix, 0f..1.5f, hint = if (autoBalance) t("Ajuste fino por cima do equilíbrio automático.", "Fine-tune on top of automatic balance.") else null) { voiceMix = it; MicService.voiceLevel = it }
             Level(t("Call (amigos)", "Call (friends)"), pct(callMix), callMix, 0f..1.5f, enabled = playbackEnabled,
                 hint = t("Vale quando o Shizuku separa a call do jogo. Sem Shizuku, a call não é capturada separada e entra junto no volume do Jogo.",
@@ -652,6 +694,7 @@ class RekActivity : ComponentActivity() {
             Level(t("Jogo", "Game"), pct(gameMix), gameMix, 0f..1.5f, enabled = playbackEnabled,
                 hint = t("Sem Shizuku, este volume vale para jogo e call juntos.", "Without Shizuku, this volume covers game and call together.")) { gameMix = it; MicService.gameLevel = it }
             Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
+            }
             Level(t("Destaque da sua voz", "Voice priority"), if (duck < 0.5f) t("desligado", "off") else "-${duck.toInt()} dB", duck, 0f..12f, steps = 11,
                 hint = t("Abaixa jogo e call enquanto você fala (só na gravação).", "Lowers game and call while you talk (recording only).")) { duck = it; MicService.duckDb = it }
             Text(t("Dá para mudar durante a gravação; vale para o vídeo final.", "Can be changed while recording; applies to the final video."), color = Rek.Sub, fontSize = 12.sp)
@@ -659,16 +702,30 @@ class RekActivity : ComponentActivity() {
     }
 
     @Composable private fun VoiceDrawer(s: ProbeState) {
-        Drawer("voice", t("Microfone e IA", "Microphone & AI"), "+${gain.toInt()} dB · " + (if (agc) "AGC · " else "") + t("IA ", "AI ") + model + " · " + source) {
-            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f,
-                hint = t("Só na gravação; seus amigos não são afetados.", "Recording only; friends are not affected.")) { gain = it; MicService.liveGain = it }
-            Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra fala baixa e alta", "Evens out quiet and loud speech"), agc, !s.active) { agc = it }
-            SectionTitle(t("Isolamento de ruído (IA)", "Noise isolation (AI)"))
-            Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
-            MossModelSection(pt)
+        Drawer("voice", t("Microfone", "Microphone"), micPriority.lowercase().replaceFirstChar { it.uppercase() } + " · " + model + " · " + source) {
+            SectionTitle(t("Prioridade do microfone", "Microphone priority"))
+            Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), micPriority, !s.active) { micPriority = it; MicService.micPriority = it }
+            Text(t("Solo: gravar sozinho, prioridade no seu mic e nas reduções. Call: gravar em call com amigos, prioridade no mic da call.",
+                "Solo: record alone, priority on your mic and reductions. Call: record in a call with friends, priority on the call mic."), color = Rek.Sub, fontSize = 12.sp)
             SectionTitle(t("Fonte do microfone", "Microphone source"))
-            Segmented(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão", "Default"), "VOICE_RECOGNITION" to "VR", "UNPROCESSED" to "RAW"), source, !s.active) { source = it }
-            Text(t("Com o Shizuku ligado, a fonte é usada também durante a call.", "With Shizuku on, this source is also used during calls."), color = Rek.Sub, fontSize = 12.sp)
+            SelectBox(listOf(
+                "MIC" to t("MIC — Microfone (recomendado)", "MIC — Microphone (recommended)"),
+                "DEFAULT" to t("Padrão — Padrão do Android", "Default — Android default"),
+                "VOICE_RECOGNITION" to t("VR — Reconhecimento de voz", "VR — Voice recognition"),
+                "UNPROCESSED" to t("RAW — Sem processamento", "RAW — Unprocessed"),
+                "CAMCORDER" to t("CAM — Câmera", "CAM — Camcorder"),
+                "VOICE_COMMUNICATION" to t("CALL — Chamada", "CALL — Voice communication")), source, !s.active) { source = it }
+            Level(t("Sensibilidade do mic", "Mic sensitivity"), "+${gain.toInt()} dB", gain, 0f..30f) { gain = it; MicService.liveGain = it }
+            Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra fala baixa e alta.", "Evens out quiet and loud speech."), agc, !s.active) { agc = it }
+            SectionTitle(t("Redução de ruído (IA)", "Noise reduction (AI)"))
+            Segmented(listOf("Off" to t("Desligado", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), model, !s.active) { model = it }
+            if (model != "Off") Level(t("Força da redução", "Reduction strength"), "${denoiseIntensity.toInt()}%", denoiseIntensity, 0f..100f) { denoiseIntensity = it; MicService.denoiseIntensity = it }
+            SectionTitle(t("Gate de ruído", "Noise gate"))
+            Segmented(listOf("OFF" to t("Desligado", "Off"), "LIGHT" to t("Leve", "Light"), "STANDARD" to t("Padrão", "Standard"), "STRONG" to t("Forte", "Strong")), gateMode, true) { gateMode = it; MicService.gateMode = it }
+            Toggle(t("Ouvir minha voz", "Hear my voice"), t("Monitoramento da voz processada. Use fone.", "Processed-voice monitoring. Use headphones."),
+                monitorEnabled) { monitorEnabled = it; MicService.monitorEnabled = it }
+            if (monitorEnabled) Level(t("Volume do monitoramento", "Monitor volume"), "${(monitorVolume * 100).toInt()}%", monitorVolume, 0f..1f) { monitorVolume = it; MicService.monitorVolume = it }
+            MossModelSection(pt)
         }
     }
 
@@ -738,10 +795,10 @@ class RekActivity : ComponentActivity() {
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
                 .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source)
-                .putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
+                .putExtra("gateMode", gateMode).putExtra("denoiseIntensity", denoiseIntensity).putExtra("monitorEnabled", monitorEnabled).putExtra("monitorVolume", monitorVolume).putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("callMix", callMix).putExtra("gameMix", gameMix)
-                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
+                .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("controlMode", controlMode).putExtra("echoReduce", echoReduce).putExtra("micNoFx", micNoFx).putExtra("micPriority", micPriority).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }

@@ -70,7 +70,7 @@ fun Badge(text: String, color: Color) {
 @Composable
 fun Drawer(key: String, title: String, summary: String, badge: Pair<String, Color>? = null,
            initiallyOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    var open by rememberSaveable(key) { mutableStateOf(initiallyOpen) }
+    var open by remember(key) { mutableStateOf(initiallyOpen) } // beta9: no saved drawer state
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
         .border(1.dp, if (open) Rek.Blue.copy(alpha = 0.55f) else Rek.Line, RoundedCornerShape(20.dp))) {
@@ -107,6 +107,29 @@ fun Pill(label: String, selected: Boolean, enabled: Boolean = true, modifier: Mo
 fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: Boolean, onSelect: (T) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (value, label) -> Pill(label, value == selected, enabled, Modifier.weight(1f)) { onSelect(value) } }
+    }
+}
+
+/** Caixa de seleção com nomes completos (2.0: fonte do microfone). */
+@Composable
+fun <T> SelectBox(options: List<Pair<T, String>>, selected: T, enabled: Boolean, onSelect: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val label = options.firstOrNull { it.first == selected }?.second ?: ""
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f).clip(RoundedCornerShape(14.dp))
+            .background(Rek.CardHigh).border(1.dp, Rek.Line, RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, role = Role.Button) { open = true }.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = Rek.Sky)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (value, name) ->
+                DropdownMenuItem(text = { Text(name, color = if (value == selected) Rek.Cyan else Rek.Text,
+                    fontWeight = if (value == selected) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { open = false; onSelect(value) })
+            }
+        }
     }
 }
 

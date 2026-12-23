@@ -67,6 +67,16 @@ fun mossErrorText(code: String, pt: Boolean): String {
     }
 }
 
+/** "~45 s" / "~3 min 20 s" for cleanup estimates; always marked approximate. */
+fun mossEtaText(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    return when {
+        s < 60 -> "~$s s"
+        s % 60 == 0L -> "~${s / 60} min"
+        else -> "~${s / 60} min ${s % 60} s"
+    }
+}
+
 @Composable
 fun MossModelSection(pt: Boolean) {
     val context = LocalContext.current
@@ -77,14 +87,9 @@ fun MossModelSection(pt: Boolean) {
     var error by remember { mutableStateOf<String?>(null) }
     val cancel = remember { AtomicBoolean(false) }
 
-    SectionTitle(t("Limpeza pós-gravação (IA)", "Post-recording cleanup (AI)"))
-    Text(
-        t("MossFormer2 limpa só a sua voz depois de gravar, sem tocar no jogo/call. " +
-            "O modelo é um download opcional de 94 MB, fica no aparelho e nada é enviado para a nuvem.",
-            "MossFormer2 cleans only your voice after recording, without touching game/call audio. " +
-            "The model is an optional 94 MB download, stays on the phone and nothing is uploaded."),
-        color = Rek.Sub, fontSize = 13.sp
-    )
+    SectionTitle(t("Limpeza pós-gravação", "Post-recording cleanup"))
+    Text(t("MossFormer2 · opcional · 94 MB · no aparelho.", "MossFormer2 · optional · 94 MB · on device."),
+        color = Rek.Sub, fontSize = 12.sp)
     when {
         downloading -> {
             val p = progress
@@ -143,6 +148,8 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
     var preview by remember { mutableStateOf<MossPreview.Result?>(null) }
     var previewing by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
+    var estimateSeconds by remember { mutableStateOf<Long?>(null) }
+    var estimateWindows by remember { mutableStateOf(0) }
     var playing by remember { mutableStateOf<String?>(null) }
     val player = remember { MediaPlayer() }
     val job by MossCleanService.state.collectAsState()
@@ -151,6 +158,18 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
     LaunchedEffect(video.uri) {
         tracks = withContext(Dispatchers.IO) { RecordingTracksStore.find(context, video) }
         tracksLoaded = true
+    }
+    // Pre-start estimate: sample windows of the voice track (pauses and noise-only
+    // stretches are skipped by the cleanup, so they do not count) and price the rest
+    // at this phone's measured rate. Sampled on the raw voice, before bleed cancel,
+    // so it is approximate by design.
+    LaunchedEffect(tracks?.id) {
+        val tr = tracks ?: return@LaunchedEffect
+        val plan = withContext(Dispatchers.IO) {
+            runCatching { MossFormerCleaner.scanPlan(tr.rawVoice, sampleLimit = 90) }.getOrNull()
+        } ?: return@LaunchedEffect
+        estimateWindows = plan.modelWindows
+        estimateSeconds = plan.estimateMs(MossCleanService.msPerWindow(context)) / 1000
     }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
 
@@ -209,12 +228,25 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
                             },
                             color = Rek.Text, fontSize = 14.sp
                         )
+                        val etaLeft = job.etaSeconds
+                        if (job.phase == "clean" && etaLeft != null) {
+                            Text(
+                                t("Restam ${mossEtaText(etaLeft)} de limpeza" +
+                                    if (job.cleanWindowsTotal > 0)
+                                        " (${job.cleanWindowsDone}/${job.cleanWindowsTotal} trechos com voz)" else "",
+                                    "${mossEtaText(etaLeft)} of cleaning left" +
+                                    if (job.cleanWindowsTotal > 0)
+                                        " (${job.cleanWindowsDone}/${job.cleanWindowsTotal} voice stretches)" else ""),
+                                color = Rek.Sub, fontSize = 12.sp
+                            )
+                        }
                         Text(t("Pode sair do app; o original já está salvo na galeria.",
                             "You can leave the app; the original is already saved in the gallery."),
                             color = Rek.Sub, fontSize = 12.sp)
                     }
                     job.doneGalleryUri != null && job.recordingId == tracks!!.id -> {
                         Badge(t("Cópia limpa salva na galeria ✓", "Cleaned copy saved to gallery ✓"), Rek.Green)
+                        job.detail?.let { Text(it, color = Rek.Sub, fontSize = 12.sp) }
                     }
                     else -> {
                         if (!tracks!!.exact) Text(
@@ -231,6 +263,15 @@ fun MossCleanDialog(video: RekVideo, pt: Boolean, onClose: () -> Unit, onDone: (
                         }
                         previewError?.let {
                             Text(t("Falha na prévia: ", "Preview failed: ") + mossErrorText(it, pt), color = Rek.Red, fontSize = 13.sp)
+                        }
+                        estimateSeconds?.let { eta ->
+                            Text(
+                                t("Limpar a gravação inteira leva ${mossEtaText(eta)} " +
+                                    "(estimativa pelos $estimateWindows trechos com voz; pausas são puladas).",
+                                    "Cleaning the whole recording takes ${mossEtaText(eta)} " +
+                                    "(estimated from $estimateWindows voice stretches; pauses are skipped)."),
+                                color = Rek.Sub, fontSize = 12.sp
+                            )
                         }
                         val pv = preview
                         if (pv == null) {

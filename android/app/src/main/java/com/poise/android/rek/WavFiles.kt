@@ -53,8 +53,14 @@ object WavFiles {
     }
 
     /** Runs the recording-only voice chain (optional AI denoiser, gain, limiter) over a raw WAV. */
-    fun processVoice(raw: File, target: File, rate: Int, frameSize: Int, denoiser: Denoiser?, gainDb: Float, agc: Boolean) {
-        val gain = MicGain(gainDb, agc, rate)
+    fun processVoice(raw: File, target: File, rate: Int, frameSize: Int, denoiser: Denoiser?, gainDb: Float, agc: Boolean,
+                     postGate: Boolean = false, gateIntensity: GateIntensity = GateIntensity.STANDARD) {
+        // beta5: MossFormer2 output gets the silence gate too (postGate). Without it the
+        // AGC lifted Moss residual hiss in every pause — Pedro's chiado after cleanup.
+        val gain = MicGain(gainDb, agc, rate, gateFloorDb = if (postGate) -28f else -24f)
+        val gate = if (denoiser != null || postGate) SilenceGate(rate) else null
+        // beta6: precision spectral gate after the model (or after Moss), before gain/AGC
+        val precision = PrecisionNoiseGate(rate, gateIntensity)
         WavWriter(target, rate).use { writer ->
             BufferedInputStream(FileInputStream(raw), 1 shl 16).use { input ->
                 input.skip(44)
@@ -69,7 +75,7 @@ object WavFiles {
                     bb.rewind()
                     for (i in 0 until frameSize) frame[i] = if (i < n) bb.getShort(i * 2) / 32768f else 0f
                     val filtered = denoiser?.processFrame(frame) ?: frame
-                    val out = gain.process(filtered)
+                    val out = gain.process(precision.process(filtered), gate?.update(frame))
                     writer.write(if (n == frameSize) out else out.copyOf(n))
                     if (read < bytes.size) break
                 }

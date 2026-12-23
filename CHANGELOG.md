@@ -1,5 +1,88 @@
 # Changelog
 
+## 2.0
+- Volume modes Básico/Mix/Avançado: recording follows the phone media and call
+  volumes, the REK mixer, or both. Proportional curve, zero silences the game.
+- Precise noise gate (spectral + broadband expander, Leve/Padrão/Forte),
+  DeepFilter/GTCRN strength 0-100%, silence decay, voice monitoring.
+- Anti-duplication: speaker bleed cancelled against the internal track,
+  stronger above 80% media volume; post-MossFormer2 silence gate.
+- MossFormer2 post cleanup much faster (DSP rewrite, parallel lanes, silence
+  and stationary-noise skip, time estimate in the UI).
+- Mic priority Solo/Call and mic source dropdown with full names; cleaner,
+  minimalist Microfone e IA settings.
+
+
+## 1.1.0-beta6 (test)
+- Precision noise gate (new, Ajustes > Microfone e IA > Gate de ruído preciso:
+  Desligado/Leve/Padrão/Forte, default Padrão, changeable live): two calibrated
+  layers after the live model / MossFormer2 and before gain/AGC, also when the AI
+  model is Off. (1) Spectral expander: per-frequency noise floor by minimum
+  statistics over ~1.3 s, Wiener-style per-bin gain, stronger suppression above
+  6 kHz in pauses; voice bins pass untouched. (2) Broadband expander with
+  adaptive threshold above the tracked room floor, 250 ms hang, smooth slope.
+  Speech presence from voice-band bin SNRs, so hiss alone does not open it and
+  quiet speech still does. Unit tests: pause hiss -12 dB or more (Forte), voice
+  level within 1.5 dB, quiet speech preserved.
+- DTLN evaluated as a third live model: MIT, <1M params, ONNX/TFLite, 16 kHz,
+  32 ms window/8 ms hop. Feasible on the A54 via the existing ONNX Runtime, but
+  it needs its own stateful two-stage integration and device validation, so it
+  was not stacked into this beta; the gate fixes the pause-hiss cause directly.
+
+## 1.1.0-beta5 (test)
+- Anti-duplication: speaker bleed in the voice track is cancelled offline against the
+  recorded internal/call reference (two-pass NLMS adaptive filter + residual duck in
+  bleed-only stretches), in the final mix, the MossFormer2 cleanup and its preview.
+  Two passes mean the first second is already clean; headphones (no correlation)
+  leave the voice untouched. Diagnostic/detail line reports delay/correlation/dB.
+- Anti-hiss: MossFormer2 output now goes through the silence gate (-28 dB floor)
+  before gain/AGC, which previously lifted residual hiss in every pause; live
+  DeepFilter/GTCRN gate floor deepened -20 -> -24 dB.
+- Live-model research: NVIDIA Broadcast is proprietary/RTX-only and Krisp is a paid
+  SDK; open real-time options (DeepFilterNet3 48 kHz, GTCRN, DTLN 16 kHz MIT,
+  RNNoise BSD) do not beat the current DF3/GTCRN live + MossFormer2 post pairing on
+  the A54, so no new model was stacked in.
+
+## 1.1.0-beta4 (test)
+- Volume follow curve proportional to volume index (Samsung dB curve was compressed:
+  50/100/150 sounded identical, only zero changed).
+- Denoise regression fix: residual dry blend back to 0, fixed gate thresholds/floor
+  (beta1), room-echo AEC default OFF (it broke DeepFilter/GTCRN on the A54).
+- MossFormer2 post faster: XNNPACK EP when available, 6 intra-op threads, 3.5 s hop
+  (0.5 s crossfade). Live MossFormer2 not viable: 4 s window + inference latency/CPU
+  on A54 would delay/desync the recording; post cleanup is the right place.
+
+## 1.1.0-beta3 (test)
+- Fix beta2 denoise regression: dry blend 12% -> 4%, adaptive gate floor rises 10x
+  slower and caps lower (it was gating quiet speech out), Android NoiseSuppressor
+  removed (AEC only; NS fought DeepFilter/GTCRN).
+- Fix duplicated/clipping game audio at high media volume: media/call follow gain
+  capped at 1.0 (never amplifies past the reference) and effective game/call mix
+  gain capped at 1.0 in the final mix.
+
+## 1.1.0-beta2 (test, not validated on device)
+- Volume control modes in Volumes: Basic (phone media = game, call volume = split
+  call friends, mixer hidden/disabled), Mix (mixer only), Advanced (media + call +
+  mixer together). Call-volume automation is timestamped and preserved in sidecar,
+  final mix and MossFormer2 remix/preview, like media volume.
+- Silence gate: adaptive room-noise floor, stronger -26 dB pause floor; DeepFilter/
+  GTCRN dry blend 12% to reduce robotic voice. MossFormer2 silent windows now -26 dB.
+- Room echo reduction toggle (default on): Android AcousticEchoCanceler +
+  NoiseSuppressor on REK's own mic session (not on RAW/UNPROCESSED source).
+
+## 1.1.0-beta1 (test, not validated on device)
+- "Follow phone media volume" option in Volumes: lowering the phone media volume now
+  lowers the game in the recording too (zero silences it in that stretch), relative to
+  the volume at recording start, with timestamped automation preserved in the final mix,
+  the tracks sidecar and the MossFormer2 remix/preview. Split call is never followed;
+  combined game+call follows together, as the UI warns. Live mixer bars show the
+  effective game level.
+- Silence gate after DeepFilter/GTCRN: pauses fade down 20 dB after a 350 ms hang and
+  the AGC freezes on residual noise instead of lifting it. GTCRN bypass VAD aligned to
+  -50 dBFS so quiet speech is cleaned, not bypassed.
+- MossFormer2 cleanup skips near-silent windows (peak/RMS thresholds, -20 dB instead of
+  inference) and reports windows/skipped/model/DSP/total time after cleanup.
+
 ## 1.0.0
 - First stable release, graduating the Beta 22 feature set validated on the Galaxy A54:
   screen + internal audio + microphone on separate tracks, game/call/voice separation

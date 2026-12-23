@@ -46,9 +46,13 @@ data class RecordingTracks(
     val voiceMutes: List<MuteInterval> = emptyList(),
     val gameMutes: List<MuteInterval> = emptyList(),
     val callMutes: List<MuteInterval> = emptyList(),
+    /** "Follow phone media volume" gain points for the game/combined channel. */
+    val gameGainAutomation: List<GainPoint> = emptyList(),
+    val callGainAutomation: List<GainPoint> = emptyList(),
     val autoBalance: Boolean = false,
     val gainDb: Float = 12f,
     val agc: Boolean = true,
+    val gateMode: String = "STANDARD",
     /** True when offsets/settings came from the sidecar; false for pre-Beta-21 recordings. */
     val exact: Boolean = false
 )
@@ -75,9 +79,12 @@ object RecordingTracksStore {
         p.setProperty("voiceMutes", MuteAutomation.encode(tracks.voiceMutes))
         p.setProperty("gameMutes", MuteAutomation.encode(tracks.gameMutes))
         p.setProperty("callMutes", MuteAutomation.encode(tracks.callMutes))
+        p.setProperty("gameGainAutomation", GainAutomation.encode(tracks.gameGainAutomation))
+        p.setProperty("callGainAutomation", GainAutomation.encode(tracks.callGainAutomation))
         p.setProperty("autoBalance", tracks.autoBalance.toString())
         p.setProperty("gainDb", tracks.gainDb.toString())
         p.setProperty("agc", tracks.agc.toString())
+        p.setProperty("gateMode", tracks.gateMode)
         runCatching {
             File(dir(context), "${tracks.id}_tracks.properties").outputStream().use { p.store(it, "REK tracks") }
         }
@@ -140,9 +147,12 @@ object RecordingTracksStore {
                 voiceMutes = MuteAutomation.decode(p.getProperty("voiceMutes")),
                 gameMutes = MuteAutomation.decode(p.getProperty("gameMutes")),
                 callMutes = MuteAutomation.decode(p.getProperty("callMutes")),
+                gameGainAutomation = GainAutomation.decode(p.getProperty("gameGainAutomation")),
+                callGainAutomation = GainAutomation.decode(p.getProperty("callGainAutomation")),
                 autoBalance = p.getProperty("autoBalance")?.toBoolean() ?: false,
                 gainDb = p.getProperty("gainDb")?.toFloatOrNull() ?: 12f,
                 agc = p.getProperty("agc")?.toBoolean() ?: true,
+                gateMode = p.getProperty("gateMode") ?: "STANDARD",
                 exact = true
             )
         }

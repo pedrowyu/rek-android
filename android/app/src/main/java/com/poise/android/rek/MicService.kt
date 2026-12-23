@@ -38,7 +38,10 @@ data class ProbeState(
      */
     val voicePeakDb: Float? = null, val playbackPeakDb: Float? = null, val internalMuted: Boolean = false,
     val splitInternal: Boolean = false, val callPeakDb: Float? = null,
-    val gamePeakDb: Float? = null, val callMuted: Boolean = false
+    val gamePeakDb: Float? = null, val callMuted: Boolean = false,
+    /** Current "follow phone media volume" gain for the game/combined channel (1 = unchanged). */
+    val mediaGain: Float = 1f, val followMediaVolume: Boolean = false,
+    val callGain: Float = 1f, val controlMode: String = "MIX"
 )
 
 /**
@@ -50,7 +53,8 @@ data class ProbeState(
  * floor in the window (silence, pause or no such channel).
  */
 data class MixerLevels(
-    val voicePeakDb: Float?, val callPeakDb: Float?, val gamePeakDb: Float?, val atMs: Long
+    val voicePeakDb: Float?, val callPeakDb: Float?, val gamePeakDb: Float?, val atMs: Long,
+    val mediaGain: Float = 1f
 )
 
 class MicService : Service() {
@@ -88,6 +92,31 @@ class MicService : Service() {
         /** Split call channel level (friends' voices); only used when splitInternal. */
         @Volatile var callLevel = 0.65f
         @Volatile var callMuted = false
+        /**
+         * "Follow phone media volume": playback capture is pre-output-volume, so MicService
+         * polls STREAM_MUSIC while recording and records relative gain points (reference =
+         * volume at recording start). Applied to game/combined at mix/remix; split call is
+         * never touched. Zero/muted phone media => gain 0 in that stretch.
+         */
+        @Volatile var followMediaVolume = false
+        @Volatile var currentMediaGain = 1f
+        /** Call-volume follow (STREAM_VOICE_CALL) for the split call channel. */
+        @Volatile var followCallVolume = false
+        @Volatile var currentCallGain = 1f
+        /** BASIC (phone volumes only), MIX (mixer only) or ADVANCED (both). */
+        @Volatile var controlMode = "MIX"
+        @Volatile var gateMode = "STANDARD" // beta6 precision gate intensity
+        @Volatile var denoiseIntensity = 100f // beta7: 0-100% reduction (100 = pure model)
+        @Volatile var monitorEnabled = false // beta7: hear own processed voice
+        @Volatile var monitorVolume = 0.5f
+        @Volatile var maxMediaFraction = 0f // highest media volume fraction seen (bleed risk)
+        @Volatile var echoReduce = false // AEC default off: beta2 AEC broke DF3/GTCRN denoise on A54
+        @Volatile var micNoFx = false // beta15 experimental worsened call; off by default beta16
+        /** Beta16: AUTO dual mic (solo outside call, pinned beta10 mic in call), SOLO beta9, CALL beta10. */
+        @Volatile var micPriority = "SOLO"
+        @Volatile var voiceTrackLabel = "solo"
+        private val gainTracker = GainTracker()
+        private val callGainTracker = GainTracker()
         private val muteLock = Any()
         private val voiceMuteTracker = MuteTracker()
         private val gameMuteTracker = MuteTracker()
@@ -96,6 +125,16 @@ class MicService : Service() {
         @Volatile private var pausedAccumMs = 0L
         @Volatile private var pauseStartMs = 0L
         @Volatile private var acceptingMuteEvents = false
+        /** Current media output type for the volume dB curve (headphones before speaker). */
+        fun mediaOutputType(manager: AudioManager): Int {
+            val types = runCatching {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
+            }.getOrDefault(emptySet())
+            return listOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET).firstOrNull { it in types }
+                ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
         /** Current position on the final-video timeline, in microseconds (pauses excluded). */
         fun timelineUs(): Long {
             val origin = timelineOriginNs
@@ -107,6 +146,7 @@ class MicService : Service() {
         }
         fun resetMuteAutomation() = synchronized(muteLock) {
             voiceMuteTracker.reset(); gameMuteTracker.reset(); callMuteTracker.reset()
+            gainTracker.reset(); callGainTracker.reset(); currentMediaGain = 1f; currentCallGain = 1f
             timelineOriginNs = 0L; pausedAccumMs = 0L; pauseStartMs = 0L
             acceptingMuteEvents = true
         }
@@ -131,6 +171,17 @@ class MicService : Service() {
             if (acceptingMuteEvents) callMuteTracker.set(callMuted, timelineUs())
             callMuted
         }
+        /** Records one media-volume gain point on the recording timeline. */
+        fun noteMediaGain(gain: Float) = synchronized(muteLock) {
+            currentMediaGain = gain.coerceIn(0f, 1f)
+            if (acceptingMuteEvents) gainTracker.set(currentMediaGain, timelineUs())
+        }
+        fun finishGainAutomation(): List<GainPoint> = synchronized(muteLock) { gainTracker.finish() }
+        fun noteCallGain(gain: Float) = synchronized(muteLock) {
+            currentCallGain = gain.coerceIn(0f, 1f)
+            if (acceptingMuteEvents) callGainTracker.set(currentCallGain, timelineUs())
+        }
+        fun finishCallGainAutomation(): List<GainPoint> = synchronized(muteLock) { callGainTracker.finish() }
         /** Closes open mute stretches at the recording end; later toggles no longer count. */
         fun finishMuteAutomation(): Triple<List<MuteInterval>, List<MuteInterval>, List<MuteInterval>> =
             synchronized(muteLock) {
@@ -232,7 +283,7 @@ class MicService : Service() {
         val gain = intent.getFloatExtra("gain", 12f)
         val agc = intent.getBooleanExtra("agc", true)
         val model = intent.getStringExtra("model") ?: "Off"
-        val source = intent.getStringExtra("source")?.takeIf { it in MicSources.SAFE } ?: "MIC"
+        val source = intent.getStringExtra("source")?.takeIf { it in MicSources.ALL } ?: "MIC"
         val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264")
         voiceLevel = intent.getFloatExtra("voiceMix", 1f)
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
@@ -240,6 +291,17 @@ class MicService : Service() {
         masterLevel = intent.getFloatExtra("masterMix", 1f)
         duckDb = intent.getFloatExtra("duck", 6f)
         autoBalance = intent.getBooleanExtra("autoBalance", true)
+        echoReduce = intent.getBooleanExtra("echoReduce", false)
+        micNoFx = intent.getBooleanExtra("micNoFx", false)
+        micPriority = intent.getStringExtra("micPriority")?.takeIf { it in listOf("SOLO","CALL") } ?: "SOLO" // beta17: AUTO removed, saved AUTO migrates to Solo
+        gateMode = intent.getStringExtra("gateMode") ?: "STANDARD"
+        denoiseIntensity = intent.getFloatExtra("denoiseIntensity", 100f).coerceIn(0f, 100f)
+        monitorEnabled = intent.getBooleanExtra("monitorEnabled", false)
+        monitorVolume = intent.getFloatExtra("monitorVolume", 0.5f).coerceIn(0f, 1f)
+        maxMediaFraction = 0f
+        controlMode = intent.getStringExtra("controlMode") ?: if (intent.getBooleanExtra("followMediaVolume", false)) "ADVANCED" else "MIX"
+        followMediaVolume = controlMode != "MIX"
+        followCallVolume = controlMode != "MIX"
         internalMuted = false
         callMuted = false
         resetMuteAutomation()
@@ -288,6 +350,7 @@ class MicService : Service() {
         var playback: PlaybackCapture? = null
         var mic: MicCapture? = null
         var denoiser: Denoiser? = null
+        var monitor: VoiceMonitor? = null
         var rawWriter: WavWriter? = null
         var treatedWriter: WavWriter? = null
         var raw: File? = null
@@ -381,10 +444,15 @@ class MicService : Service() {
                 denoiser = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } }
                 catch (_: Exception) { micStatus = "AI unavailable; raw gain only"; null }
                 catch (_: LinkageError) { micStatus = "AI unavailable; raw gain only"; null }
+                // Align the GTCRN bypass VAD with the silence gate, so quiet speech
+                // between -50 and -40 dBFS is cleaned instead of bypassed at -20 dB.
+                denoiser?.silenceThresholdDb = -50f
+                denoiser?.residualGain = (100f - denoiseIntensity) / 100f
                 rate = denoiser?.sampleRate ?: 48000
                 frameSize = denoiser?.frameSize ?: 480
                 delay = denoiser?.delaySamples ?: 0
             }
+            monitor = if (monitorEnabled) runCatching { VoiceMonitor(this, rate) }.getOrNull() else null
             if (data != null) {
                 val mp = getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)
                 projection = mp
@@ -398,7 +466,8 @@ class MicService : Service() {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
                         val gf = if (playbackEnabled) File(dir, "${id}_shell_game.wav").also { WavFiles.placeholder(it) } else null
-                        val result = try { sh.start(MicCapture.sourceId(preferredSource), rate, mf != null, cf != null) }
+                        val micModeCode = when { micPriority == "CALL" -> 3000; micNoFx -> 1000; else -> 0 } // beta17: no dual mic
+                        val result = try { sh.start(MicCapture.sourceId(preferredSource) + micModeCode, rate, mf != null, cf != null) }
                             catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName + ": " + (e.message ?: "").replace(';', ',').replace('=', ':') }
                         diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
                         val r = kv(result)
@@ -431,29 +500,65 @@ class MicService : Service() {
                                 val outs = targets.map { f -> f?.let { java.io.FileOutputStream(it, true) } }
                                 val writer = treatedTarget?.let { WavWriter(it, rate) }
                                 val gainProc = MicGain(liveGain, agc, rate)
-                                val frame = FloatArray(fs)
-                                var pos = 0
+                                val gate = dn?.let { SilenceGate(rate) }
+                                val precision = PrecisionNoiseGate(rate, GateIntensity.from(gateMode))
+                                val dual = false // beta17: dual mic removed; Solo or Call only
+                                val am = getSystemService(AudioManager::class.java)
                                 var inEnergy = 0.0; var outEnergy = 0.0; var frames = 0L; var active = 0L
-                                fun process(n: Int) {
-                                    gainProc.maxDb = liveGain
-                                    val src = if (n == fs) frame else frame.copyOf(fs)
+                                var wasPinned = false; var switches = 0
+                                fun process(srcIn: FloatArray, usePinned: Boolean, n: Int = fs) {
+                                    if (usePinned != wasPinned) { switches++; wasPinned = usePinned }
+                                    voiceTrackLabel = if (usePinned) "call(pinned)" else "solo"
+                                    // Beta10: +8 dB headroom only on pinned track in call.
+                                    val inCall = am.mode == AudioManager.MODE_IN_COMMUNICATION || am.mode == AudioManager.MODE_IN_CALL
+                                    gainProc.maxDb = liveGain + if (usePinned && inCall) 8f else 0f
+                                    val src = if (srcIn.size == fs) srcIn else srcIn.copyOf(fs)
+                                    // Raw shell_mic.wav = selected track (Moss cleanup uses it).
+                                    outs.getOrNull(0)?.let { o ->
+                                        val bb = java.nio.ByteBuffer.allocate(n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                        for (k in 0 until n) bb.putShort((src[k].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+                                        o.write(bb.array())
+                                    }
+                                    dn?.residualGain = (100f - denoiseIntensity) / 100f
                                     val filtered = dn?.processFrame(src) ?: src
-                                    val out = gainProc.process(filtered)
+                                    precision.intensity = GateIntensity.from(gateMode)
+                                    val out = gainProc.process(precision.process(filtered), gate?.update(src))
                                     voiceLevelTracker.add(out, n)
                                     writer?.write(if (n == fs) out else out.copyOf(n))
+                                    if (monitorEnabled) monitor?.let { it.volume = monitorVolume; it.write(out, n) }
                                     val ri = AudioMath.rms(src); val ro = AudioMath.rms(out)
                                     inEnergy += ri * ri; outEnergy += ro * ro; frames++
                                     if (AudioMath.db(ri) > -60f) active++
                                     shellOutDb = AudioMath.db(ro)
                                     val pk = AudioMath.db(AudioMath.peak(out.copyOf(n.coerceAtMost(out.size)))); shellVoicePeakDb.updateAndGet { maxOf(it, pk) }
                                 }
-                                fun voice(bytes: ByteArray) {
+                                // Dual-track frame queues, aligned by frame index.
+                                val soloQ = ArrayDeque<FloatArray>(); val pinQ = ArrayDeque<FloatArray>()
+                                var soloPart = FloatArray(fs); var soloPos = 0
+                                var pinPart = FloatArray(fs); var pinPos = 0
+                                fun feed(bytes: ByteArray, pin: Boolean) {
                                     var i = 0
                                     while (i + 1 < bytes.size) {
-                                        frame[pos++] = ((bytes[i].toInt() and 0xff) or (bytes[i + 1].toInt() shl 8)).toShort() / 32768f
-                                        if (pos == fs) { process(fs); pos = 0 }
+                                        val v = ((bytes[i].toInt() and 0xff) or (bytes[i + 1].toInt() shl 8)).toShort() / 32768f
+                                        if (pin) { pinPart[pinPos++] = v; if (pinPos == fs) { pinQ.addLast(pinPart); pinPart = FloatArray(fs); pinPos = 0 } }
+                                        else { soloPart[soloPos++] = v; if (soloPos == fs) { soloQ.addLast(soloPart); soloPart = FloatArray(fs); soloPos = 0 } }
                                         i += 2
                                     }
+                                }
+                                fun drainSelected(final: Boolean = false) {
+                                    while (soloQ.isNotEmpty()) {
+                                        val inCall = am.mode == AudioManager.MODE_IN_COMMUNICATION || am.mode == AudioManager.MODE_IN_CALL
+                                        if (dual && pinQ.isEmpty() && !final && soloQ.size <= 100) break // wait pin alignment ~1s max
+                                        val solo = soloQ.removeFirst()
+                                        val pin = if (pinQ.isNotEmpty()) pinQ.removeFirst() else null
+                                        val usePin = when {
+                                            micPriority == "CALL" -> true // stream0 itself is pinned
+                                            dual && inCall && pin != null -> true
+                                            else -> false
+                                        }
+                                        process(if (usePin && pin != null) pin else solo, usePin)
+                                    }
+                                    if (final) { soloQ.clear(); pinQ.clear() }
                                 }
                                 fun internal(b: ByteArray, tracker: LevelTracker,
                                              peak: java.util.concurrent.atomic.AtomicReference<Float>) {
@@ -468,27 +573,33 @@ class MicService : Service() {
                                 }
                                 fun pull(): Boolean {
                                     var got = false
-                                    outs.forEachIndexed { i, o -> if (o != null) { val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) {
-                                        o.write(b); got = true
-                                        when (i) {
-                                            0 -> voice(b)
-                                            1 -> internal(b, callLevelTracker, shellCallPeakDb)
-                                            else -> internal(b, gameLevelTracker, shellGamePeakDb)
+                                    // mic streams 0 (solo/pinned) and 3 (dual pinned): selected in drain
+                                    if (outs.getOrNull(0) != null) {
+                                        val b = sh.read(0, 1 shl 16); if (b.isNotEmpty()) { feed(b, false); got = true }
+                                        if (dual) { val b3 = sh.read(3, 1 shl 16); if (b3.isNotEmpty()) { feed(b3, true); got = true } }
+                                        drainSelected()
+                                    }
+                                    for (i in 1..2) {
+                                        val o = outs.getOrNull(i) ?: continue
+                                        val b = sh.read(i, 1 shl 16); if (b.isNotEmpty()) {
+                                            o.write(b); got = true
+                                            if (i == 1) internal(b, callLevelTracker, shellCallPeakDb)
+                                            else internal(b, gameLevelTracker, shellGamePeakDb)
                                         }
-                                    } } }
+                                    }
                                     return got
                                 }
                                 try {
                                     while (pullRunning.get()) if (!pull()) Thread.sleep(20)
                                     var guard = 0
                                     while (pull() && guard++ < 4000) Unit
-                                    if (pos > 0) { for (k in pos until fs) frame[k] = 0f; process(pos); pos = 0 }
+                                    drainSelected(final = true)
                                 } catch (e: Exception) { pullError = e.javaClass.simpleName }
                                 finally {
                                     outs.forEach { runCatching { it?.close() } }
                                     runCatching { writer?.close() }
-                                    if (frames > 0) shellStats = "Shizuku mic RMS in %.1f dBFS, out %.1f dBFS, frames above -60 dBFS %.1f%%".format(java.util.Locale.US,
-                                        AudioMath.db(kotlin.math.sqrt(inEnergy / frames).toFloat()), AudioMath.db(kotlin.math.sqrt(outEnergy / frames).toFloat()), 100.0 * active / frames)
+                                    if (frames > 0) shellStats = "Shizuku mic RMS in %.1f dBFS, out %.1f dBFS, frames above -60 dBFS %.1f%%, dual=%b switches=%d track=%s".format(java.util.Locale.US,
+                                        AudioMath.db(kotlin.math.sqrt(inEnergy / frames).toFloat()), AudioMath.db(kotlin.math.sqrt(outEnergy / frames).toFloat()), 100.0 * active / frames, dual, switches, voiceTrackLabel)
                                 }
                             }, "REK shizuku pull").also { it.priority = Thread.MAX_PRIORITY; it.start() }
                         }
@@ -515,11 +626,11 @@ class MicService : Service() {
                 micStatus = "Capturing via Shizuku"
                 diagnostic.note("App mic not opened: Shizuku mic active")
             } else if (micEnabled) {
-                val m = MicCapture(rate, frameSize)
+                val m = MicCapture(rate, frameSize, echoReduce, micNoFx)
                 mic = m
                 var opened = false
                 while (!opened) {
-                    try { m.open(recovery.source); opened = true }
+                    try { m.open(recovery.source, if (micPriority == "CALL") builtinMic(getSystemService(AudioManager::class.java)) else null); opened = true }
                     catch (e: Exception) {
                         diagnostic.note("open ${recovery.source} failed: ${e.javaClass.simpleName}")
                         if (recovery.onFailure("open failed") == null) break
@@ -543,8 +654,53 @@ class MicService : Service() {
             var nextMixerTick = 0L
             var nextSpaceCheck = 0L
             var nextAlign = 0L
+            var nextVolumeTick = 0L
+            // Media-volume reference: the phone volume at recording start counts as 100%,
+            // so starting at half volume does not halve the game in the recording; only
+            // changes from there are followed. Re-armed if the option is toggled live.
+            // One follower per phone stream: media -> game/combined, voice-call -> split
+            // call channel. Reference = volume at recording start (100%); only changes
+            // are followed. Zero/mute silences that channel in the recording.
+            class StreamFollower(val stream: Int, val note: (Float) -> Unit) {
+                var refIndex = -1; var refDb = 0f; var wasOn = false
+                fun db(index: Int): Float = if (index <= 0) -120f else runCatching {
+                    manager.getStreamVolumeDb(stream, index, mediaOutputType(manager))
+                }.getOrDefault(-120f)
+                fun poll(on: Boolean) {
+                    if (!on) { if (wasOn) { wasOn = false; refIndex = -1; note(1f) }; return }
+                    val index = manager.getStreamVolume(stream)
+                    if (stream == AudioManager.STREAM_MUSIC) {
+                        val frac = index.toFloat() / manager.getStreamMaxVolume(stream).coerceAtLeast(1)
+                        if (frac > maxMediaFraction) maxMediaFraction = frac
+                    }
+                    val muted = runCatching { manager.isStreamMute(stream) }.getOrDefault(false)
+                    if (!wasOn || refIndex < 0) {
+                        wasOn = true; refIndex = index; refDb = db(index)
+                        note(if (index <= 0 || muted) 0f else 1f); return
+                    }
+                    // Proportional to the volume index: Samsung's dB curve was so
+                    // compressed that 50/100/150 sounded the same (beta3). Index ratio
+                    // is perceptible: half the steps = half the level. Capped at 1.
+                    note(when {
+                        index <= 0 || muted -> 0f
+                        refIndex <= 0 -> (index.toFloat() / manager.getStreamMaxVolume(stream).coerceAtLeast(1)).coerceIn(0f, 1f)
+                        else -> (index.toFloat() / refIndex).coerceIn(0f, 1f)
+                    })
+                }
+            }
+            val mediaFollower = StreamFollower(AudioManager.STREAM_MUSIC) { noteMediaGain(it) }
+            val callFollower = StreamFollower(AudioManager.STREAM_VOICE_CALL) { noteCallGain(it) }
+            fun pollMediaVolume() {
+                // Always track peak media fraction: >80% (Pedro's 150) = strong bleed mode
+                val frac = manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
+                    manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                if (frac > maxMediaFraction) maxMediaFraction = frac
+                mediaFollower.poll(followMediaVolume); callFollower.poll(followCallVolume)
+            }
             var lastRead = started
             val processor = MicGain(gain, agc, rate)
+            val voiceGate = denoiser?.let { SilenceGate(rate) }
+            val precisionGate = PrecisionNoiseGate(rate, GateIntensity.from(gateMode))
             val frame = FloatArray(frameSize)
             val zeros = FloatArray(frameSize)
             var pos = 0
@@ -601,10 +757,13 @@ class MicService : Service() {
                                 input = if (muted) -120f else AudioMath.db(AudioMath.rms(frame))
                                 val recorded = if (muted) zeros else frame
                                 rawWriter?.write(recorded)
+                                denoiser?.residualGain = (100f - denoiseIntensity) / 100f
                                 val filtered = denoiser?.processFrame(recorded) ?: recorded
-                                processor.maxDb = liveGain
-                                val processed = if (muted) zeros else processor.process(filtered)
-                                treatedWriter?.write(processed)
+                                processor.maxDb = liveGain + if (micPriority == "CALL" && (getSystemService(AudioManager::class.java).mode == AudioManager.MODE_IN_COMMUNICATION)) 8f else 0f
+                                precisionGate.intensity = GateIntensity.from(gateMode)
+                                val processed = if (muted) zeros else processor.process(precisionGate.process(filtered), voiceGate?.update(recorded))
+treatedWriter?.write(processed)
+                                if (monitorEnabled && !muted) monitor?.let { it.volume = monitorVolume; it.write(processed) }
                                 aligner?.advance(frame.size.toLong())
                                 output = AudioMath.db(AudioMath.rms(processed)); count += frame.size
                                 val vpk = AudioMath.db(AudioMath.peak(processed)); if (vpk > appVoicePeakDb) appVoicePeakDb = vpk
@@ -627,6 +786,10 @@ class MicService : Service() {
                         nextAlign = now + 100
                     }
                 } else Thread.sleep(20)
+                if (!paused && now >= nextVolumeTick) {
+                    nextVolumeTick = now + 100
+                    pollMediaVolume()
+                }
                 if (now >= nextMixerTick) {
                     // Fast mixer levels (~50 ms, ~20 Hz): read + reset the peak atomics and
                     // publish for the bars. Only atomic reads and one flow publication, so
@@ -647,7 +810,7 @@ class MicService : Service() {
                             shellCallFile != null -> stream1Pk
                             else -> playbackPk
                         }).takeIf { it > -119f },
-                        atMs = now)
+                        atMs = now, mediaGain = currentMediaGain)
                 }
                 if (now >= nextUpdate) {
                     val config = mic?.configuration()
@@ -717,7 +880,8 @@ class MicService : Service() {
                         splitInternal = shellSplit,
                         callPeakDb = levelsNow.callPeakDb,
                         gamePeakDb = levelsNow.gamePeakDb,
-                        callMuted = callMuted)
+                        callMuted = callMuted,
+                        mediaGain = currentMediaGain, followMediaVolume = followMediaVolume, callGain = currentCallGain, controlMode = controlMode)
                     state.value = s
                     main.post { overlay?.render(s); refreshNotification(s) }
                     nextUpdate = now + 250
@@ -740,7 +904,7 @@ class MicService : Service() {
                 // The puller drains what is left and finishes processing it with the live denoiser.
                 runCatching { puller?.join(60_000) }
             }
-            runCatching { mic?.shutdown() }; runCatching { denoiser?.close() }
+            runCatching { mic?.shutdown() }; runCatching { denoiser?.close() }; runCatching { monitor?.close() }
             var saved = runCatching { rawWriter?.close() }.isSuccess and runCatching { treatedWriter?.close() }.isSuccess && count > 0
             if (!saved) { raw?.delete(); treated?.delete() }
             // Shizuku: finish shell files, then keep whichever mic track actually holds audio.
@@ -787,6 +951,8 @@ class MicService : Service() {
                         val merged = File(dir, "${id}_voice_merged.wav")
                         val processed = File(dir, "${id}_treated_shizuku.wav")
                         val offline = try { when (model) { "DF3" -> DF3Processor(this); "GTCRN" -> GTCRNProcessor(this); else -> null } } catch (_: Throwable) { null }
+                        offline?.silenceThresholdDb = -50f
+                        offline?.residualGain = (100f - denoiseIntensity) / 100f
                         try {
                             val shellOffset = ((shellMicStartNs - screenNs) / 1000).coerceAtLeast(0) * rate / 1_000_000L
                             val appOffset = micOffset * rate / 1_000_000L
@@ -794,7 +960,7 @@ class MicService : Service() {
                             val start = mr.start
                             diagnostic.note("Merged voice audio present: %.0f%% | filled from app: %.1f%% of blocks, %d switches | app lag %.1f ms, level %+.1f dB".format(java.util.Locale.US,
                                 WavFiles.liveRatio(merged, rate) * 100, if (mr.totalBlocks > 0) 100.0 * mr.filledBlocks / mr.totalBlocks else 0.0, mr.switches, mr.lagSamples * 1000.0 / rate, mr.gainDb))
-                            WavFiles.processVoice(merged, processed, rate, frameSize, offline, liveGain, agc)
+                            WavFiles.processVoice(merged, processed, rate, frameSize, offline, liveGain, agc, gateIntensity = GateIntensity.from(gateMode))
                             raw?.delete(); treated?.delete(); f.delete()
                             raw = merged; treated = processed; saved = true
                             micOffset = start * 1_000_000L / rate
@@ -810,6 +976,10 @@ class MicService : Service() {
             // below silences exactly these stretches per channel; the slider levels stay
             // the channel levels, so unmuting mid-recording restores the slider after it.
             val (voiceMutes, gameMutes, callMutes) = finishMuteAutomation()
+            val gameGainAutomation = finishGainAutomation()
+            val callGainAutomation = finishCallGainAutomation()
+            if (gameGainAutomation.size > 1)
+                diagnostic.note("Media volume automation: ${gameGainAutomation.size} points, last gain %.2f".format(java.util.Locale.US, gameGainAutomation.last().gain))
             if (voiceMutes.isNotEmpty() || gameMutes.isNotEmpty() || callMutes.isNotEmpty())
                 diagnostic.note("Mixer mute stretches: voice=${voiceMutes.size} game=${gameMutes.size} call=${callMutes.size}")
             if (screenFile != null) {
@@ -832,12 +1002,28 @@ class MicService : Service() {
                     // Beta 20: write the final MP4 straight into the gallery (one copy of the video instead of two).
                     var gallery: Pair<android.net.Uri, ParcelFileDescriptor>? = null
                     if (autoGallery) gallery = runCatching { GalleryExport.begin(this, id) }.onFailure { galleryStatus = "failed: " + it.javaClass.simpleName }.getOrNull()
+                    // beta5: speaker bleed in the voice track duplicates game/call audio
+                    // (delayed through the room). Cancel it against the recorded internal
+                    // reference before mixing; headphones/no-bleed leaves voice untouched.
+                    var voiceForMix = treated
+                    if (saved && treated != null && (internalTrack != null || callTrack != null)) {
+                        val noBleed = File(dir, "${id}_treated_nobleed.wav")
+                        val refs = listOfNotNull(
+                            internalTrack?.let { BleedCanceller.Ref(it, internalOffset) },
+                            callTrack?.let { BleedCanceller.Ref(it, callOffset) })
+                        val bleed = runCatching {
+                            BleedCanceller.cancelFile(treated!!, micOffset, refs, rate, noBleed, strong = maxMediaFraction > 0.8f)
+                        }.onFailure { diagnostic.note("Bleed cancel failed: ${it.javaClass.simpleName}") }.getOrNull()
+                        if (bleed != null) diagnostic.note("Bleed: ${bleed.summary()}")
+                        if (bleed?.applied == true) voiceForMix = noBleed else noBleed.delete()
+                    }
                     try {
-                        val balance = Mp4Audio.join(screenFile, if (saved) treated else null, internalTrack, rate, micOffset, delay, internalOffset,
+                        val balance = Mp4Audio.join(screenFile, if (saved) voiceForMix else null, internalTrack, rate, micOffset, delay, internalOffset,
                             if (gallery == null) final else null, voiceLevel, gameLevel, masterLevel, duckDb, autoBalance,
                             gallery?.second?.fileDescriptor, if (levels.first != null || levels.second != null) levels else null,
                             call = callTrack, callOffsetUs = callOffset, callMix = callLevel,
                             voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
+                            gameGainAutomation = gameGainAutomation, callGainAutomation = callGainAutomation,
                             progress = onProgress)
                         if (!balance.isNaN()) diagnostic.note("Auto balance: voice %+.1f dB".format(java.util.Locale.US, balance))
                         val g = gallery
@@ -853,6 +1039,7 @@ class MicService : Service() {
                         final.delete(); video = screenFile; message = "Audio mux failed; video only"
                         diagnostic.note("Mux failed: ${e.javaClass.simpleName}: ${e.message}")
                     }
+                    if (voiceForMix != null && voiceForMix != treated) voiceForMix.delete()
                 } else { video = screenFile; message = "Video saved without audio" }
             }
             val finished = video
@@ -871,7 +1058,8 @@ class MicService : Service() {
                     voiceMix = voiceLevel, gameMix = gameLevel,
                     callMix = callLevel, masterMix = masterLevel,
                     voiceMutes = voiceMutes, gameMutes = gameMutes, callMutes = callMutes,
-                    duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc,
+                    gameGainAutomation = gameGainAutomation, callGainAutomation = callGainAutomation,
+                    duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc, gateMode = gateMode,
                     exact = true))
             }
             diagnostic.note("Call guard: ${guard.yields} yields, ${guard.steals} silenced-call releases, blocked=${guard.blocked}")
@@ -891,6 +1079,9 @@ class MicService : Service() {
             }
         }
     }
+    private fun builtinMic(manager: AudioManager): android.media.AudioDeviceInfo? = runCatching {
+        manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
+    }.getOrNull()
     /** Input device matching the call's communication device (Android 12+), or null. */
     private fun communicationInput(manager: AudioManager): AudioDeviceInfo? {
         if (Build.VERSION.SDK_INT < 31) return null
