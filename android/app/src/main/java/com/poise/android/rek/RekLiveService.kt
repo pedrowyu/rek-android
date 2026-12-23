@@ -50,7 +50,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val cameraStatus: String = "off", val cameraPlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
     val cameraFront: Boolean = true, val cameraMirror: Boolean = true,
     val voicePeakAt: Long = 0L, val avatarStatus: String = "off", val avatarTalking: Boolean = false,
-    val avatarConfig: LiveAvatarConfig = LiveAvatarConfig()) {
+    val avatarConfig: LiveAvatarConfig = LiveAvatarConfig(), val avatarTracking: String = "off") {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -114,6 +114,8 @@ class RekLiveService : Service() {
     @Volatile private var avatarLayer: LiveVisualLayer? = null
     private var avatarSource: LiveAvatarSource? = null
     private var avatarSerial = 0L
+    private var avatarCameraAllowed = false
+    private var avatarCameraRotation = 0
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
@@ -126,6 +128,7 @@ class RekLiveService : Service() {
                 when (intent.getStringExtra("command")) {
                     "hide" -> hideAvatar("hidden")
                     "show" -> startAvatar()
+                    "calibrate" -> avatarSource?.recalibrate()
                     "apply" -> {
                         val config = state.value.avatarConfig
                         val layout = config.placement.copy(x = intent.getFloatExtra("x",config.placement.x),
@@ -134,7 +137,8 @@ class RekLiveService : Service() {
                             opacity = intent.getFloatExtra("opacity",config.placement.opacity))
                         val updated = config.copy(placement = layout,
                             thresholdDb = intent.getFloatExtra("threshold",config.thresholdDb),
-                            holdMs = intent.getIntExtra("hold",config.holdMs)).sanitized()
+                            holdMs = intent.getIntExtra("hold",config.holdMs),
+                            motionStrength = intent.getFloatExtra("motionStrength",config.motionStrength)).sanitized()
                         avatarLayer?.setPlacement(updated.placement)
                         state.update { it.copy(avatarConfig = updated) }
                     }
@@ -205,10 +209,15 @@ class RekLiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val cameraRequested = intent.getBooleanExtra("facecam", false)
+        val trackingRequested = intent.getBooleanExtra("avatar", false) &&
+            intent.getBooleanExtra("avatarTracking", false)
+        // Never open two local camera sources, even if a malformed intent requests both.
+        val cameraRequested = intent.getBooleanExtra("facecam", false) && !trackingRequested
         // The camera type must be declared at the initial, user-authorized foreground start.
-        val cameraAllowed = cameraRequested && Build.VERSION.SDK_INT >= 30 &&
+        val cameraPermission = Build.VERSION.SDK_INT >= 30 &&
             checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val cameraAllowed = cameraRequested && cameraPermission
+        avatarCameraAllowed = trackingRequested && cameraPermission
         @Suppress("DEPRECATION")
         val rotation = when (getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
             Surface.ROTATION_90 -> 90
@@ -216,6 +225,7 @@ class RekLiveService : Service() {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
+        avatarCameraRotation = rotation
         cameraConfig = if (cameraAllowed) LiveCameraConfig(
             front = intent.getBooleanExtra("cameraFront", true), mirror = intent.getBooleanExtra("cameraMirror", true),
             rotation = rotation, placement = LiveLayerPlacement(
@@ -233,7 +243,8 @@ class RekLiveService : Service() {
         val avatarConfig = LiveAvatarConfig(
             LiveLayerPlacement(x = intent.getFloatExtra("avatarX",0f), y = intent.getFloatExtra("avatarY",100f),
                 size = intent.getFloatExtra("avatarSize",28f), opacity = intent.getFloatExtra("avatarOpacity",100f)),
-            intent.getFloatExtra("avatarThreshold",-38f), intent.getIntExtra("avatarHold",220)).sanitized()
+            intent.getFloatExtra("avatarThreshold",-38f), intent.getIntExtra("avatarHold",220),
+            trackingRequested, intent.getFloatExtra("avatarMotionStrength",.7f)).sanitized()
         val model = intent.getStringExtra("model")?.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off"
         val source = intent.getStringExtra("micSource") ?: "MIC"
         advanced = intent.getBooleanExtra("shizuku", false) && audio != "mic"
@@ -261,13 +272,14 @@ class RekLiveService : Service() {
             cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
             cameraPlacement = cameraConfig?.placement ?: LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
             cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true,
-            avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig)
+            avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig,
+            avatarTracking = if (avatarCameraAllowed) "searching" else if (trackingRequested) "unavailable" else "off")
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
             val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                 (if (audio != "device") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-                (if (cameraAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+                (if (cameraAllowed || avatarCameraAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
             startForeground(NOTIFICATION, notification(), type)
             val id = ++generation
             val checker = object : ConnectChecker {
@@ -495,8 +507,12 @@ class RekLiveService : Service() {
         val layer = avatarLayer ?: run { state.update { it.copy(avatarStatus = "error") }; return }
         val id = ++avatarSerial
         val layerId = layer.begin(state.value.avatarConfig.placement)
-        state.update { it.copy(avatarStatus = "loading", avatarTalking = false) }
+        state.update { it.copy(avatarStatus = "loading", avatarTalking = false,
+            avatarTracking = if (avatarCameraAllowed) "searching" else if (it.avatarConfig.tracking) "unavailable" else "off") }
+        var tracker: LiveFaceMotion? = null
         try {
+            if (avatarCameraAllowed && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                tracker = runCatching { LiveFaceMotion(this,avatarCameraRotation) }.getOrNull()
             val source = LiveAvatarSource(this, { state.value }, { bitmap, talking ->
                 layer.submit(bitmap,layerId)
                 handler.post {
@@ -504,10 +520,12 @@ class RekLiveService : Service() {
                 }
             }, {
                 handler.post { if (!finishing && avatarSerial == id) hideAvatar("error") }
+            }, tracker, { tracking ->
+                handler.post { if (!finishing && avatarSerial == id) state.update { it.copy(avatarTracking = tracking) } }
             })
             avatarSource = source
             source.start()
-        } catch (_: Exception) { hideAvatar("error"); return }
+        } catch (_: Exception) { tracker?.close(); hideAvatar("error"); return }
         val deadline = SystemClock.elapsedRealtime() + 8000
         fun checkFrame() {
             if (finishing || avatarSerial != id) return
@@ -524,7 +542,7 @@ class RekLiveService : Service() {
         val source = avatarSource
         avatarSource = null
         runCatching { source?.close() }
-        state.update { it.copy(avatarStatus = status, avatarTalking = false) }
+        state.update { it.copy(avatarStatus = status, avatarTalking = false, avatarTracking = "off") }
     }
 
     /** Opt-in video-only camera, independent of the Activity and the audio pipeline. */
@@ -669,6 +687,7 @@ class RekLiveService : Service() {
         generation++
         hideAvatar("off")
         avatarEnabled = false
+        avatarCameraAllowed = false
         avatarLayer?.closePending()
         hideCamera("off")
         cameraConfig = null

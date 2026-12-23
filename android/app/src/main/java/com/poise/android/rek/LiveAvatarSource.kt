@@ -17,11 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal data class LiveAvatarConfig(
     val placement: LiveLayerPlacement = LiveLayerPlacement(x = 0f, y = 100f, size = 28f),
     val thresholdDb: Float = -38f,
-    val holdMs: Int = 220
+    val holdMs: Int = 220,
+    val tracking: Boolean = false, val motionStrength: Float = .7f
 ) {
     fun sanitized() = copy(placement = placement.copy(keyGreen = false).sanitized(),
         thresholdDb = thresholdDb.takeIf { it.isFinite() }?.coerceIn(-65f,-12f) ?: -38f,
-        holdMs = holdMs.coerceIn(80,600))
+        holdMs = holdMs.coerceIn(80,600),
+        motionStrength = motionStrength.takeIf { it.isFinite() }?.coerceIn(0f,1f) ?: .7f)
 }
 
 internal enum class AvatarPose(val filename: String) { IDLE("idle.png"), TALK("talk.png") }
@@ -89,11 +91,13 @@ internal class LiveAvatarGate {
     }
 }
 
-/** The worker owns both decoded PNGs and emits only on a pose change.
- * No camera or second audio capture is opened. */
+/** The worker owns both PNGs, optionally uses local camera motion,
+ * and never opens a second microphone. */
 internal class LiveAvatarSource(private val context: Context,
     private val settings: () -> LiveStatus, private val onFrame: (Bitmap,Boolean) -> Unit,
-    private val onFailure: () -> Unit) {
+    private val onFailure: () -> Unit,
+    private val tracker: LiveFaceMotion? = null,
+    private val onTracking: (String) -> Unit = {}) {
     private val worker = HandlerThread("REK PNGTuber").also { it.start() }
     private val handler = Handler(worker.looper)
     private val closed = AtomicBoolean(false)
@@ -101,6 +105,11 @@ internal class LiveAvatarSource(private val context: Context,
     private var idle: Bitmap? = null
     private var talk: Bitmap? = null
     private var lastPose: Boolean? = null
+    private var lastMotion: AvatarMotion? = null
+    private var lastStrength = -1f
+    private var lastTracking: String? = null
+
+    fun recalibrate() { tracker?.recalibrate() }
 
     fun start() {
         handler.post {
@@ -108,6 +117,8 @@ internal class LiveAvatarSource(private val context: Context,
                 if (closed.get()) return@post
                 val pair = LiveAvatarAssets.pair(context)
                 idle = pair.first; talk = pair.second
+                if (closed.get()) return@post
+                tracker?.start()
                 tick()
             } catch (_: Exception) { fail() }
         }
@@ -121,11 +132,22 @@ internal class LiveAvatarSource(private val context: Context,
             val peak = if (s.phase != "live" || s.muted || s.voiceMuted || s.micIssue != null ||
                 s.audio == "device" || s.voicePeakAt <= 0 || now - s.voicePeakAt > 350) null else s.voicePeakDb
             val speaking = gate.update(peak,now,s.avatarConfig.thresholdDb,s.avatarConfig.holdMs)
-            if (lastPose != speaking) {
+            val motion = tracker?.current(now) ?: AvatarMotion()
+            val tracking = s.avatarConfig.tracking
+            val trackingState = if (!tracking) "off" else if (tracker == null || tracker.failed()) "unavailable"
+                else if (motion.valid(now)) "active" else "searching"
+            if (lastTracking != trackingState) {
+                lastTracking = trackingState; onTracking(trackingState)
+            }
+            val strength = s.avatarConfig.motionStrength
+            if (lastPose != speaking || (tracking && (LiveMotionRenderer.changed(lastMotion,motion) || lastStrength != strength))) {
                 val image = checkNotNull(if (speaking) talk else idle)
-                val frame = checkNotNull(image.copy(Bitmap.Config.ARGB_8888,false))
+                val frame = if (tracking) LiveMotionRenderer.render(image,motion,strength)
+                    else checkNotNull(image.copy(Bitmap.Config.ARGB_8888,false))
                 if (closed.get()) frame.recycle() else onFrame(frame,speaking)
                 lastPose = speaking
+                lastMotion = motion
+                lastStrength = strength
             }
             if (!closed.get()) handler.postDelayed({ tick() },80)
         } catch (_: Exception) { fail() }
@@ -137,11 +159,14 @@ internal class LiveAvatarSource(private val context: Context,
     }
 
     fun close() {
-        if (closed.compareAndSet(false,true)) handler.post {
-            handler.removeCallbacksAndMessages(null)
-            idle?.recycle(); idle = null
-            talk?.recycle(); talk = null
-            worker.quitSafely()
+        if (closed.compareAndSet(false,true)) {
+            tracker?.close()
+            handler.post {
+                handler.removeCallbacksAndMessages(null)
+                idle?.recycle(); idle = null
+                talk?.recycle(); talk = null
+                worker.quitSafely()
+            }
         }
     }
 }

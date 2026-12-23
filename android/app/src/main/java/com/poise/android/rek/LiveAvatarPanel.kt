@@ -2,6 +2,7 @@ package com.poise.android.rek
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -80,11 +81,18 @@ internal fun LiveAvatarSetup(enabled: Boolean, config: LiveAvatarConfig, editabl
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rek.CardHigh)
         .border(1.dp, Rek.Line, RoundedCornerShape(18.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("PNGTuber", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(if (config.tracking) "VTuber 2D Lite" else "PNGTuber", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Toggle(t("Incluir avatar", "Include avatar"),
             t("Duas expressões que reagem à sua voz.", "Two poses that react to your voice."),
             enabled, canEdit, onEnabled)
         if (enabled) {
+            Toggle(t("Rastreamento facial (VTuber Lite)", "Face tracking (VTuber Lite)"),
+                t("Android 11+. A câmera frontal movimenta os PNGs; somente o avatar entra na composição.",
+                    "Android 11+. The front camera moves the PNGs; only the avatar enters the composition."),
+                config.tracking, canEdit && Build.VERSION.SDK_INT >= 30) { onConfig(config.copy(tracking = it)) }
+            if (config.tracking) Text(t("Ao iniciar, olhe para a câmera em posição neutra. Movimento 2D básico, sem rig Live2D/VRM ou detecção de piscadas.",
+                "Start facing the camera in a neutral pose. Basic 2D motion, no Live2D/VRM rig or blink detection."),
+                color = Rek.Sub, fontSize = 12.sp)
             val preview = if (previewTalking) talk else idle
             Box(Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp))
                 .background(Rek.Black).border(1.dp, Rek.Line, RoundedCornerShape(12.dp)),
@@ -129,7 +137,7 @@ internal fun LiveAvatarRuntimePanel(state: LiveStatus, t: (String, String) -> St
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rek.CardHigh)
         .border(1.dp, Rek.Line, RoundedCornerShape(18.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("PNGTuber", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(if (state.avatarConfig.tracking) "VTuber 2D Lite" else "PNGTuber", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Text(when (state.avatarStatus) {
             "active" -> if (state.avatarTalking) t("Falando", "Talking") else t("Em silêncio", "Idle")
             "loading", "waiting" -> t("Carregando avatar…", "Loading avatar…")
@@ -137,6 +145,15 @@ internal fun LiveAvatarRuntimePanel(state: LiveStatus, t: (String, String) -> St
             else -> t("Falha no avatar. A live continua.", "Avatar failed. Broadcast continues.")
         }, color = if (state.avatarStatus == "active" && state.avatarTalking) Rek.Green
             else if (state.avatarStatus == "error") Rek.Amber else Rek.Sub, fontSize = 13.sp)
+        if (state.avatarConfig.tracking && state.avatarStatus == "active") {
+            Text(when (state.avatarTracking) {
+                "active" -> t("Rosto detectado · rastreamento local", "Face detected · local tracking")
+                "searching" -> t("Procurando rosto…", "Looking for face…")
+                else -> t("Rastreamento indisponível · avatar por voz", "Tracking unavailable · voice avatar")
+            }, color = if (state.avatarTracking == "active") Rek.Green else Rek.Amber, fontSize = 12.sp)
+            ActionButton(t("Recalibrar posição neutra", "Recalibrate neutral position"), Modifier.fillMaxWidth(),
+                enabled = state.avatarTracking in listOf("active","searching")) { command("calibrate") }
+        }
         val hidden = state.avatarStatus in listOf("hidden","error")
         ActionButton(if (hidden) t("Mostrar avatar", "Show avatar") else t("Ocultar avatar", "Hide avatar"),
             Modifier.fillMaxWidth()) { command(if (hidden) "show" else "hide") }
@@ -151,7 +168,8 @@ internal fun LiveAvatarRuntimePanel(state: LiveStatus, t: (String, String) -> St
                 .setAction(RekLiveService.AVATAR).putExtra("command","apply")
                 .putExtra("x",layout.x).putExtra("y",layout.y)
                 .putExtra("size",layout.size).putExtra("opacity",layout.opacity)
-                .putExtra("threshold",draft.thresholdDb).putExtra("hold",draft.holdMs))
+                .putExtra("threshold",draft.thresholdDb).putExtra("hold",draft.holdMs)
+                .putExtra("motionStrength",draft.motionStrength))
         }
     }
 }
@@ -160,6 +178,9 @@ internal fun LiveAvatarRuntimePanel(state: LiveStatus, t: (String, String) -> St
 private fun LiveAvatarControls(config: LiveAvatarConfig, enabled: Boolean,
     onConfig: (LiveAvatarConfig) -> Unit, t: (String, String) -> String) {
     val layout = config.placement
+    if (config.tracking) Level(t("Intensidade do movimento", "Motion strength"),
+        (config.motionStrength*100).toInt().toString() + "%", config.motionStrength,0f..1f,
+        enabled = enabled) { onConfig(config.copy(motionStrength = it)) }
     Level(t("Sensibilidade (limiar)", "Sensitivity (threshold)"), config.thresholdDb.toInt().toString() + " dBFS",
         config.thresholdDb,-65f..-12f, enabled = enabled) { onConfig(config.copy(thresholdDb = it)) }
     Text(t("Valores mais negativos reagem a vozes mais baixas.", "More negative values react to quieter voices."),

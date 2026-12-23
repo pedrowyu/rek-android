@@ -121,6 +121,8 @@ class RekActivity : ComponentActivity() {
                     .putExtra("avatarX", request.avatar?.placement?.x ?: 0f).putExtra("avatarY", request.avatar?.placement?.y ?: 100f)
                     .putExtra("avatarSize", request.avatar?.placement?.size ?: 28f).putExtra("avatarOpacity", request.avatar?.placement?.opacity ?: 100f)
                     .putExtra("avatarThreshold", request.avatar?.thresholdDb ?: -38f).putExtra("avatarHold", request.avatar?.holdMs ?: 220)
+                    .putExtra("avatarTracking", request.avatar?.tracking ?: false)
+                    .putExtra("avatarMotionStrength", request.avatar?.motionStrength ?: .7f)
                     .putExtra("facecam", request.camera != null)
                     .putExtra("cameraFront", request.camera?.front ?: true).putExtra("cameraMirror", request.camera?.mirror ?: true)
                     .putExtra("cameraX", request.camera?.placement?.x ?: 100f).putExtra("cameraY", request.camera?.placement?.y ?: 100f)
@@ -990,7 +992,8 @@ class RekActivity : ComponentActivity() {
         }
         pendingLive = request
         val missing = buildList {
-            if (request.camera != null && ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+            if ((request.camera != null || request.avatar?.tracking == true) &&
+                ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.CAMERA)
             if (ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.RECORD_AUDIO)

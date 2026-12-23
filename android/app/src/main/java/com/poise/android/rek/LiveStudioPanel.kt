@@ -168,10 +168,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
             LiveScenePanel(state, !busy && !recording, t)
             LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
-                { avatarEnabled = it }, { avatarConfig = it },
+                { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
+                { avatarConfig = it; if (avatarEnabled && it.tracking) cameraEnabled = false },
                 { avatarAssetsReady = it }, { avatarImporting = it }, t)
-            LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording,
+            LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording && !(avatarEnabled && avatarConfig.tracking),
                 { cameraEnabled = it }, { cameraConfig = it }, t)
+            if (avatarEnabled && avatarConfig.tracking)
+                Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
+                    color = Rek.Sub, fontSize = 12.sp)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
             Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
@@ -198,8 +202,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
                 (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
                     " The broadcast includes call audio; confirm that all participants have consented.") else "") +
-                (if (avatarEnabled) t(" O avatar PNGTuber também fará parte do vídeo.",
-                    " The PNGTuber avatar will also appear in the video.") else "") +
+                (if (avatarEnabled) t(" O avatar também fará parte do vídeo.",
+                    " The avatar will also appear in the video.") else "") +
+                (if (avatarEnabled && avatarConfig.tracking) t(" A câmera frontal será usada para rastreamento local; apenas o avatar será composto.",
+                    " The front camera is used for local tracking; only the avatar is composited.") else "") +
                 (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
                     " The selected camera video will also be broadcast.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
@@ -208,7 +214,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             confirmButton = { TextButton(onClick = {
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
-                    cameraConfig.takeIf { cameraEnabled && Build.VERSION.SDK_INT >= 30 },
+                    cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
                     avatarConfig.sanitized().takeIf { avatarEnabled })
                 key = ""
                 browserUrl = ""
