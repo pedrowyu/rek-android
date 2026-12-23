@@ -10,14 +10,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Official YouTube Data API, read-only public chats. Fixed HTTPS origin,
  * no redirects, no scraping, no posting and no disk cache. */
 internal class YouTubeChatSource(private val config: YouTubeChatConfig,
-    private val publish: (CompanionChatSnapshot) -> Unit) {
+    private val publish: (CompanionChatSnapshot) -> Unit) : LiveChatSource {
     private val closed = AtomicBoolean(false)
     @Volatile private var connection: HttpsURLConnection? = null
     private val worker = Thread({ run() },"REK YouTube chat")
     private val history = CompanionChatHistory()
     private class ApiFailure(val code: String) : Exception()
 
-    fun start() = worker.start()
+    override fun start() = worker.start()
     private fun status(code: String) { if (!closed.get()) publish(CompanionChatSnapshot(code)) }
     private fun encode(s: String) = URLEncoder.encode(s,"UTF-8")
     private fun request(method: String,query: String): JSONObject {
@@ -106,7 +106,7 @@ internal class YouTubeChatSource(private val config: YouTubeChatConfig,
         } catch (e: ApiFailure) { status(e.code) }
         catch (_: Exception) { status("error") }
     }
-    fun close() {
+    override fun close() {
         if (!closed.compareAndSet(false,true)) return
         runCatching { connection?.disconnect() }
         worker.interrupt()

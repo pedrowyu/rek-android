@@ -7,8 +7,17 @@ internal data class CompanionChatSnapshot(val status: String,val messages: List<
     }
 }
 
+internal interface LiveChatConfig {
+    fun source(publish: (CompanionChatSnapshot) -> Unit): LiveChatSource
+}
+internal interface LiveChatSource : AutoCloseable {
+    fun start()
+    override fun close()
+}
+
 /** Public chat only. No generated toString containing credentials. */
-internal class YouTubeChatConfig private constructor(val videoId: String,val apiKey: String) {
+internal class YouTubeChatConfig private constructor(val videoId: String,val apiKey: String) : LiveChatConfig {
+    override fun source(publish: (CompanionChatSnapshot) -> Unit) = YouTubeChatSource(this,publish)
     companion object {
         fun parse(video: String,key: String): YouTubeChatConfig? {
             val id = video.trim()
@@ -33,6 +42,7 @@ internal class CompanionChatHistory {
         items[id] = Item(channel.take(256),CompanionChatMessage(clean(author,80),safe))
         while (items.size > 30) items.remove(items.keys.first())
     }
+    fun clear() { items.clear() }
     fun delete(id: String) { items.remove(id) }
     fun ban(channel: String) {
         if (channel.isNotBlank()) items.entries.removeAll { it.value.channel == channel }

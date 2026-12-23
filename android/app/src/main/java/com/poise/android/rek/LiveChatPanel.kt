@@ -30,30 +30,37 @@ private fun chatStatus(code: String,t: (String,String) -> String) = when (code) 
 }
 
 @Composable
-internal fun LiveChatSetup(enabled: Boolean,video: String,key: String,hasMonitor: Boolean,editable: Boolean,
-    onEnabled: (Boolean) -> Unit,onVideo: (String) -> Unit,onKey: (String) -> Unit,t: (String,String) -> String) {
+internal fun LiveChatSetup(enabled: Boolean,platform: String,video: String,login: String,key: String,hasMonitor: Boolean,editable: Boolean,
+    onEnabled: (Boolean) -> Unit,onPlatform: (String) -> Unit,onVideo: (String) -> Unit,onLogin: (String) -> Unit,
+    onKey: (String) -> Unit,t: (String,String) -> String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rek.CardHigh)
         .border(1.dp,Rek.Line,RoundedCornerShape(18.dp)).padding(12.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(t("Chat da live","Live chat"),color = Rek.Text,fontSize = 18.sp,fontWeight = FontWeight.Bold)
-        Toggle(t("Chat público do YouTube","Public YouTube chat"),
+        Toggle(t("Ativar chat da live","Enable live chat"),
             t("Somente leitura · Companion do Program Monitor","Read only · Program Monitor Companion"),
             enabled,editable && hasMonitor,onEnabled)
         if (!hasMonitor) Text(t("Selecione o Companion do monitor para habilitar o chat.",
             "Select a monitor Companion to enable chat."),color = Rek.Sub,fontSize = 12.sp)
         if (enabled) {
+            SelectBox(listOf("youtube" to "YouTube","twitch" to "Twitch"),platform,editable,onPlatform)
             OutlinedTextField(value = video,onValueChange = { onVideo(it.take(32)) },
-                label = { Text(t("ID do vídeo da live","Live video ID")) },singleLine = true,
+                label = { Text(if (platform == "twitch") t("Canal Twitch","Twitch channel") else t("ID do vídeo da live","Live video ID")) },singleLine = true,
                 enabled = editable,modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = key,onValueChange = { onKey(it.take(128)) },
-                label = { Text(t("Chave da API YouTube Data v3","YouTube Data v3 API key")) },
+            if (platform == "twitch") OutlinedTextField(value = login,onValueChange = { onLogin(it.take(32)) },
+                label = { Text(t("Seu login Twitch","Your Twitch login")) },singleLine = true,
+                enabled = editable,modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = key,onValueChange = { onKey(it.take(256)) },
+                label = { Text(if (platform == "twitch") t("Token OAuth Twitch (chat:read)","Twitch OAuth token (chat:read)") else t("Chave da API YouTube Data v3","YouTube Data v3 API key")) },
                 singleLine = true,enabled = editable,modifier = Modifier.fillMaxWidth(),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            Text(t("Use uma chave própria restrita à YouTube Data API. Não será salva nem enviada ao Companion. Chats privados ou exclusivos exigem OAuth, ainda não disponível.",
-                "Use your own key restricted to YouTube Data API. It is not saved or sent to Companion. Private or members-only chats require OAuth, not available yet."),
+            Text(if (platform == "twitch") t("Use seu próprio token de usuário com chat:read, obtido pela autenticação oficial Twitch. O token fica apenas na memória do host.",
+                "Use your own user token with chat:read from official Twitch authentication. The token stays only in host memory.")
+                else t("Use uma chave própria restrita à YouTube Data API. Não será salva nem enviada ao Companion. Chats privados ou exclusivos exigem OAuth.",
+                "Use your own key restricted to YouTube Data API. It is not saved or sent to Companion. Private or members-only chats require OAuth."),
                 color = Rek.Sub,fontSize = 12.sp)
-            if (YouTubeChatConfig.parse(video,key) == null) Text(t("Informe o ID de 11 caracteres e uma chave válida para continuar.",
-                "Enter the 11-character video ID and a valid key to continue."),color = Rek.Amber,fontSize = 12.sp)
+            val valid = if (platform == "twitch") TwitchChatConfig.parse(video,login,key) != null else YouTubeChatConfig.parse(video,key) != null
+            if (!valid) Text(t("Preencha os dados válidos da plataforma.","Enter valid platform credentials."),color = Rek.Amber,fontSize = 12.sp)
         }
     }
 }
@@ -62,7 +69,7 @@ internal fun LiveChatSetup(enabled: Boolean,video: String,key: String,hasMonitor
 internal fun LiveChatRuntimePanel(state: LiveStatus,t: (String,String) -> String) {
     if (state.chatStatus == "off") return
     val context = LocalContext.current
-    SectionTitle(t("Chat do YouTube","YouTube chat"))
+    SectionTitle(t("Chat da plataforma","Platform chat"))
     Text(chatStatus(state.chatStatus,t),color = if (state.chatStatus == "active") Rek.Green else Rek.Sub,fontSize = 13.sp)
     ActionButton(t("Encerrar compartilhamento do chat","Stop chat sharing"),Modifier.fillMaxWidth()) {
         context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.CHAT)
@@ -73,7 +80,7 @@ internal fun LiveChatRuntimePanel(state: LiveStatus,t: (String,String) -> String
 @Composable
 internal fun CompanionChatPanel(client: CompanionClient,state: CompanionClientState,t: (String,String) -> String) {
     SectionTitle(t("Chat da transmissão","Broadcast chat"))
-    Toggle(t("Acompanhar chat","Watch chat"),t("YouTube · somente leitura","YouTube · read only"),
+    Toggle(t("Acompanhar chat","Watch chat"),t("YouTube / Twitch · somente leitura","YouTube / Twitch · read only"),
         state.chatRequested,true) { client.requestChat(it) }
     if (!state.chatRequested) return
     val snapshot by client.chat.collectAsState()

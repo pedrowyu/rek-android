@@ -1026,6 +1026,7 @@ class RekActivity : ComponentActivity() {
                 return
             }
             lease.chatConfig = request.chat
+            lease.remoteControls = request.remoteControls
             pendingCompanionToken = CompanionLiveHandoff.offer(lease)
         } else companionWorkspace.close()
         pendingLive = request

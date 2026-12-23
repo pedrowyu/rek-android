@@ -33,7 +33,7 @@ internal class CompanionInvite private constructor(
 }
 
 internal object CompanionProtocol {
-    const val VERSION = 5
+    const val VERSION = 6
     const val MAGIC = 0x52454B31
     const val HELLO = 1
     const val APPROVED = 2
@@ -52,6 +52,9 @@ internal object CompanionProtocol {
     const val PROGRAM_EMPTY = 15
     const val CHAT_PULL = 16
     const val CHAT_SNAPSHOT = 17
+    const val CONTROL_REQUEST = 18
+    const val CONTROL_RESULT = 19
+    const val CONTROL_STATUS = 20
     const val MAX_JPEG = 256 * 1024
     const val MAX_NAME = 48
 
@@ -104,6 +107,17 @@ internal object CompanionProtocol {
         out.writeByte(PROGRAM_FRAME); out.writeInt(jpeg.size); out.write(jpeg); out.flush()
     }
 
+    fun writeControl(out: DataOutputStream,command: String) {
+        require(command in LiveRemoteCommands.ALL)
+        out.writeByte(CONTROL_REQUEST); out.writeUTF(command); out.flush()
+    }
+    fun writeControlResult(out: DataOutputStream,allowed: Boolean) {
+        out.writeByte(CONTROL_RESULT); out.writeBoolean(allowed); out.flush()
+    }
+    fun readControlResult(input: DataInputStream): Boolean {
+        require(input.readUnsignedByte() == CONTROL_RESULT)
+        return input.readBoolean()
+    }
     fun writeChat(out: DataOutputStream,snapshot: CompanionChatSnapshot) {
         val messages = snapshot.messages.takeLast(30)
         out.writeByte(CHAT_SNAPSHOT)

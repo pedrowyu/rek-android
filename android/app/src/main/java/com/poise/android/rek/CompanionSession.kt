@@ -66,6 +66,7 @@ internal class CompanionHost(private val address: String) {
         @Volatile var decision: Boolean? = null
         var peer: CompanionPeer? = null
         var lastFrameAt = 0L
+        var lastControlAt = 0L
     }
 
     private val lock = Any()
@@ -86,6 +87,7 @@ internal class CompanionHost(private val address: String) {
     private var programEnabled = false
     private var programDemandAt = 0L
     private var latestProgram: CompanionCameraFrame? = null
+    private var controlHandler: ((String) -> Unit)? = null
     private var chatEnabled = false
     private var latestChat = CompanionChatSnapshot("off")
 
@@ -219,6 +221,28 @@ internal class CompanionHost(private val address: String) {
                         }
                         CompanionProtocol.writeMessage(output,if (accepted) CompanionProtocol.CAMERA_ACK else CompanionProtocol.CAMERA_DENIED)
                     }
+                    CompanionProtocol.CONTROL_STATUS -> {
+                        val allowed = synchronized(lock) {
+                            controlHandler != null && sealedRoles?.programAllowed(session.id) == true &&
+                                sessions[session.id] === session && session.peer?.status == "connected"
+                        }
+                        CompanionProtocol.writeControlResult(output,allowed)
+                    }
+                    CompanionProtocol.CONTROL_REQUEST -> {
+                        val command = input.readUTF()
+                        val allowed = synchronized(lock) {
+                            val action = controlHandler
+                            val now = SystemClock.elapsedRealtime()
+                            if (action != null && sealedRoles?.programAllowed(session.id) == true &&
+                                sessions[session.id] === session && session.peer?.status == "connected" &&
+                                command in LiveRemoteCommands.ALL && now-session.lastControlAt >= 500L) {
+                                session.lastControlAt = now
+                                action(command)
+                                true
+                            } else false
+                        }
+                        CompanionProtocol.writeControlResult(output,allowed)
+                    }
                     CompanionProtocol.CHAT_PULL -> {
                         val snapshot = synchronized(lock) {
                             if (chatEnabled && sealedRoles?.programAllowed(session.id) == true &&
@@ -283,6 +307,11 @@ internal class CompanionHost(private val address: String) {
         CompanionLiveSelection(camera,program)
     }
 
+    fun setControls(handler: ((String) -> Unit)?) = synchronized(lock) {
+        val peer = sealedRoles?.programId
+        controlHandler = handler.takeIf { peer != null && sessions[peer]?.peer?.status == "connected" && !stopped.get() }
+    }
+
     fun setChatEnabled(enabled: Boolean) = synchronized(lock) {
         val id = sealedRoles?.programId
         chatEnabled = enabled && id != null && sessions[id]?.peer?.status == "connected" && !stopped.get()
@@ -333,7 +362,7 @@ internal class CompanionHost(private val address: String) {
         val session = synchronized(lock) {
             if (sealedRoles?.programAllowed(id) == true) {
                 programEnabled = false; programDemandAt = 0L; latestProgram = null
-                chatEnabled = false; latestChat = CompanionChatSnapshot("off")
+                chatEnabled = false; latestChat = CompanionChatSnapshot("off"); controlHandler = null
             }
             mutableFrames.value = mutableFrames.value - id
             sessions.remove(id)?.also { it.decision = false; it.approval.countDown(); publish() }
@@ -346,7 +375,7 @@ internal class CompanionHost(private val address: String) {
             sessions.remove(session.id)
             if (sealedRoles?.programAllowed(session.id) == true) {
                 programEnabled = false; programDemandAt = 0L; latestProgram = null
-                chatEnabled = false; latestChat = CompanionChatSnapshot("off")
+                chatEnabled = false; latestChat = CompanionChatSnapshot("off"); controlHandler = null
             }
             mutableFrames.value = mutableFrames.value - session.id
             publish()
@@ -358,7 +387,7 @@ internal class CompanionHost(private val address: String) {
         if (!stopped.compareAndSet(false,true)) return
         synchronized(lock) {
             phase = "closed"; invitation = null; expiration = 0
-            chatEnabled = false; latestChat = CompanionChatSnapshot("off")
+            chatEnabled = false; latestChat = CompanionChatSnapshot("off"); controlHandler = null
             runCatching { listener?.close() }
             sessions.values.forEach { it.decision = false; it.approval.countDown(); runCatching { it.socket.close() } }
             sessions.clear(); mutableFrames.value = emptyMap(); publish()
@@ -383,7 +412,7 @@ internal class CompanionCameraFrame(val jpeg: ByteArray,val receivedAt: Long,val
 
 internal data class CompanionClientState(val phase: String = "connecting",val rttMs: Long? = null,
     val cameraAllowed: Boolean = false,val cameraStatus: String = "off",val programRequested: Boolean = false,
-    val chatRequested: Boolean = false)
+    val chatRequested: Boolean = false,val controlsAllowed: Boolean = false,val controlResult: String = "")
 
 /** TLS pin verification happens before sending the one-time secret. A fresh
  * invitation and host approval are required after every disconnect. */
@@ -405,6 +434,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     val program: StateFlow<CompanionCameraFrame?> = programMutable
     private var programEpoch = 0L
     private var chatEpoch = 0L
+    private var pendingControl: String? = null
     private val chatMutable = MutableStateFlow(CompanionChatSnapshot("off"))
     val chat: StateFlow<CompanionChatSnapshot> = chatMutable
     private val mutable = MutableStateFlow(CompanionClientState())
@@ -419,6 +449,14 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
         programEpoch++
         mutable.value = mutable.value.copy(programRequested = value)
         programMutable.value = null
+    }
+
+    fun requestControl(command: String) = synchronized(lock) {
+        if (!stopped.get() && mutable.value.phase == "connected" && mutable.value.controlsAllowed &&
+            command in LiveRemoteCommands.ALL && pendingControl == null) {
+            pendingControl = command
+            mutable.value = mutable.value.copy(controlResult = "pending")
+        }
     }
 
     fun requestChat(value: Boolean) = synchronized(lock) {
@@ -551,8 +589,21 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
             client.soTimeout = 6000
             var lastPull = 0L
             var lastChatPull = 0L
+            var lastControlPoll = 0L
             while (!stopped.get()) {
                 val now = SystemClock.elapsedRealtime()
+                val command = synchronized(lock) { pendingControl.also { pendingControl = null } }
+                if (command != null) {
+                    CompanionProtocol.writeControl(output,command)
+                    val accepted = CompanionProtocol.readControlResult(input)
+                    synchronized(lock) { mutable.value = mutable.value.copy(controlResult = if (accepted) "sent" else "denied") }
+                }
+                if (now-lastControlPoll >= 2000L) {
+                    lastControlPoll = now
+                    CompanionProtocol.writeMessage(output,CompanionProtocol.CONTROL_STATUS)
+                    val allowed = CompanionProtocol.readControlResult(input)
+                    synchronized(lock) { mutable.value = mutable.value.copy(controlsAllowed = allowed) }
+                }
                 if (now-lastChatPull >= 2000L && mutable.value.chatRequested) {
                     lastChatPull = now
                     pullChat(input,output)
@@ -601,7 +652,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
             runCatching { connection?.close() }
             synchronized(lock) {
                 stopCameraLocked("off")
-                mutable.value = mutable.value.copy(cameraAllowed = false, programRequested = false,chatRequested = false)
+                mutable.value = mutable.value.copy(cameraAllowed = false, programRequested = false,chatRequested = false,controlsAllowed = false,controlResult = "")
                 programMutable.value = null
                 chatMutable.value = CompanionChatSnapshot("off")
                 socket = null; worker = null
