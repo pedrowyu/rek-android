@@ -117,6 +117,10 @@ class RekActivity : ComponentActivity() {
                     .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
                     .putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix).putExtra("masterMix", masterMix)
                     .putExtra("shizuku", request.shizuku).putExtra("micPriority", micPriority).putExtra("callMix", callMix)
+                    .putExtra("browserUrl", request.browser?.url)
+                    .putExtra("browserX", request.browser?.x ?: 100f).putExtra("browserY", request.browser?.y ?: 0f)
+                    .putExtra("browserSize", request.browser?.size ?: 40f).putExtra("browserGreen", request.browser?.keyGreen ?: false)
+                    .putExtra("browserOpacity", request.browser?.opacity ?: 100f)
                     .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
             } catch (_: Exception) {
                 RekLiveService.state.value = LiveStatus("error", message = "setup")

@@ -42,7 +42,8 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val advanced: Boolean = false, val splitCall: Boolean = false, val callGain: Float = .65f,
     val callMuted: Boolean = false, val callPeakDb: Float? = null,
     val scene: String = LiveSceneKind.GAMEPLAY.name, val sceneWidth: Int = 0, val sceneHeight: Int = 0,
-    val scenePending: Boolean = false, val sceneIssue: Boolean = false) {
+    val scenePending: Boolean = false, val sceneIssue: Boolean = false,
+    val browserStatus: String = "off", val browserPlacement: LiveLayerPlacement = LiveLayerPlacement()) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -53,6 +54,7 @@ class RekLiveService : Service() {
         const val START = "com.rek.live.START"
         const val STOP = "com.rek.live.STOP"
         const val SCENE = "com.rek.live.SCENE"
+        const val BROWSER = "com.rek.live.BROWSER"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -91,12 +93,34 @@ class RekLiveService : Service() {
     @Volatile private var sceneFilter: LiveSceneFilter? = null
     @Volatile private var sceneGl: GlInterface? = null
     private var sceneSerial = 0L
+    @Volatile private var browserConfig: LiveBrowserConfig? = null
+    @Volatile private var browserLayer: LiveVisualLayer? = null
+    private var browserSource: LiveBrowserSource? = null
+    private var browserSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == BROWSER) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && state.value.phase == "live" && browserConfig != null) {
+                when (intent.getStringExtra("command")) {
+                    "hide" -> hideBrowser("hidden")
+                    "show" -> startBrowser()
+                    "apply" -> {
+                        val current = state.value.browserPlacement
+                        val layout = current.copy(x = intent.getFloatExtra("x", current.x),
+                            y = intent.getFloatExtra("y", current.y), size = intent.getFloatExtra("size", current.size),
+                            opacity = intent.getFloatExtra("opacity", current.opacity)).sanitized()
+                        browserLayer?.setPlacement(layout)
+                        state.update { it.copy(browserPlacement = layout) }
+                    }
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == SCENE) {
             if (!sessionStarted) stopSelf()
             else if (!finishing && state.value.phase == "live") applyScene(intent)
@@ -124,6 +148,12 @@ class RekLiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val widgetUrl = intent.getStringExtra("browserUrl").orEmpty()
+        intent.removeExtra("browserUrl")
+        browserConfig = if (widgetUrl.isNotBlank()) LiveBrowserConfig.parse(widgetUrl,
+            intent.getFloatExtra("browserX", 100f), intent.getFloatExtra("browserY", 0f),
+            intent.getFloatExtra("browserSize", 40f), intent.getBooleanExtra("browserGreen", false),
+            intent.getFloatExtra("browserOpacity", 100f)) else null
         val audio = intent.getStringExtra("audio")?.takeIf { it in setOf("mic", "device", "mix") } ?: "mic"
         val model = intent.getStringExtra("model")?.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off"
         val source = intent.getStringExtra("micSource") ?: "MIC"
@@ -146,7 +176,9 @@ class RekLiveService : Service() {
         intent.removeExtra("endpoint")
         state.value = LiveStatus("starting", host = dest.host, audio = audio, gain = master,
             voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
-            advanced = advanced, callGain = callGain)
+            advanced = advanced, callGain = callGain,
+            browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
+            browserPlacement = browserConfig?.placement ?: LiveLayerPlacement())
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -165,6 +197,7 @@ class RekLiveService : Service() {
                 override fun onConnectionSuccess() = post {
                     state.update { it.copy(phase = "live", startedAt = SystemClock.elapsedRealtime()) }
                     refresh()
+                    if (browserConfig != null) startBrowser()
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
                 override fun onNewBitrate(bitrate: Long) = post { state.update { it.copy(bitrate = bitrate.coerceAtLeast(0)) } }
@@ -350,8 +383,52 @@ class RekLiveService : Service() {
         sceneGl = gl
         // Both normal and Shizuku video paths use the same single overlay on GL.
         gl.setFilter(filter)
+        if (browserConfig != null) {
+            val layer = LiveVisualLayer()
+            browserLayer = layer
+            gl.addFilter(layer)
+        }
         gl.setForceRender(true, 5)
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
+    }
+
+    /** Only the live service owns the widget, independent of the Activity lifecycle. */
+    private fun startBrowser() {
+        val config = browserConfig ?: return
+        val layer = browserLayer ?: run {
+            state.update { it.copy(browserStatus = "error") }
+            return
+        }
+        if (finishing || state.value.phase != "live" || browserSource != null) return
+        val id = ++browserSerial
+        val layerId = layer.begin(state.value.browserPlacement)
+        state.update { it.copy(browserStatus = "loading") }
+        val source = LiveBrowserSource(this, config, { bitmap ->
+            layer.submit(bitmap, layerId)
+        }, {
+            if (!finishing && browserSerial == id) hideBrowser("error")
+        })
+        browserSource = source
+        source.start()
+        val deadline = SystemClock.elapsedRealtime() + 30_000
+        fun checkFrame() {
+            if (finishing || browserSerial != id) return
+            if (layer.hasFrame(layerId)) {
+                state.update { it.copy(browserStatus = "active") }
+            } else if (SystemClock.elapsedRealtime() >= deadline) {
+                hideBrowser("error")
+            } else handler.postDelayed({ checkFrame() }, 200)
+        }
+        handler.postDelayed({ checkFrame() }, 200)
+    }
+
+    private fun hideBrowser(status: String) {
+        browserSerial++
+        browserLayer?.hide()
+        val source = browserSource
+        browserSource = null
+        runCatching { source?.close() }
+        state.update { it.copy(browserStatus = status) }
     }
 
     private fun applyScene(intent: Intent) {
@@ -407,6 +484,9 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         generation++
+        hideBrowser("off")
+        browserConfig = null
+        browserLayer?.closePending()
         sceneFilter?.closePending()
         sceneGl = null
         val s = state.value
@@ -418,6 +498,8 @@ class RekLiveService : Service() {
                 advancedStream = null
                 sceneFilter?.closePending()
                 sceneFilter = null
+                browserLayer?.closePending()
+                browserLayer = null
                 runCatching { if (generic?.isRecording == true) generic.stopRecord() }
                 runCatching { generic?.release() }
                 runCatching { advancedProjection?.stop() }
@@ -440,6 +522,7 @@ class RekLiveService : Service() {
         val display = stream
         stream = null
         sceneFilter = null
+        browserLayer = null
         runCatching { if (display?.isRecording() == true) display.stopRecord() }
         runCatching { display?.stopStream() }
         voiceInput?.stop()

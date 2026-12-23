@@ -18,7 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
-    val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean)
+    val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean,
+    val browser: LiveBrowserConfig? = null)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -36,6 +37,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
+    var browserEnabled by remember { mutableStateOf(false) }
+    var browserUrl by remember { mutableStateOf("") }
+    var browserPlacement by remember { mutableStateOf(LiveLayerPlacement()) }
+    val browserConfig = remember(browserEnabled, browserUrl, browserPlacement) {
+        if (browserEnabled) LiveBrowserConfig.parse(browserUrl, browserPlacement.x, browserPlacement.y,
+            browserPlacement.size, browserPlacement.keyGreen, browserPlacement.opacity) else null
+    }
+    val browserReady = !browserEnabled || browserConfig != null
     var confirm by remember { mutableStateOf(false) }
     val dest = remember(endpoint, key) { LiveDestination.parse(endpoint, key) }
     val busy = state.busy || pending
@@ -57,6 +66,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
                 LiveScenePanel(state, true, t)
+                LiveBrowserRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
                     LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
@@ -147,8 +157,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
             LiveScenePanel(state, !busy && !recording, t)
-            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Facecam, transições animadas e faixas locais independentes ainda não disponíveis.",
-                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Facecam, animated transitions and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
+            LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
+                { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
+            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Facecam, stinger personalizado e faixas locais independentes ainda não disponíveis.",
+                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Facecam, custom stinger and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
@@ -162,20 +174,24 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady) { confirm = true }
         }
     }
-    if (confirm && dest != null && !busy && shellReady) {
+    if (confirm && dest != null && !busy && shellReady && browserReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
                 (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
                     " The broadcast includes call audio; confirm that all participants have consented.") else "") +
+                (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
+                    " The external widget will also appear in the video. Use only trusted sources without private data.") else "") +
                 (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected)
+                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig)
                 key = ""
+                browserUrl = ""
+                browserEnabled = false
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })
