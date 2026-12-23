@@ -27,3 +27,7 @@ Five scene presets: plain gameplay, gameplay with a customizable title/subtitle 
 ## Extended Studio roadmap
 
 See [Companion & Remote Camera](REK-COMPANION.md) for flexible multi-device camera, program monitor, chat and remote controls, as well as the extended sources/transition roadmap. Design only; not yet implemented.
+
+## Scene transitions beta
+
+Cut, Fade, Swipe (horizontal wipe), and Fade to Black use a two-texture GPU compositor instead of repeated bitmap uploads. Each destination scene stores the selected transition and duration (200–1500 ms for animations). The filter blends the prior and next artwork with the same live gameplay frame, respects premultiplied transparency and acknowledges GL completion; the stream and local MP4 share the compositor. Static-screen render cadence is temporarily increased during transitions and restored afterward. Custom stinger clips, actual remote player latency, GL shader/alpha/orientation verification and on-device performance remain pending.

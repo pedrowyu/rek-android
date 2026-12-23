@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveScenesTest {
+    @Test fun transitionDurationAndFallback() {
+        assertEquals(LiveTransition.CUT, LiveTransition.from("unknown"))
+        assertEquals(0, LiveTransition.CUT.duration(400))
+        assertEquals(200, LiveTransition.FADE.duration(0))
+        assertEquals(1500, LiveTransition.SWIPE.duration(5000))
+        assertEquals(700, LiveTransition.DIP.duration(700))
+    }
     @Test fun sceneIdsAndCoveringAreExplicit() {
         assertEquals(LiveSceneKind.GAMEPLAY, LiveSceneKind.from("unknown"))
         assertFalse(LiveSceneKind.OVERLAY.coversScreen)

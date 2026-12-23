@@ -89,6 +89,7 @@ class RekLiveService : Service() {
     private var acquiredShell: IRekShell? = null
     private var acquiredProcessor: LiveVoiceProcessor? = null
     @Volatile private var sceneFilter: LiveSceneFilter? = null
+    @Volatile private var sceneGl: GlInterface? = null
     private var sceneSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
@@ -346,6 +347,7 @@ class RekLiveService : Service() {
     private fun installSceneFilter(gl: GlInterface, width: Int, height: Int) {
         val filter = LiveSceneFilter()
         sceneFilter = filter
+        sceneGl = gl
         // Both normal and Shizuku video paths use the same single overlay on GL.
         gl.setFilter(filter)
         gl.setForceRender(true, 5)
@@ -364,26 +366,35 @@ class RekLiveService : Service() {
             intent.getBooleanExtra("sceneFrame", false),
             intent.getStringExtra("sceneAccent") ?: "red"
         ).sanitized()
+        val transition = LiveTransition.from(intent.getStringExtra("sceneTransition"))
+        val duration = transition.duration(intent.getIntExtra("sceneDuration", 400))
         val id = generation
         val serial = ++sceneSerial
         try {
             val (w, h) = LiveSceneRenderer.textureSize(current.sceneWidth, current.sceneHeight)
             val bitmap = LiveSceneRenderer.render(spec, w, h)
             state.update { it.copy(scenePending = true, sceneIssue = false) }
-            val accepted = filter.submit(bitmap) {
+            if (duration > 0) sceneGl?.setForceRender(true, 20)
+            val accepted = filter.submit(bitmap, transition, duration) {
                 handler.post {
                     if (!finishing && generation == id && sceneSerial == serial) {
-                        // Indicates the GL upload, not confirmation of what the remote player sees.
+                        sceneGl?.setForceRender(true, 5)
+                        // Indicates GL composition, not remote playback confirmation.
                         state.update { it.copy(scene = spec.kind.name, scenePending = false, sceneIssue = false) }
                     }
                 }
             }
-            if (!accepted) state.update { it.copy(scenePending = false, sceneIssue = true) }
-            else handler.postDelayed({
-                if (!finishing && generation == id && sceneSerial == serial && state.value.scenePending)
+            if (!accepted) {
+                sceneGl?.setForceRender(true, 5)
+                state.update { it.copy(scenePending = false, sceneIssue = true) }
+            } else handler.postDelayed({
+                if (!finishing && generation == id && sceneSerial == serial && state.value.scenePending) {
+                    sceneGl?.setForceRender(true, 5)
                     state.update { it.copy(scenePending = false, sceneIssue = true) }
-            }, 3500)
+                }
+            }, 3500L + duration)
         } catch (_: Exception) {
+            sceneGl?.setForceRender(true, 5)
             state.update { it.copy(scenePending = false, sceneIssue = true) }
         }
     }
@@ -393,6 +404,7 @@ class RekLiveService : Service() {
         finishing = true
         generation++
         sceneFilter?.closePending()
+        sceneGl = null
         val s = state.value
         state.value = s.copy(phase = "stopping")
         if (advanced) {

@@ -8,7 +8,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
+import android.content.Context
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.os.SystemClock
+import com.pedro.encoder.input.gl.render.filters.BaseFilterRender
+import com.pedro.encoder.utils.gl.GlUtil
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Scene IDs remain stable for local preferences and the service intent. */
 internal enum class LiveSceneKind(val coversScreen: Boolean) {
@@ -136,37 +143,169 @@ internal object LiveSceneRenderer {
     }
 }
 
-/** One long-lived GL filter. Only the render thread uploads images; coalesce queued
- * changes and recycle superseded textures, rather than accumulating filters per scene. */
-internal class LiveSceneFilter : ImageObjectFilterRender() {
-    private data class Change(val bitmap: Bitmap, val applied: () -> Unit)
-    private var pending: Change? = Change(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)) { }
-    private var closed = false
+/** Transition choice belongs to the destination scene; duration is bounded. */
+internal enum class LiveTransition {
+    CUT, FADE, SWIPE, DIP;
+    fun label(pt: Boolean) = when (this) {
+        CUT -> if (pt) "Corte" else "Cut"
+        FADE -> "Fade"
+        SWIPE -> "Swipe"
+        DIP -> if (pt) "Fade ao preto" else "Fade to black"
+    }
+    fun duration(ms: Int): Int = if (this == CUT) 0 else ms.coerceIn(200, 1500)
+    companion object {
+        fun from(value: String?) = values().firstOrNull { it.name == value } ?: CUT
+    }
+}
 
-    @Synchronized fun submit(bitmap: Bitmap, applied: () -> Unit): Boolean {
+/** Two persistent textures, interpolated on the GL thread. Android bitmaps use
+ * premultiplied alpha. Blend each full composition (gameplay + artwork), then
+ * interpolate between them. No repeated bitmap allocations during an animation. */
+internal class LiveSceneFilter : BaseFilterRender() {
+    private data class Change(val bitmap: Bitmap, val transition: LiveTransition, val duration: Int, val applied: () -> Unit)
+    private var pending: Change? = null
+    private var closed = false
+    private val textures = IntArray(2)
+    private var program = 0
+    private var oldIndex = 0
+    private var newIndex = 0
+    private var started = 0L
+    private var duration = 0
+    private var mode = LiveTransition.CUT
+    private var applied: (() -> Unit)? = null
+    private var afterDraw: (() -> Unit)? = null
+    private var pos = -1
+    private var uv = -1
+    private var base = -1
+    private var previous = -1
+    private var next = -1
+    private var progressUniform = -1
+    private var modeUniform = -1
+
+    init {
+        val vertices = floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f)
+        squareVertex = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        squareVertex.put(vertices).position(0)
+    }
+
+    @Synchronized fun submit(bitmap: Bitmap, transition: LiveTransition, durationMs: Int, applied: () -> Unit): Boolean {
         if (closed) { bitmap.recycle(); return false }
         pending?.bitmap?.recycle()
-        pending = Change(bitmap, applied)
+        pending = Change(bitmap, transition, transition.duration(durationMs), applied)
         return true
+    }
+
+    override fun initGlFilter(context: Context) {
+        val vertex = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() { gl_Position = vec4(aPos, 0.0, 1.0); vUv = aUv; }
+        """.trimIndent()
+        val fragment = """
+            precision mediump float;
+            uniform sampler2D uBase;
+            uniform sampler2D uOld;
+            uniform sampler2D uNew;
+            uniform float uProgress;
+            uniform int uMode;
+            varying vec2 vUv;
+            vec3 composite(vec4 overlay, vec3 video) {
+                return overlay.rgb + video * (1.0 - overlay.a);
+            }
+            void main() {
+                vec3 video = texture2D(uBase, vUv).rgb;
+                vec2 artUv = vec2(vUv.x, 1.0 - vUv.y);
+                vec3 a = composite(texture2D(uOld, artUv), video);
+                vec3 b = composite(texture2D(uNew, artUv), video);
+                float p = clamp(uProgress, 0.0, 1.0);
+                vec3 result = b;
+                if (uMode == 1) result = mix(a, b, p);
+                else if (uMode == 2) result = mix(a, b, step(vUv.x, p));
+                else if (uMode == 3) result = p < 0.5 ? a * (1.0 - 2.0 * p) : b * (2.0 * p - 1.0);
+                gl_FragColor = vec4(result, 1.0);
+            }
+        """.trimIndent()
+        program = GlUtil.createProgram(vertex, fragment)
+        check(program != 0) { "Scene shader unavailable" }
+        pos = GLES20.glGetAttribLocation(program, "aPos")
+        uv = GLES20.glGetAttribLocation(program, "aUv")
+        base = GLES20.glGetUniformLocation(program, "uBase")
+        previous = GLES20.glGetUniformLocation(program, "uOld")
+        next = GLES20.glGetUniformLocation(program, "uNew")
+        progressUniform = GLES20.glGetUniformLocation(program, "uProgress")
+        modeUniform = GLES20.glGetUniformLocation(program, "uMode")
+        GLES20.glGenTextures(2, textures, 0)
+        val blank = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        try { textures.indices.forEach { upload(it, blank) } } finally { blank.recycle() }
+    }
+
+    private fun upload(index: Int, bitmap: Bitmap) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[index])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
     }
 
     @Synchronized override fun drawFilter() {
         val change = pending
         pending = null
-        if (change != null) setImage(change.bitmap)
-        // The library's TextureLoader recycles the uploaded bitmap.
-        super.drawFilter()
-        change?.applied?.invoke()
+        if (change != null && !closed) {
+            oldIndex = newIndex
+            newIndex = 1 - oldIndex
+            try { upload(newIndex, change.bitmap) } finally { change.bitmap.recycle() }
+            mode = change.transition
+            duration = change.duration
+            started = SystemClock.elapsedRealtime()
+            applied = change.applied
+        }
+        val progress = if (duration == 0) 1f else ((SystemClock.elapsedRealtime() - started).toFloat() / duration).coerceIn(0f, 1f)
+        GLES20.glUseProgram(program)
+        squareVertex.position(0)
+        GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 16, squareVertex)
+        GLES20.glEnableVertexAttribArray(pos)
+        squareVertex.position(2)
+        GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 16, squareVertex)
+        GLES20.glEnableVertexAttribArray(uv)
+        GLES20.glUniform1i(base, 4)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, previousTexId)
+        GLES20.glUniform1i(previous, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[oldIndex])
+        GLES20.glUniform1i(next, 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[newIndex])
+        GLES20.glUniform1f(progressUniform, progress)
+        GLES20.glUniform1i(modeUniform, if (progress >= 1f) 0 else mode.ordinal)
+        if (progress >= 1f) {
+            afterDraw = applied
+            applied = null
+            duration = 0
+        }
+    }
+
+    @Synchronized override fun draw() {
+        super.draw()
+        afterDraw?.invoke()
+        afterDraw = null
     }
 
     @Synchronized fun closePending() {
         closed = true
         pending?.bitmap?.recycle()
         pending = null
+        applied = null
+        afterDraw = null
     }
 
     @Synchronized override fun release() {
         closePending()
-        super.release()
+        GLES20.glDeleteTextures(2, textures, 0)
+        GLES20.glDeleteProgram(program)
+        program = 0
     }
 }

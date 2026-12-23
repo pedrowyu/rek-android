@@ -38,6 +38,16 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
             .putString(prefix + "_accent", scene.accent).apply()
     }
     var draft by remember { mutableStateOf(load(LiveSceneKind.GAMEPLAY)) }
+    var transition by remember(draft.kind) {
+        mutableStateOf(LiveTransition.from(prefs.getString(draft.kind.name + "_transition", "CUT")))
+    }
+    var duration by remember(draft.kind) {
+        mutableIntStateOf(prefs.getInt(draft.kind.name + "_duration", 400).coerceIn(200, 1500))
+    }
+    fun saveTransition() {
+        prefs.edit().putString(draft.kind.name + "_transition", transition.name)
+            .putInt(draft.kind.name + "_duration", duration).apply()
+    }
     val (previewW, previewH) = LiveSceneRenderer.textureSize(
         status.sceneWidth.takeIf { it > 0 } ?: 1280, status.sceneHeight.takeIf { it > 0 } ?: 720)
     val preview = remember(draft, previewW, previewH) {
@@ -72,18 +82,26 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                 Toggle(t("Moldura", "Frame"), null, draft.frame, enabled) { draft = draft.copy(frame = it) }
             }
         }
-        var saved by remember(draft) { mutableStateOf(false) }
+        SectionTitle(t("Transição", "Transition"))
+        SelectBox(LiveTransition.values().map { it to it.label(pt) }, transition, enabled) { transition = it }
+        if (transition != LiveTransition.CUT) {
+            Level(t("Duração", "Duration"), duration.toString() + " ms", duration.toFloat(), 200f..1500f,
+                enabled = enabled, steps = 12) { duration = it.toInt() }
+        }
+        var saved by remember(draft, transition, duration) { mutableStateOf(false) }
         ActionButton(if (saved) t("Cena salva", "Scene saved") else t("Salvar cena", "Save scene"),
-            Modifier.fillMaxWidth(), enabled = enabled) { save(draft); saved = true }
+            Modifier.fillMaxWidth(), enabled = enabled) { save(draft); saveTransition(); saved = true }
         if (status.phase == "live") {
             ActionButton(if (status.scenePending) t("Aplicando…", "Applying…") else t("Aplicar na transmissão", "Apply to broadcast"),
                 Modifier.fillMaxWidth(), primary = true, enabled = enabled && !status.scenePending) {
                 val scene = draft.sanitized()
                 save(scene)
+                saveTransition()
                 context.startService(Intent(context, RekLiveService::class.java).setAction(RekLiveService.SCENE)
                     .putExtra("scene", scene.kind.name).putExtra("sceneTitle", scene.title)
                     .putExtra("sceneSubtitle", scene.subtitle).putExtra("sceneTop", scene.top)
-                    .putExtra("sceneFrame", scene.frame).putExtra("sceneAccent", scene.accent))
+                    .putExtra("sceneFrame", scene.frame).putExtra("sceneAccent", scene.accent)
+                    .putExtra("sceneTransition", transition.name).putExtra("sceneDuration", duration))
             }
             if (status.sceneIssue) Text(t("Não foi possível aplicar a cena. Tente novamente.", "Could not apply scene. Try again."),
                 color = Rek.Amber, fontSize = 12.sp)
