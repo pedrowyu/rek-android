@@ -101,6 +101,28 @@ class RekActivity : ComponentActivity() {
     private var permissionError by mutableStateOf("")
     private var gallerySaving by mutableStateOf(false)
     private var galleryVersion by mutableIntStateOf(0)
+    private var pendingLive by mutableStateOf<LiveRequest?>(null)
+    private val liveProjection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val request = pendingLive
+        pendingLive = null
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null && request != null &&
+            !MicService.state.value.active && !MicService.state.value.finalizing && !RekLiveService.state.value.busy) {
+            try {
+                RekLiveService.state.value = LiveStatus("starting")
+                ContextCompat.startForegroundService(this, Intent(this, RekLiveService::class.java).setAction(RekLiveService.START)
+                    .putExtra("projection", data).putExtra("endpoint", request.endpoint).putExtra("key", request.key)
+                    .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
+                    .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
+            } catch (_: Exception) {
+                RekLiveService.state.value = LiveStatus("error", message = "setup")
+            }
+        } else RekLiveService.state.value = LiveStatus("error", message = "projection")
+    }
+    private val livePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        if (grants.values.all { it } && pendingLive != null) requestLiveProjection()
+        else { pendingLive = null; RekLiveService.state.value = LiveStatus("error", message = "setup") }
+    }
     private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { galleryVersion++ }
     private val videoPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { galleryVersion++ }
     private val pt get() = Locale.getDefault().language == "pt"
@@ -168,12 +190,13 @@ class RekActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
+            val live by RekLiveService.state.collectAsState()
             var tab by remember { mutableIntStateOf(0) } // beta9: never restore saved tab on startup
             MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Primary, onPrimary = Color.Black, secondary = Rek.Accent, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
                 Scaffold(containerColor = Rek.Black, contentColor = Rek.Text,
-                    topBar = { Column { Header(s); HorizontalDividerCompat() } },
+                    topBar = { Column { Header(s, live); HorizontalDividerCompat() } },
                     bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
                     key(tab) {
                         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())
@@ -181,10 +204,13 @@ class RekActivity : ComponentActivity() {
                             when (tab) {
                                 0 -> {
                                     PageHeading(t("Captura", "Capture"), t("Pronto para o próximo momento.", "Ready for the next moment."))
-                                    Hero(s)
+                                    if (live.busy) {
+                                        Text(t("Transmissão em andamento", "Broadcast in progress"), color = Rek.Accent, fontSize = 16.sp)
+                                        ActionButton(t("Abrir Studio", "Open Studio"), Modifier.fillMaxWidth(), primary = true) { tab = 4 }
+                                    } else Hero(s)
                                     if (s.active && !s.finalizing) {
                                         LiveCard(s)
-                                    } else if (!s.finalizing) {
+                                    } else if (!s.finalizing && !live.busy) {
                                         Result(s)
                                         SourcesCard()
                                         SectionTitle(t("Acesso rápido", "Quick access"))
@@ -207,7 +233,7 @@ class RekActivity : ComponentActivity() {
                                     VoiceDrawer(s)
                                     SectionTitle(t("Arquivos e aplicativo", "Files and app"))
                                     SaveDrawer(s)
-                                    RekUpdatePanel(updater, s.active || s.finalizing, ::t)
+                                    RekUpdatePanel(updater, s.active || s.finalizing || live.busy || pendingLive != null, ::t)
                                     StudioShortcut(t("Diagnóstico", "Diagnostics"), t("Permissões, rotas e relatório", "Permissions, routing and report"), 3, Modifier.fillMaxWidth()) { tab = 3 }
                                     Text("REK " + versionName(), color = Rek.Sub, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
                                 }
@@ -220,7 +246,7 @@ class RekActivity : ComponentActivity() {
                         }
                     }
                     if (accessibilityConsent) ConsentDialog()
-                    else RekUpdateDialog(updater, s.active || s.finalizing, ::t)
+                    else RekUpdateDialog(updater, s.active || s.finalizing || live.busy || pendingLive != null, ::t)
                 }
             }
         }
@@ -246,7 +272,7 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun Header(s: ProbeState) {
+    @Composable private fun Header(s: ProbeState, live: LiveStatus) {
         Row(Modifier.fillMaxWidth().background(Rek.Black).statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
@@ -255,6 +281,8 @@ class RekActivity : ComponentActivity() {
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 11.sp)
             }
             val (label, color) = when {
+                live.phase == "live" -> "LIVE" to Rek.Red
+                live.busy -> t("Live…", "Live…") to Rek.Accent
                 s.finalizing -> t("Salvando", "Saving") to Rek.Accent
                 s.active && s.paused -> t("Pausado", "Paused") to Rek.Amber
                 s.active -> "REC" to Rek.Red
@@ -283,15 +311,8 @@ class RekActivity : ComponentActivity() {
             MixDrawer(s, initiallyOpen = true)
             VoiceDrawer(s)
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
-            .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionTitle(t("Transmissão", "Broadcast"))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Live Studio", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                Badge(t("Em desenvolvimento", "In development"), Rek.Accent)
-            }
-            Text(t("Transmissões e cenas ainda não estão disponíveis nesta build.",
-                "Streaming and scenes are not available in this build yet."), color = Rek.Sub, fontSize = 13.sp)
+        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, ::t, ::beginLive) {
+            startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
     }
 
@@ -944,7 +965,30 @@ class RekActivity : ComponentActivity() {
     private fun open(uri: Uri) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
     }
+    private fun beginLive(request: LiveRequest) {
+        if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy || pendingLive != null) return
+        pendingLive = request
+        val missing = buildList {
+            if (ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (missing.isEmpty()) requestLiveProjection() else livePermissions.launch(missing.toTypedArray())
+    }
+
+    private fun requestLiveProjection() {
+        if (pendingLive == null) return
+        try {
+            liveProjection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+        } catch (_: Exception) {
+            pendingLive = null
+            RekLiveService.state.value = LiveStatus("error", message = "setup")
+        }
+    }
+
     private fun requestPermissionsForTest() {
+        if (RekLiveService.state.value.busy || pendingLive != null) return
         permissionError = ""
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -959,6 +1003,7 @@ class RekActivity : ComponentActivity() {
         else launchCapture(null)
     }
     private fun launchCapture(data: Intent?) {
+        if (RekLiveService.state.value.busy || pendingLive != null) return
         saveSettings()
         try {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)

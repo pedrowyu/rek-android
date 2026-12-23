@@ -53,7 +53,7 @@ internal class RekUpdater(private val activity: RekActivity) {
     fun check(manual: Boolean) {
         if (checking || downloading || (!manual && !automatic)) return
         if (!manual && lastCheck?.let { SystemClock.elapsedRealtime() - it < 15 * 60_000 } == true) return
-        if (MicService.state.value.active || MicService.state.value.finalizing) return
+        if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy) return
         checking = true
         error = null
         lastCheck = SystemClock.elapsedRealtime()
@@ -80,7 +80,7 @@ internal class RekUpdater(private val activity: RekActivity) {
 
     fun download() {
         val info = release ?: return
-        if (downloading || MicService.state.value.active || MicService.state.value.finalizing) return
+        if (downloading || MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy) return
         downloading = true
         progress = 0f
         error = null
@@ -97,11 +97,11 @@ internal class RekUpdater(private val activity: RekActivity) {
     fun install() {
         val apk = file ?: return
         val info = release ?: return
-        if (MicService.state.value.active || MicService.state.value.finalizing) return
+        if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy) return
         activity.lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) { RekUpdateClient.verifyApk(activity, apk, info.version) }
-                if (MicService.state.value.active || MicService.state.value.finalizing) return@launch
+                if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy) return@launch
                 if (!activity.packageManager.canRequestPackageInstalls()) {
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName)))
                     error = t("Autorize o REK a instalar apps e volte para tocar em Instalar.", "Allow REK to install apps, then return and tap Install.")

@@ -1,0 +1,7 @@
+# REK Live Studio — first beta
+
+This branch adds a separate screen broadcast foreground service using [RootEncoder 2.4.5](https://github.com/pedroSG94/RootEncoder/tree/2.4.5), Apache-2.0, pinned for the project's Kotlin 1.9 / Android 34 build. Credentials are entered each session, not persisted; callback reasons and URLs are not displayed. RTMPS validates both the platform trust chain and DNS SAN. Plain RTMP warns before starting. The user grants MediaProjection and audio permissions, explicitly confirms the destination, and may stop via the notification or Studio.
+
+Initial pipeline: H.264/AAC 30 FPS, screen + either microphone or Android-authorized internal playback; optional local MP4 from the same stream. It is separate from the existing advanced recorder; no simultaneous separate recorder, call splitting, AI, multitrack, camera, overlays, or transitions in this beta. Local stream recordings are app gallery files, not multitrack masters. Orientation changes and long sessions still require device validation. Do not broadcast confidential information; obtain permission to capture other people's audio.
+
+Test with a private/test RTMP server or unlisted platform broadcast, verify video, audio, stop notification, invalid keys and revoked screen permission, TLS host mismatch, and local playback. Confirm actual server playback, not only a connected status. No external endpoint has been tested yet.

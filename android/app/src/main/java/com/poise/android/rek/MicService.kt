@@ -275,6 +275,10 @@ class MicService : Service() {
         if (intent?.action == PAUSE) { togglePause(); refreshNotification(state.value, force = true); return START_NOT_STICKY }
         if (intent?.action == MUTE) { toggleMute(); return START_NOT_STICKY }
         if (intent?.action == PANEL) { togglePanel(); return START_NOT_STICKY }
+        if (intent?.action == START && RekLiveService.state.value.busy && worker == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action != START || worker != null || !running.compareAndSet(false, true)) return START_NOT_STICKY
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("projection", Intent::class.java) else intent.getParcelableExtra<Intent>("projection")

@@ -26,6 +26,8 @@
         </activity>
         <service android:name=".rek.MicService" android:exported="false"
             android:foregroundServiceType="microphone|mediaProjection"/>
+        <service android:name=".rek.RekLiveService" android:exported="false"
+            android:foregroundServiceType="microphone|mediaProjection"/>
         <service android:name=".rek.MossCleanService" android:exported="false"
             android:foregroundServiceType="dataSync"/>
         <service android:name=".rek.RekControlAccessibilityService"
