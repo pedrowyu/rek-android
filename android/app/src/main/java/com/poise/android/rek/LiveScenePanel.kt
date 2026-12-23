@@ -1,6 +1,13 @@
 package com.poise.android.rek
 
 import android.content.Intent
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,16 +35,50 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
         return LiveSceneSpec(kind, prefs.getString(prefix + "_title", kind.defaultTitle(pt)).orEmpty(),
             prefs.getString(prefix + "_subtitle", kind.defaultSubtitle(pt)).orEmpty(),
             prefs.getBoolean(prefix + "_top", false), prefs.getBoolean(prefix + "_frame", kind == LiveSceneKind.OVERLAY),
-            prefs.getString(prefix + "_accent", "red") ?: "red").sanitized()
+            prefs.getString(prefix + "_accent", "red") ?: "red",
+            prefs.getBoolean(prefix + "_image", false), prefs.getFloat(prefix + "_imageX", 50f),
+            prefs.getFloat(prefix + "_imageY", 50f), prefs.getFloat(prefix + "_imageSize", 40f),
+            prefs.getFloat(prefix + "_imageOpacity", 100f)).sanitized()
     }
     fun save(spec: LiveSceneSpec) {
         val scene = spec.sanitized()
         val prefix = scene.kind.name
         prefs.edit().putString(prefix + "_title", scene.title).putString(prefix + "_subtitle", scene.subtitle)
             .putBoolean(prefix + "_top", scene.top).putBoolean(prefix + "_frame", scene.frame)
-            .putString(prefix + "_accent", scene.accent).apply()
+            .putString(prefix + "_accent", scene.accent).putBoolean(prefix + "_image", scene.imageEnabled)
+            .putFloat(prefix + "_imageX", scene.imageX).putFloat(prefix + "_imageY", scene.imageY)
+            .putFloat(prefix + "_imageSize", scene.imageSize).putFloat(prefix + "_imageOpacity", scene.imageOpacity).apply()
     }
     var draft by remember { mutableStateOf(load(LiveSceneKind.GAMEPLAY)) }
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var importKind by remember { mutableStateOf<LiveSceneKind?>(null) }
+    var imageRevision by remember { mutableIntStateOf(0) }
+    var importFailed by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val kind = importKind
+        if (uri == null || kind == null) {
+            importing = false
+            importKind = null
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) { LiveSceneAssets.importImage(context.applicationContext, kind, uri) }
+                if (draft.kind == kind) draft = draft.copy(imageEnabled = true)
+                imageRevision++
+                importFailed = false
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { importFailed = true }
+            finally { importing = false; importKind = null }
+        }
+    }
+    val assetKey = draft.kind to imageRevision
+    val loaded by produceState<Pair<Pair<LiveSceneKind, Int>, Bitmap?>?>(null, assetKey) {
+        value = null
+        val image = withContext(Dispatchers.IO) { LiveSceneAssets.load(context.applicationContext, assetKey.first) }
+        value = assetKey to image
+    }
+    val artwork = loaded?.takeIf { it.first == assetKey }?.second
+    val editorEnabled = enabled && !importing
     var transition by remember(draft.kind) {
         mutableStateOf(LiveTransition.from(prefs.getString(draft.kind.name + "_transition", "CUT")))
     }
@@ -50,10 +91,10 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
     }
     val (previewW, previewH) = LiveSceneRenderer.textureSize(
         status.sceneWidth.takeIf { it > 0 } ?: 1280, status.sceneHeight.takeIf { it > 0 } ?: 720)
-    val preview = remember(draft, previewW, previewH) {
+    val preview = remember(draft, previewW, previewH, artwork) {
         // Small editor-only preview, never a screenshot of the user.
         val (w, h) = LiveSceneRenderer.textureSize(previewW / 2, previewH / 2)
-        LiveSceneRenderer.render(draft, w, h).asImageBitmap()
+        LiveSceneRenderer.render(draft, w, h, artwork).asImageBitmap()
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rek.CardHigh)
         .border(1.dp, Rek.Line, RoundedCornerShape(18.dp)).padding(12.dp),
@@ -68,7 +109,7 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
             Image(preview, contentDescription = t("Prévia da composição", "Composition preview"), modifier = Modifier.fillMaxSize())
         }
         Text(t("Prévia da arte, não do vídeo real.", "Artwork preview, not actual video."), fontSize = 11.sp, color = Rek.Sub)
-        SelectBox(LiveSceneKind.values().map { it to it.label(pt) }, draft.kind, enabled) { kind -> draft = load(kind) }
+        SelectBox(LiveSceneKind.values().map { it to it.label(pt) }, draft.kind, editorEnabled) { kind -> draft = load(kind) }
         if (draft.kind != LiveSceneKind.GAMEPLAY) {
             OutlinedTextField(draft.title, { draft = draft.copy(title = it.take(48)) },
                 label = { Text(t("Título", "Title")) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
@@ -82,6 +123,38 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                 Toggle(t("Moldura", "Frame"), null, draft.frame, enabled) { draft = draft.copy(frame = it) }
             }
         }
+        if (draft.kind != LiveSceneKind.GAMEPLAY) {
+            SectionTitle(t("Imagem personalizada", "Custom image"))
+            ActionButton(if (importing) t("Importando…", "Importing…") else if (artwork == null)
+                t("Importar PNG / JPG / WebP", "Import PNG / JPG / WebP") else t("Substituir imagem", "Replace image"),
+                Modifier.fillMaxWidth(), enabled = editorEnabled && !status.busy) {
+                importing = true
+                importKind = draft.kind
+                importFailed = false
+                picker.launch("image/*")
+            }
+            if (status.busy) Text(t("Importe suas imagens antes de iniciar a live. Ajuste as já importadas aqui.",
+                "Import images before going live. Adjust previously imported images here."), color = Rek.Sub, fontSize = 12.sp)
+            if (importFailed) Text(t("Não foi possível importar. Use PNG, JPG ou WebP estático até 16 MB.",
+                "Unable to import. Use a static PNG, JPG or WebP up to 16 MB."), color = Rek.Amber, fontSize = 12.sp)
+            if (artwork != null || draft.imageEnabled) {
+                Toggle(t("Mostrar imagem", "Show image"), null, draft.imageEnabled, editorEnabled) {
+                    draft = draft.copy(imageEnabled = it)
+                }
+                if (draft.imageEnabled && artwork != null) {
+                    Level(t("Tamanho", "Size"), draft.imageSize.toInt().toString() + "%", draft.imageSize, 5f..100f,
+                        enabled = editorEnabled) { draft = draft.copy(imageSize = it) }
+                    Level(t("Posição horizontal", "Horizontal position"), draft.imageX.toInt().toString() + "%", draft.imageX, 0f..100f,
+                        enabled = editorEnabled) { draft = draft.copy(imageX = it) }
+                    Level(t("Posição vertical", "Vertical position"), draft.imageY.toInt().toString() + "%", draft.imageY, 0f..100f,
+                        enabled = editorEnabled) { draft = draft.copy(imageY = it) }
+                    Level(t("Opacidade", "Opacity"), draft.imageOpacity.toInt().toString() + "%", draft.imageOpacity, 0f..100f,
+                        enabled = editorEnabled) { draft = draft.copy(imageOpacity = it) }
+                }
+            }
+            if (artwork == null && draft.imageEnabled && !importing) Text(t("Carregando imagem ou arquivo indisponível.",
+                "Loading image or file unavailable."), color = Rek.Sub, fontSize = 12.sp)
+        }
         SectionTitle(t("Transição", "Transition"))
         SelectBox(LiveTransition.values().map { it to it.label(pt) }, transition, enabled) { transition = it }
         if (transition != LiveTransition.CUT) {
@@ -90,10 +163,10 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
         }
         var saved by remember(draft, transition, duration) { mutableStateOf(false) }
         ActionButton(if (saved) t("Cena salva", "Scene saved") else t("Salvar cena", "Save scene"),
-            Modifier.fillMaxWidth(), enabled = enabled) { save(draft); saveTransition(); saved = true }
+            Modifier.fillMaxWidth(), enabled = editorEnabled && (!draft.imageEnabled || artwork != null)) { save(draft); saveTransition(); saved = true }
         if (status.phase == "live") {
             ActionButton(if (status.scenePending) t("Aplicando…", "Applying…") else t("Aplicar na transmissão", "Apply to broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = enabled && !status.scenePending) {
+                Modifier.fillMaxWidth(), primary = true, enabled = editorEnabled && !status.scenePending && (!draft.imageEnabled || artwork != null)) {
                 val scene = draft.sanitized()
                 save(scene)
                 saveTransition()
@@ -101,7 +174,10 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                     .putExtra("scene", scene.kind.name).putExtra("sceneTitle", scene.title)
                     .putExtra("sceneSubtitle", scene.subtitle).putExtra("sceneTop", scene.top)
                     .putExtra("sceneFrame", scene.frame).putExtra("sceneAccent", scene.accent)
-                    .putExtra("sceneTransition", transition.name).putExtra("sceneDuration", duration))
+                    .putExtra("sceneTransition", transition.name).putExtra("sceneDuration", duration)
+                    .putExtra("sceneImage", scene.imageEnabled).putExtra("sceneImageX", scene.imageX)
+                    .putExtra("sceneImageY", scene.imageY).putExtra("sceneImageSize", scene.imageSize)
+                    .putExtra("sceneImageOpacity", scene.imageOpacity))
             }
             if (status.sceneIssue) Text(t("Não foi possível aplicar a cena. Tente novamente.", "Could not apply scene. Try again."),
                 color = Rek.Amber, fontSize = 12.sp)

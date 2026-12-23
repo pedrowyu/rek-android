@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveScenesTest {
+    @Test fun imagePlacementPreservesRatioAndStaysOnCanvas() {
+        assertArrayEquals(floatArrayOf(480f, 60f, 720f, 300f),
+            LiveImagePlacement.bounds(960f, 540f, 400f, 400f, 66.66667f, 20f, 44.444443f), 0.01f)
+        assertArrayEquals(floatArrayOf(690f, 270f, 960f, 540f),
+            LiveImagePlacement.bounds(960f, 540f, 400f, 400f, 100f, 100f, 50f), .01f)
+        assertArrayEquals(floatArrayOf(0f, 150f, 960f, 390f),
+            LiveImagePlacement.bounds(960f, 540f, 400f, 100f, 50f, 50f, 100f), .01f)
+    }
+
+    @Test fun artworkSettingsAreBounded() {
+        val spec = LiveSceneSpec(LiveSceneKind.OVERLAY, imageEnabled = true, imageX = Float.NaN,
+            imageY = 120f, imageSize = 0f, imageOpacity = -5f).sanitized()
+        assertEquals(50f, spec.imageX, 0f)
+        assertEquals(100f, spec.imageY, 0f)
+        assertEquals(5f, spec.imageSize, 0f)
+        assertEquals(0f, spec.imageOpacity, 0f)
+    }
     @Test fun transitionDurationAndFallback() {
         assertEquals(LiveTransition.CUT, LiveTransition.from("unknown"))
         assertEquals(0, LiveTransition.CUT.duration(400))

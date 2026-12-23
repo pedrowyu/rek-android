@@ -55,20 +55,43 @@ internal data class LiveSceneSpec(
     val subtitle: String = "",
     val top: Boolean = false,
     val frame: Boolean = false,
-    val accent: String = "red"
+    val accent: String = "red",
+    val imageEnabled: Boolean = false,
+    val imageX: Float = 50f,
+    val imageY: Float = 50f,
+    val imageSize: Float = 40f,
+    val imageOpacity: Float = 100f
 ) {
     fun sanitized(): LiveSceneSpec {
         fun clean(text: String, max: Int) = text.filterNot { it.isISOControl() }.trim().take(max)
+        fun bound(value: Float, min: Float, max: Float, fallback: Float) =
+            value.takeIf { it.isFinite() }?.coerceIn(min, max) ?: fallback
         return if (kind == LiveSceneKind.GAMEPLAY) LiveSceneSpec(kind) else copy(
             title = clean(title, 48), subtitle = clean(subtitle, 80),
-            accent = accent.takeIf { it in setOf("red", "white", "violet", "blue") } ?: "red")
+            accent = accent.takeIf { it in setOf("red", "white", "violet", "blue") } ?: "red",
+            imageX = bound(imageX, 0f, 100f, 50f), imageY = bound(imageY, 0f, 100f, 50f),
+            imageSize = bound(imageSize, 5f, 100f, 40f), imageOpacity = bound(imageOpacity, 0f, 100f, 100f))
+    }
+}
+
+/** Normalized placement uses the available area after aspect-preserving fit. */
+internal object LiveImagePlacement {
+    fun bounds(width: Float, height: Float, imageWidth: Float, imageHeight: Float,
+               x: Float, y: Float, size: Float): FloatArray {
+        require(width > 0 && height > 0 && imageWidth > 0 && imageHeight > 0)
+        val scale = minOf(width / imageWidth, height / imageHeight) * size.coerceIn(5f, 100f) / 100f
+        val w = imageWidth * scale
+        val h = imageHeight * scale
+        val left = (width - w) * x.coerceIn(0f, 100f) / 100f
+        val top = (height - h) * y.coerceIn(0f, 100f) / 100f
+        return floatArrayOf(left, top, left + w, top + h)
     }
 }
 
 /** Same artwork is used for the editor preview and the actual encoded overlay.
  * It never contains a mandatory brand/watermark. */
 internal object LiveSceneRenderer {
-    fun render(spec: LiveSceneSpec, width: Int, height: Int): Bitmap {
+    fun render(spec: LiveSceneSpec, width: Int, height: Int, image: Bitmap? = null): Bitmap {
         val scene = spec.sanitized()
         require(width in 2..1920 && height in 2..1920)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -85,6 +108,15 @@ internal object LiveSceneRenderer {
             else -> Color.rgb(255, 75, 85)
         }
         val dark = Color.rgb(16, 16, 18)
+        fun drawArtwork() {
+            if (!scene.imageEnabled || image == null) return
+            val b = LiveImagePlacement.bounds(w, h, image.width.toFloat(), image.height.toFloat(),
+                scene.imageX, scene.imageY, scene.imageSize)
+            val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (scene.imageOpacity * 255f / 100f).toInt()
+            }
+            canvas.drawBitmap(image, null, RectF(b[0], b[1], b[2], b[3]), imagePaint)
+        }
         fun text(value: String, centerX: Float, baseline: Float, size: Float, maxWidth: Float,
                  bold: Boolean, color: Int) {
             if (value.isBlank()) return
@@ -104,6 +136,7 @@ internal object LiveSceneRenderer {
                 intArrayOf(Color.rgb(29, 15, 19), dark, Color.BLACK), null, Shader.TileMode.CLAMP)
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
+            drawArtwork()
             paint.color = accent
             val line = (u * .012f).coerceAtLeast(2f)
             canvas.drawRect(0f, 0f, w, line, paint)
@@ -111,6 +144,7 @@ internal object LiveSceneRenderer {
             text(scene.title, w / 2, h * .52f, u * .083f, w * .87f, true, Color.WHITE)
             text(scene.subtitle, w / 2, h * .64f, u * .039f, w * .86f, false, Color.rgb(194,194,201))
         } else {
+            drawArtwork()
             if (scene.frame) {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = (u * .012f).coerceAtLeast(2f)

@@ -364,7 +364,10 @@ class RekLiveService : Service() {
             intent.getStringExtra("sceneSubtitle").orEmpty(),
             intent.getBooleanExtra("sceneTop", false),
             intent.getBooleanExtra("sceneFrame", false),
-            intent.getStringExtra("sceneAccent") ?: "red"
+            intent.getStringExtra("sceneAccent") ?: "red",
+            intent.getBooleanExtra("sceneImage", false),
+            intent.getFloatExtra("sceneImageX", 50f), intent.getFloatExtra("sceneImageY", 50f),
+            intent.getFloatExtra("sceneImageSize", 40f), intent.getFloatExtra("sceneImageOpacity", 100f)
         ).sanitized()
         val transition = LiveTransition.from(intent.getStringExtra("sceneTransition"))
         val duration = transition.duration(intent.getIntExtra("sceneDuration", 400))
@@ -372,7 +375,8 @@ class RekLiveService : Service() {
         val serial = ++sceneSerial
         try {
             val (w, h) = LiveSceneRenderer.textureSize(current.sceneWidth, current.sceneHeight)
-            val bitmap = LiveSceneRenderer.render(spec, w, h)
+            val image = if (spec.imageEnabled) checkNotNull(LiveSceneAssets.load(this, spec.kind)) else null
+            val bitmap = try { LiveSceneRenderer.render(spec, w, h, image) } finally { image?.recycle() }
             state.update { it.copy(scenePending = true, sceneIssue = false) }
             if (duration > 0) sceneGl?.setForceRender(true, 20)
             val accepted = filter.submit(bitmap, transition, duration) {
