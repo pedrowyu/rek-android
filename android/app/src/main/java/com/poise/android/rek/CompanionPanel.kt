@@ -1,5 +1,14 @@
 package com.poise.android.rek
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.view.Surface
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -9,6 +18,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -19,8 +32,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.os.SystemClock
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Foreground-only pairing test. No persistent service, media or remote commands yet. */
+/** Foreground-only connection and remote camera preview. No live media integration yet. */
 internal class CompanionWorkspace {
     var host by mutableStateOf<CompanionHost?>(null)
         private set
@@ -52,6 +67,14 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
     var invite by remember { mutableStateOf("") }
     var deviceName by remember { mutableStateOf("Companion") }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var cameraPermission by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    val cameraPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        cameraPermission = it
+    }
+    var cameraFront by remember { mutableStateOf(true) }
+    var cameraMirror by remember { mutableStateOf(true) }
+    var selectedPreview by remember { mutableStateOf<String?>(null) }
     val host = workspace.host
     val client = workspace.client
     val running = host != null || client != null
@@ -84,8 +107,8 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
         if (expanded && enabled) {
             Segmented(listOf("host" to t("Principal","Host"),"client" to t("Companion","Companion")),
                 mode,!running) { mode = it }
-            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Nesta beta, mantenha o painel aberto; câmera, preview e chat ainda não estão disponíveis.",
-                "Connect the devices to the same Wi-Fi or hotspot. Keep this panel open in this beta; camera, preview and chat are not yet available."),
+            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Mantenha os painéis abertos. A câmera remota tem prévia local; composição da live, preview do programa e chat ainda não estão disponíveis.",
+                "Connect the devices to the same Wi-Fi or hotspot. Keep both panels open. Remote camera has a local preview; broadcast composition, program preview and chat are not yet available."),
                 color = Rek.Sub,fontSize = 12.sp)
             if (mode == "host") {
                 if (host == null) {
@@ -136,14 +159,42 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                                 if (peer.status == "pending") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ActionButton(t("Aprovar","Approve"),Modifier.weight(1f),primary = true) { host.approve(peer.id,true) }
                                     ActionButton(t("Recusar","Deny"),Modifier.weight(1f)) { host.approve(peer.id,false) }
-                                } else ActionButton(t("Revogar conexão","Revoke connection"),Modifier.fillMaxWidth()) { host.revoke(peer.id) }
+                                } else {
+                                    Toggle(t("Autorizar câmera remota","Allow remote camera"),
+                                        t("O outro aparelho precisa iniciar a própria câmera.","The other phone must start its own camera."),
+                                        peer.cameraAllowed,true) {
+                                        host.allowCamera(peer.id,it)
+                                        if (!it && selectedPreview == peer.id) selectedPreview = null
+                                        if (it) selectedPreview = peer.id
+                                    }
+                                    if (peer.cameraAllowed) ActionButton(
+                                        if (selectedPreview == peer.id) t("Fechar prévia","Close preview") else t("Ver câmera","View camera"),
+                                        Modifier.fillMaxWidth()) {
+                                        selectedPreview = if (selectedPreview == peer.id) null else peer.id
+                                    }
+                                    ActionButton(t("Revogar conexão","Revoke connection"),Modifier.fillMaxWidth()) {
+                                        if (selectedPreview == peer.id) selectedPreview = null
+                                        host.revoke(peer.id)
+                                    }
+                                }
                             }
                         }
                     }
-                    ActionButton(t("Encerrar sessão","Close session"),Modifier.fillMaxWidth()) { workspace.close() }
+                    val previewPeer = state.peers.firstOrNull { it.id == selectedPreview && it.status == "connected" && it.cameraAllowed }
+                    if (previewPeer != null) key(previewPeer.id) {
+                        CompanionCameraPreview(host,previewPeer.id,previewPeer.name,t)
+                    }
+                    ActionButton(t("Encerrar sessão","Close session"),Modifier.fillMaxWidth()) { workspace.close(); selectedPreview = null }
                 }
             } else {
                 if (client == null) {
+                    if (!cameraPermission) {
+                        Text(t("Para usar a câmera, conceda a permissão antes de se conectar. O pareamento não exige câmera.",
+                            "For camera use, grant permission before connecting. Pairing does not require a camera."),color = Rek.Sub,fontSize = 12.sp)
+                        ActionButton(t("Autorizar câmera (opcional)","Allow camera (optional)"),Modifier.fillMaxWidth()) {
+                            cameraPermissionRequest.launch(Manifest.permission.CAMERA)
+                        }
+                    }
                     OutlinedTextField(value = deviceName,onValueChange = { deviceName = it.take(48) },
                         label = { Text(t("Nome do dispositivo","Device name")) },singleLine = true,
                         modifier = Modifier.fillMaxWidth())
@@ -172,9 +223,74 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                     },color = if (state.phase == "connected") Rek.Green else if (state.phase in listOf("error","denied","disconnected")) Rek.Amber else Rek.Sub,fontSize = 14.sp)
                     state.rttMs?.let { Text(t("Latência de controle: ","Control round trip: ") + it + " ms",
                         color = Rek.Accent,fontSize = 13.sp) }
+                    if (state.phase == "connected") {
+                        SectionTitle(t("Câmera remota","Remote camera"))
+                        val capturing = state.cameraStatus in listOf("opening","sending")
+                        Text(when {
+                            state.cameraStatus == "sending" -> t("ENVIANDO VÍDEO AO HOST","SENDING VIDEO TO HOST")
+                            state.cameraStatus == "opening" -> t("Abrindo câmera…","Opening camera…")
+                            state.cameraStatus == "error" -> t("Falha na câmera","Camera failed")
+                            !state.cameraAllowed -> t("Aguardando autorização da câmera no host.","Waiting for host camera authorization.")
+                            !cameraPermission -> t("Desconecte e autorize a câmera antes de parear.","Disconnect and grant camera permission before pairing.")
+                            else -> t("Câmera desligada. Inicie somente quando desejar enviar vídeo.","Camera off. Start only when you want to send video.")
+                        },color = if (capturing) Rek.Red else Rek.Sub,fontSize = 13.sp)
+                        Segmented(listOf(true to t("Frontal","Front"),false to t("Traseira","Rear")),cameraFront,!capturing) {
+                            cameraFront = it; cameraMirror = it
+                        }
+                        Toggle(t("Espelhar","Mirror"),null,cameraMirror,!capturing) { cameraMirror = it }
+                        ActionButton(if (capturing) t("Parar envio da câmera","Stop camera sharing") else t("Iniciar envio da câmera","Start camera sharing"),
+                            Modifier.fillMaxWidth(),primary = !capturing,enabled = capturing || (state.cameraAllowed && cameraPermission)) {
+                            if (capturing) client.stopCamera()
+                            else client.startCamera(context,LiveCameraConfig(front = cameraFront,mirror = cameraMirror,
+                                rotation = companionDisplayRotation(context)))
+                        }
+                        Text(t("Vídeo somente · até 640 × 480 e 10 FPS · sem microfone · a captura para ao sair do painel.",
+                            "Video only · up to 640 × 480 at 10 FPS · no microphone · capture stops on leaving the panel."),
+                            color = Rek.Sub,fontSize = 12.sp)
+                    }
                     ActionButton(t("Desconectar","Disconnect"),Modifier.fillMaxWidth()) { workspace.close() }
                 }
             }
         }
     }
+}
+
+@Suppress("DEPRECATION")
+private fun companionDisplayRotation(context: Context): Int =
+    when (context.getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+/** Decode only the selected peer's latest image, away from the UI thread.
+ * Old frames expire, and nothing is written to the device's storage. */
+@Composable
+private fun CompanionCameraPreview(host: CompanionHost,id: String,name: String,t: (String,String) -> String) {
+    val bitmap by produceState<Bitmap?>(null,host,id) {
+        var last: CompanionCameraFrame? = null
+        while (true) {
+            val frame = host.frames.value[id]?.takeIf { SystemClock.elapsedRealtime()-it.receivedAt <= 1800L }
+            if (frame !== last) {
+                last = frame
+                val decoded = if (frame == null) null else withContext(Dispatchers.Default) {
+                    runCatching { frame.bitmap() }.getOrNull()
+                }
+                // Do not show a frame after the host revoked this source.
+                value = if (frame != null && host.frames.value[id] != null) decoded else null
+            }
+            delay(100)
+        }
+    }
+    SectionTitle(t("Prévia da câmera remota","Remote camera preview") + " · " + name)
+    Box(Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp)).background(Rek.Black)
+        .border(1.dp,Rek.Line,RoundedCornerShape(14.dp)),contentAlignment = Alignment.Center) {
+        val image = bitmap
+        if (image != null) Image(image.asImageBitmap(),t("Câmera remota","Remote camera"),
+            modifier = Modifier.fillMaxSize(),contentScale = ContentScale.Fit)
+        else Text(t("Aguardando vídeo autorizado…","Waiting for authorized video…"),color = Rek.Sub,fontSize = 12.sp)
+    }
+    Text(t("Prévia local — ainda não faz parte da live.","Local preview — not yet part of the broadcast."),
+        color = Rek.Sub,fontSize = 12.sp)
 }

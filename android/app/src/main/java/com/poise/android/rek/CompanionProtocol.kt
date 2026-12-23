@@ -33,7 +33,7 @@ internal class CompanionInvite private constructor(
 }
 
 internal object CompanionProtocol {
-    const val VERSION = 1
+    const val VERSION = 2
     const val MAGIC = 0x52454B31
     const val HELLO = 1
     const val APPROVED = 2
@@ -41,6 +41,12 @@ internal object CompanionProtocol {
     const val PING = 4
     const val PONG = 5
     const val BYE = 6
+    const val CAMERA_ALLOWED = 7
+    const val CAMERA_FRAME = 8
+    const val CAMERA_STOP = 9
+    const val CAMERA_ACK = 10
+    const val CAMERA_DENIED = 11
+    const val MAX_JPEG = 256 * 1024
     const val MAX_NAME = 48
 
     private val rng = SecureRandom()
@@ -77,8 +83,25 @@ internal object CompanionProtocol {
         return secret to name(text)
     }
     fun writeMessage(out: DataOutputStream,type: Int) { out.writeByte(type); out.flush() }
+
+    fun writeJpeg(out: DataOutputStream, jpeg: ByteArray) {
+        require(jpeg.size in 4..MAX_JPEG)
+        out.writeByte(CAMERA_FRAME)
+        out.writeInt(jpeg.size)
+        out.write(jpeg)
+        out.flush()
+    }
+
+    fun readJpeg(input: DataInputStream): ByteArray {
+        val length = input.readInt()
+        require(length in 4..MAX_JPEG)
+        val bytes = ByteArray(length).also(input::readFully)
+        require(bytes[0].toInt() and 255 == 255 && bytes[1].toInt() and 255 == 216)
+        return bytes
+    }
 }
 
 /** Session identity, capabilities and status exposed to the UI; never a secret. */
 internal data class CompanionPeer(val id: String,val name: String,val address: String,
-    val status: String = "pending",val rttMs: Long? = null)
+    val status: String = "pending",val rttMs: Long? = null,
+    val cameraAllowed: Boolean = false)

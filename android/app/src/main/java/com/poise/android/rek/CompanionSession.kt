@@ -1,6 +1,12 @@
 package com.poise.android.rek
 
 import android.os.SystemClock
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.DataInputStream
@@ -45,7 +51,7 @@ internal data class CompanionHostState(val phase: String = "opening",
     val invite: CompanionInvite? = null, val expiresAt: Long = 0L,
     val peers: List<CompanionPeer> = emptyList())
 
-/** Pairing-only first milestone. Each invitation is valid for two minutes and
+/** Local pairing and bounded camera preview. Each invitation is valid for two minutes and
  * can authenticate exactly one socket. Separate host approval is still required.
  * Eight concurrent sockets is a resource guard for this beta, not a paid limit. */
 internal class CompanionHost(private val address: String) {
@@ -59,6 +65,7 @@ internal class CompanionHost(private val address: String) {
         val approval = CountDownLatch(1)
         @Volatile var decision: Boolean? = null
         var peer: CompanionPeer? = null
+        var lastFrameAt = 0L
     }
 
     private val lock = Any()
@@ -68,6 +75,8 @@ internal class CompanionHost(private val address: String) {
     private val sessions = LinkedHashMap<String,Session>()
     private val mutable = MutableStateFlow(CompanionHostState())
     val state: StateFlow<CompanionHostState> = mutable
+    private val mutableFrames = MutableStateFlow<Map<String,CompanionCameraFrame>>(emptyMap())
+    val frames: StateFlow<Map<String,CompanionCameraFrame>> = mutableFrames
     private var listener: SSLServerSocket? = null
     private var identity: CompanionIdentity? = null
     private var invitation: CompanionInvite? = null
@@ -144,6 +153,7 @@ internal class CompanionHost(private val address: String) {
                 listener = null; identity = null; invitation = null; expiration = 0
                 sessions.values.forEach { it.approval.countDown(); runCatching { it.socket.close() } }
                 sessions.clear()
+                mutableFrames.value = emptyMap()
                 if (stopped.get()) phase = "closed"
                 publish()
             }
@@ -180,13 +190,52 @@ internal class CompanionHost(private val address: String) {
             socket.soTimeout = 9000
             while (!stopped.get()) {
                 when (input.readUnsignedByte()) {
-                    CompanionProtocol.PING -> CompanionProtocol.writeMessage(output,CompanionProtocol.PONG)
+                    CompanionProtocol.PING -> CompanionProtocol.writeMessage(output,
+                        if (cameraAllowed(session)) CompanionProtocol.CAMERA_ALLOWED else CompanionProtocol.PONG)
+                    CompanionProtocol.CAMERA_FRAME -> {
+                        val jpeg = CompanionProtocol.readJpeg(input)
+                        if (!cameraAllowed(session)) {
+                            CompanionProtocol.writeMessage(output,CompanionProtocol.CAMERA_DENIED)
+                            continue
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        // Enforce the rate even for modified clients.
+                        require(now - session.lastFrameAt >= 60L)
+                        session.lastFrameAt = now
+                        require(CompanionCameraFrame.validJpeg(jpeg))
+                        val accepted = synchronized(lock) {
+                            if (!cameraAllowed(session)) false
+                            else {
+                                mutableFrames.value = mutableFrames.value + (session.id to CompanionCameraFrame(jpeg,now))
+                                true
+                            }
+                        }
+                        CompanionProtocol.writeMessage(output,if (accepted) CompanionProtocol.CAMERA_ACK else CompanionProtocol.CAMERA_DENIED)
+                    }
+                    CompanionProtocol.CAMERA_STOP -> {
+                        synchronized(lock) { mutableFrames.value = mutableFrames.value - session.id }
+                        CompanionProtocol.writeMessage(output,CompanionProtocol.PONG)
+                    }
                     CompanionProtocol.BYE -> return
-                    else -> return // No media or control commands enabled in pairing beta.
+                    else -> return // No remote commands enabled.
                 }
             }
         } catch (_: Exception) { /* Generic disconnect; never log credentials. */ }
         finally { remove(session) }
+    }
+
+    private fun cameraAllowed(session: Session): Boolean = synchronized(lock) {
+        !stopped.get() && sessions[session.id] === session &&
+            session.peer?.status == "connected" && session.peer?.cameraAllowed == true
+    }
+
+    fun allowCamera(id: String,allow: Boolean) = synchronized(lock) {
+        val session = sessions[id] ?: return@synchronized
+        val peer = session.peer ?: return@synchronized
+        if (peer.status != "connected") return@synchronized
+        session.peer = peer.copy(cameraAllowed = allow)
+        if (!allow) mutableFrames.value = mutableFrames.value - id
+        publish()
     }
 
     fun approve(id: String,allow: Boolean) = synchronized(lock) {
@@ -198,13 +247,18 @@ internal class CompanionHost(private val address: String) {
 
     fun revoke(id: String) {
         val session = synchronized(lock) {
+            mutableFrames.value = mutableFrames.value - id
             sessions.remove(id)?.also { it.decision = false; it.approval.countDown(); publish() }
         }
         runCatching { session?.socket?.close() }
     }
 
     private fun remove(session: Session) {
-        synchronized(lock) { sessions.remove(session.id); publish() }
+        synchronized(lock) {
+            sessions.remove(session.id)
+            mutableFrames.value = mutableFrames.value - session.id
+            publish()
+        }
         runCatching { session.socket.close() }
     }
 
@@ -214,13 +268,28 @@ internal class CompanionHost(private val address: String) {
             phase = "closed"; invitation = null; expiration = 0
             runCatching { listener?.close() }
             sessions.values.forEach { it.decision = false; it.approval.countDown(); runCatching { it.socket.close() } }
-            sessions.clear(); publish()
+            sessions.clear(); mutableFrames.value = emptyMap(); publish()
         }
         workers.shutdownNow()
     }
 }
 
-internal data class CompanionClientState(val phase: String = "connecting",val rttMs: Long? = null)
+/** One immutable compressed frame per peer; not persisted or logged. */
+internal class CompanionCameraFrame(val jpeg: ByteArray,val receivedAt: Long) {
+    companion object {
+        fun validJpeg(bytes: ByteArray): Boolean {
+            if (bytes.size !in 4..CompanionProtocol.MAX_JPEG) return false
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            return bounds.outMimeType == "image/jpeg" && bounds.outWidth in 1..640 &&
+                bounds.outHeight in 1..640 && bounds.outWidth.toLong()*bounds.outHeight <= 640L*480L
+        }
+    }
+    fun bitmap(): Bitmap? = if (validJpeg(jpeg)) BitmapFactory.decodeByteArray(jpeg,0,jpeg.size) else null
+}
+
+internal data class CompanionClientState(val phase: String = "connecting",val rttMs: Long? = null,
+    val cameraAllowed: Boolean = false,val cameraStatus: String = "off")
 
 /** TLS pin verification happens before sending the one-time secret. A fresh
  * invitation and host approval are required after every disconnect. */
@@ -230,12 +299,66 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     private val lock = Any()
     private var socket: SSLSocket? = null
     private var worker: Thread? = null
+    private var camera: LiveCameraSource? = null
+    private var cameraGeneration = 0L
+    private var latestJpeg: ByteArray? = null
+    private var stopPending = false
     private val mutable = MutableStateFlow(CompanionClientState())
     val state: StateFlow<CompanionClientState> = mutable
 
     private fun status(phase: String,rtt: Long? = null) = synchronized(lock) {
-        if (!stopped.get()) mutable.value = CompanionClientState(phase,rtt)
+        if (!stopped.get()) mutable.value = mutable.value.copy(phase = phase,rttMs = rtt)
     }
+
+    private fun setCameraAllowed(allow: Boolean) = synchronized(lock) {
+        if (stopped.get()) return@synchronized
+        mutable.value = mutable.value.copy(cameraAllowed = allow)
+        if (!allow) stopCameraLocked("off")
+    }
+
+    /** Only a local UI action can call this. No incoming request starts a camera. */
+    fun startCamera(context: Context,config: LiveCameraConfig) = synchronized(lock) {
+        if (stopped.get() || camera != null || mutable.value.phase != "connected" ||
+            !mutable.value.cameraAllowed || context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+            return@synchronized
+        val id = ++cameraGeneration
+        latestJpeg = null
+        mutable.value = mutable.value.copy(cameraStatus = "opening")
+        try {
+            val source = LiveCameraSource(context.applicationContext,config, { frame ->
+                try {
+                    val valid = synchronized(lock) { !stopped.get() && id == cameraGeneration && mutable.value.cameraAllowed }
+                    if (valid) {
+                        val bytes = ByteArrayOutputStream()
+                        if (frame.compress(Bitmap.CompressFormat.JPEG,65,bytes)) {
+                            val jpeg = bytes.toByteArray()
+                            if (jpeg.size <= CompanionProtocol.MAX_JPEG) synchronized(lock) {
+                                if (!stopped.get() && id == cameraGeneration && mutable.value.cameraAllowed)
+                                    latestJpeg = jpeg
+                            }
+                        }
+                    }
+                } finally { frame.recycle() }
+            }, {
+                synchronized(lock) { if (id == cameraGeneration) stopCameraLocked("error") }
+            })
+            camera = source
+            source.start()
+        } catch (_: Exception) { stopCameraLocked("error") }
+    }
+
+    private fun stopCameraLocked(status: String) {
+        val wasActive = camera != null || latestJpeg != null || mutable.value.cameraStatus == "sending"
+        cameraGeneration++
+        val source = camera
+        camera = null
+        latestJpeg = null
+        if (wasActive) stopPending = true
+        runCatching { source?.close() }
+        mutable.value = mutable.value.copy(cameraStatus = status)
+    }
+
+    fun stopCamera() = synchronized(lock) { stopCameraLocked("off") }
 
     fun start() {
         if (!started.compareAndSet(false,true) || stopped.get()) return
@@ -269,23 +392,52 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
             }
             client.soTimeout = 6000
             while (!stopped.get()) {
-                val sent = SystemClock.elapsedRealtime()
-                CompanionProtocol.writeMessage(output,CompanionProtocol.PING)
-                require(input.readUnsignedByte() == CompanionProtocol.PONG)
-                status("connected",SystemClock.elapsedRealtime()-sent)
-                Thread.sleep(1800)
+                val (stop, jpeg, id) = synchronized(lock) {
+                    val pending = stopPending
+                    stopPending = false
+                    val frame = if (pending) null else latestJpeg.also { latestJpeg = null }
+                    Triple(pending,frame,cameraGeneration)
+                }
+                if (stop) {
+                    CompanionProtocol.writeMessage(output,CompanionProtocol.CAMERA_STOP)
+                    require(input.readUnsignedByte() == CompanionProtocol.PONG)
+                } else if (jpeg != null) {
+                    CompanionProtocol.writeJpeg(output,jpeg)
+                    when (input.readUnsignedByte()) {
+                        CompanionProtocol.CAMERA_ACK -> synchronized(lock) {
+                            if (!stopped.get() && id == cameraGeneration && camera != null)
+                                mutable.value = mutable.value.copy(cameraStatus = "sending")
+                        }
+                        CompanionProtocol.CAMERA_DENIED -> setCameraAllowed(false)
+                        else -> error("Invalid camera response")
+                    }
+                    Thread.sleep(100)
+                } else {
+                    val sent = SystemClock.elapsedRealtime()
+                    CompanionProtocol.writeMessage(output,CompanionProtocol.PING)
+                    val response = input.readUnsignedByte()
+                    require(response == CompanionProtocol.PONG || response == CompanionProtocol.CAMERA_ALLOWED)
+                    setCameraAllowed(response == CompanionProtocol.CAMERA_ALLOWED)
+                    status("connected",SystemClock.elapsedRealtime()-sent)
+                    Thread.sleep(if (synchronized(lock) { camera != null }) 80 else 700)
+                }
             }
         } catch (_: Exception) { status(if (mutable.value.phase == "connected") "disconnected" else "error") }
         finally {
             invitation.secret.fill(0)
             runCatching { connection?.close() }
-            synchronized(lock) { socket = null; worker = null }
+            synchronized(lock) {
+                stopCameraLocked("off")
+                mutable.value = mutable.value.copy(cameraAllowed = false)
+                socket = null; worker = null
+            }
         }
     }
 
     fun close() {
         if (!stopped.compareAndSet(false,true)) return
         synchronized(lock) {
+            stopCameraLocked("off")
             mutable.value = CompanionClientState("closed")
             runCatching { socket?.close() }; worker?.interrupt()
         }
