@@ -52,7 +52,8 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val voicePeakAt: Long = 0L, val avatarStatus: String = "off", val avatarTalking: Boolean = false,
     val avatarConfig: LiveAvatarConfig = LiveAvatarConfig(), val avatarTracking: String = "off",
     val remoteStatus: String = "off", val remoteName: String? = null,
-    val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) {
+    val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
+    val programStatus: String = "off", val programPeerName: String? = null) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -67,6 +68,7 @@ class RekLiveService : Service() {
         const val CAMERA = "com.rek.live.CAMERA"
         const val AVATAR = "com.rek.live.AVATAR"
         const val REMOTE_CAMERA = "com.rek.live.REMOTE_CAMERA"
+        const val PROGRAM = "com.rek.live.PROGRAM"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -124,22 +126,39 @@ class RekLiveService : Service() {
     private var remoteSource: CompanionLiveSource? = null
     private var remoteBinding: RemoteLayerBinding? = null
     private var remoteSerial = 0L
+    @Volatile private var remoteCameraRequested = false
+    @Volatile private var programRequested = false
+    @Volatile private var programFilter: LiveProgramMonitor? = null
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == PROGRAM) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && state.value.phase == "live" && programRequested && remoteLease != null) {
+                when (intent.getStringExtra("command")) {
+                    "hide" -> {
+                        remoteLease?.host?.setProgramEnabled(false)
+                        state.update { it.copy(programStatus = "hidden") }
+                    }
+                    "show" -> {
+                        remoteLease?.host?.setProgramEnabled(true)
+                        state.update { it.copy(programStatus = "enabled") }
+                    }
+                    "disconnect" -> disconnectCompanion()
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == REMOTE_CAMERA) {
             if (!sessionStarted) stopSelf()
             else if (!finishing && state.value.phase == "live" && remoteLease != null) {
                 when (intent.getStringExtra("command")) {
                     "hide" -> hideRemote("hidden")
                     "show" -> startRemote()
-                    "disconnect" -> {
-                        hideRemote("disconnected")
-                        remoteLease?.close(); remoteLease = null
-                    }
+                    "disconnect" -> disconnectCompanion()
                     "apply" -> {
                         val current = state.value.remotePlacement
                         val layout = current.copy(x = intent.getFloatExtra("x",current.x),
@@ -247,7 +266,9 @@ class RekLiveService : Service() {
             return START_NOT_STICKY
         }
         val remoteRequested = intent.getBooleanExtra("remoteRequested",false)
-        remoteLease = if (remoteRequested) CompanionLiveHandoff.take(remoteToken) else null
+        remoteCameraRequested = remoteRequested
+        programRequested = intent.getBooleanExtra("programRequested",false)
+        remoteLease = if (remoteRequested || programRequested) CompanionLiveHandoff.take(remoteToken) else null
         CompanionLiveHandoff.discard(remoteToken)
         val remotePlacement = LiveLayerPlacement(
             x = intent.getFloatExtra("remoteX",100f),y = intent.getFloatExtra("remoteY",100f),
@@ -317,8 +338,10 @@ class RekLiveService : Service() {
             cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true,
             avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig,
             avatarTracking = if (avatarCameraAllowed) "searching" else if (trackingRequested) "unavailable" else "off",
-            remoteStatus = if (remoteLease != null) "waiting" else if (remoteRequested) "unavailable" else "off",
-            remoteName = remoteLease?.peerName,remotePlacement = remotePlacement)
+            remoteStatus = if (remoteRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
+            remoteName = remoteLease?.peerName,remotePlacement = remotePlacement,
+            programStatus = if (programRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
+            programPeerName = remoteLease?.peerName)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -341,7 +364,12 @@ class RekLiveService : Service() {
                     if (browserConfig != null) startBrowser()
                     if (cameraConfig != null) startCamera()
                     if (avatarEnabled) startAvatar()
-                    if (remoteLease != null) startRemote()
+                    if (remoteCameraRequested && remoteLease != null) startRemote()
+                    if (programRequested && remoteLease != null && state.value.programStatus == "waiting") {
+                        remoteLease?.host?.setProgramEnabled(true)
+                        state.update { it.copy(programStatus = "enabled") }
+                        watchProgramPeer()
+                    }
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
                 override fun onNewBitrate(bitrate: Long) = post { state.update { it.copy(bitrate = bitrate.coerceAtLeast(0)) } }
@@ -539,7 +567,7 @@ class RekLiveService : Service() {
             cameraLayer = layer
             gl.addFilter(layer)
         }
-        if (remoteLease != null) {
+        if (remoteCameraRequested && remoteLease != null) {
             val layer = LiveVisualLayer()
             remoteLayer = layer
             gl.addFilter(layer)
@@ -549,8 +577,31 @@ class RekLiveService : Service() {
             browserLayer = layer
             gl.addFilter(layer)
         }
+        val lease = remoteLease
+        if (programRequested && lease != null) {
+            val monitor = LiveProgramMonitor(lease.host)
+            programFilter = monitor
+            gl.addFilter(monitor)
+        }
         gl.setForceRender(true, 5)
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
+    }
+
+    private fun watchProgramPeer() {
+        if (finishing || !programRequested) return
+        val lease = remoteLease ?: return
+        if (lease.host.state.value.peers.none { it.id == lease.peerId && it.status == "connected" }) {
+            disconnectCompanion()
+            return
+        }
+        handler.postDelayed({ watchProgramPeer() },1000)
+    }
+
+    private fun disconnectCompanion() {
+        if (remoteCameraRequested) hideRemote("disconnected")
+        programFilter?.stopPreview()
+        remoteLease?.close(); remoteLease = null
+        if (programRequested) state.update { it.copy(programStatus = "disconnected") }
     }
 
     private fun startRemote() {
@@ -568,10 +619,7 @@ class RekLiveService : Service() {
                 handler.post {
                     if (!finishing && remoteSerial == id) {
                         state.update { it.copy(remoteStatus = status) }
-                        if (status == "disconnected") {
-                            hideRemote("disconnected")
-                            remoteLease?.close(); remoteLease = null
-                        }
+                        if (status == "disconnected") disconnectCompanion()
                     }
                 }
             },{ binding.blank() })
@@ -771,6 +819,9 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         generation++
+        programFilter?.stopPreview()
+        programRequested = false
+        remoteCameraRequested = false
         hideRemote("off")
         remoteLease?.close(); remoteLease = null
         remoteLayer?.closePending()
@@ -795,6 +846,7 @@ class RekLiveService : Service() {
                 advancedStream = null
                 sceneFilter?.closePending()
                 sceneFilter = null
+                programFilter = null
                 remoteLayer?.closePending()
                 remoteLayer = null
                 avatarLayer?.closePending()
@@ -825,6 +877,7 @@ class RekLiveService : Service() {
         val display = stream
         stream = null
         sceneFilter = null
+        programFilter = null
         remoteLayer = null
         avatarLayer = null
         cameraLayer = null

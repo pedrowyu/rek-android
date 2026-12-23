@@ -83,6 +83,9 @@ internal class CompanionHost(private val address: String) {
     private var expiration = 0L
     private var phase = "opening"
     private var sealedPeer: String? = null
+    private var programEnabled = false
+    private var programDemandAt = 0L
+    private var latestProgram: CompanionCameraFrame? = null
 
     fun start() {
         if (!started.compareAndSet(false,true) || stopped.get()) return
@@ -214,6 +217,17 @@ internal class CompanionHost(private val address: String) {
                         }
                         CompanionProtocol.writeMessage(output,if (accepted) CompanionProtocol.CAMERA_ACK else CompanionProtocol.CAMERA_DENIED)
                     }
+                    CompanionProtocol.PROGRAM_PULL -> {
+                        val jpeg = synchronized(lock) {
+                            if (programEnabled && sealedPeer == session.id && sessions[session.id] === session &&
+                                session.peer?.status == "connected") {
+                                val now = SystemClock.elapsedRealtime()
+                                programDemandAt = now
+                                latestProgram?.takeIf { now-it.receivedAt in 0L..1000L }?.jpeg
+                            } else null
+                        }
+                        CompanionProtocol.writeProgram(output,jpeg)
+                    }
                     CompanionProtocol.CAMERA_STOP -> {
                         synchronized(lock) { mutableFrames.value = mutableFrames.value - session.id }
                         CompanionProtocol.writeMessage(output,CompanionProtocol.PONG)
@@ -232,10 +246,10 @@ internal class CompanionHost(private val address: String) {
     }
 
     /** Freeze membership before transferring the approved camera to the live service. */
-    fun sealForLive(id: String): CompanionPeer? = synchronized(lock) {
+    fun sealForLive(id: String, useCamera: Boolean = true): CompanionPeer? = synchronized(lock) {
         if (stopped.get() || phase != "ready" || sealedPeer != null) return@synchronized null
         val peer = sessions[id]?.peer ?: return@synchronized null
-        if (peer.status != "connected" || !peer.cameraAllowed) return@synchronized null
+        if (peer.status != "connected" || (useCamera && !peer.cameraAllowed)) return@synchronized null
         sealedPeer = id
         invitation = null; expiration = 0
         sessions.values.filter { it.id != id }.forEach {
@@ -247,6 +261,24 @@ internal class CompanionHost(private val address: String) {
         mutableFrames.value = mutableFrames.value.filterKeys { it == id }
         publish()
         peer
+    }
+
+    fun setProgramEnabled(enabled: Boolean) = synchronized(lock) {
+        programEnabled = enabled && sealedPeer != null && !stopped.get()
+        programDemandAt = 0L
+        latestProgram = null
+    }
+
+    fun needsProgram(): Boolean = synchronized(lock) {
+        val id = sealedPeer
+        val now = SystemClock.elapsedRealtime()
+        programEnabled && id != null && sessions[id]?.peer?.status == "connected" &&
+            programDemandAt > 0L && now-programDemandAt in 0L..1600L
+    }
+
+    fun offerProgram(jpeg: ByteArray) = synchronized(lock) {
+        if (needsProgram() && jpeg.size in 4..CompanionProtocol.MAX_JPEG)
+            latestProgram = CompanionCameraFrame(jpeg,SystemClock.elapsedRealtime())
     }
 
     fun allowCamera(id: String,allow: Boolean) = synchronized(lock) {
@@ -310,7 +342,7 @@ internal class CompanionCameraFrame(val jpeg: ByteArray,val receivedAt: Long,val
 }
 
 internal data class CompanionClientState(val phase: String = "connecting",val rttMs: Long? = null,
-    val cameraAllowed: Boolean = false,val cameraStatus: String = "off")
+    val cameraAllowed: Boolean = false,val cameraStatus: String = "off",val programRequested: Boolean = false)
 
 /** TLS pin verification happens before sending the one-time secret. A fresh
  * invitation and host approval are required after every disconnect. */
@@ -325,11 +357,42 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     private var latestJpeg: ByteArray? = null
     private var stopPending = false
     private var allowBroadcast = false
+    private val programMutable = MutableStateFlow<CompanionCameraFrame?>(null)
+    val program: StateFlow<CompanionCameraFrame?> = programMutable
+    private var programEpoch = 0L
     private val mutable = MutableStateFlow(CompanionClientState())
     val state: StateFlow<CompanionClientState> = mutable
 
     private fun status(phase: String,rtt: Long? = null) = synchronized(lock) {
         if (!stopped.get()) mutable.value = mutable.value.copy(phase = phase,rttMs = rtt)
+    }
+
+    fun requestProgram(value: Boolean) = synchronized(lock) {
+        if (stopped.get() || mutable.value.phase != "connected") return@synchronized
+        programEpoch++
+        mutable.value = mutable.value.copy(programRequested = value)
+        programMutable.value = null
+    }
+
+    private fun pullProgram(input: DataInputStream,output: DataOutputStream) {
+        val epoch = synchronized(lock) {
+            if (!mutable.value.programRequested || stopped.get()) return
+            programEpoch
+        }
+        CompanionProtocol.writeMessage(output,CompanionProtocol.PROGRAM_PULL)
+        val frame = when (input.readUnsignedByte()) {
+            CompanionProtocol.PROGRAM_FRAME -> {
+                val jpeg = CompanionProtocol.readJpeg(input)
+                require(CompanionCameraFrame.validJpeg(jpeg))
+                CompanionCameraFrame(jpeg,SystemClock.elapsedRealtime())
+            }
+            CompanionProtocol.PROGRAM_EMPTY -> null
+            else -> error("Invalid program response")
+        }
+        synchronized(lock) {
+            if (!stopped.get() && programEpoch == epoch && mutable.value.programRequested)
+                programMutable.value = frame
+        }
     }
 
     private fun setCameraAllowed(allow: Boolean) = synchronized(lock) {
@@ -415,7 +478,13 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
                 else -> error("Unexpected response")
             }
             client.soTimeout = 6000
+            var lastPull = 0L
             while (!stopped.get()) {
+                val now = SystemClock.elapsedRealtime()
+                if (now-lastPull >= 320L && mutable.value.programRequested) {
+                    lastPull = now
+                    pullProgram(input,output)
+                }
                 val (stop, jpeg, id) = synchronized(lock) {
                     val pending = stopPending
                     stopPending = false
@@ -447,7 +516,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
                     require(response == CompanionProtocol.PONG || response == CompanionProtocol.CAMERA_ALLOWED)
                     setCameraAllowed(response == CompanionProtocol.CAMERA_ALLOWED)
                     status("connected",SystemClock.elapsedRealtime()-sent)
-                    Thread.sleep(if (synchronized(lock) { camera != null }) 80 else 700)
+                    Thread.sleep(if (synchronized(lock) { camera != null || mutable.value.programRequested }) 100 else 700)
                 }
             }
         } catch (_: Exception) { status(if (mutable.value.phase == "connected") "disconnected" else "error") }
@@ -456,7 +525,8 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
             runCatching { connection?.close() }
             synchronized(lock) {
                 stopCameraLocked("off")
-                mutable.value = mutable.value.copy(cameraAllowed = false)
+                mutable.value = mutable.value.copy(cameraAllowed = false, programRequested = false)
+                programMutable.value = null
                 socket = null; worker = null
             }
         }
@@ -466,6 +536,8 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
         if (!stopped.compareAndSet(false,true)) return
         synchronized(lock) {
             stopCameraLocked("off")
+            programEpoch++
+            programMutable.value = null
             mutable.value = CompanionClientState("closed")
             runCatching { socket?.close() }; worker?.interrupt()
         }

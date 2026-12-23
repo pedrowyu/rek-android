@@ -33,7 +33,7 @@ internal class CompanionInvite private constructor(
 }
 
 internal object CompanionProtocol {
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAGIC = 0x52454B31
     const val HELLO = 1
     const val APPROVED = 2
@@ -47,6 +47,9 @@ internal object CompanionProtocol {
     const val CAMERA_ACK = 10
     const val CAMERA_DENIED = 11
     const val CAMERA_LIVE_FRAME = 12
+    const val PROGRAM_PULL = 13
+    const val PROGRAM_FRAME = 14
+    const val PROGRAM_EMPTY = 15
     const val MAX_JPEG = 256 * 1024
     const val MAX_NAME = 48
 
@@ -91,6 +94,12 @@ internal object CompanionProtocol {
         out.writeInt(jpeg.size)
         out.write(jpeg)
         out.flush()
+    }
+
+    fun writeProgram(out: DataOutputStream, jpeg: ByteArray?) {
+        if (jpeg == null) { writeMessage(out,PROGRAM_EMPTY); return }
+        require(jpeg.size in 4..MAX_JPEG)
+        out.writeByte(PROGRAM_FRAME); out.writeInt(jpeg.size); out.write(jpeg); out.flush()
     }
 
     fun readJpeg(input: DataInputStream): ByteArray {

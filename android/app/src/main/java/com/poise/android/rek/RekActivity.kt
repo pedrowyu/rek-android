@@ -121,6 +121,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("projection", data).putExtra("endpoint", request.endpoint).putExtra("key", request.key)
                     .putExtra("remoteToken", companionToken)
                     .putExtra("remoteRequested", request.remotePeer != null)
+                    .putExtra("programRequested", request.programPeer != null)
                     .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
                     .putExtra("remoteSize",request.remotePlacement.size).putExtra("remoteOpacity",request.remotePlacement.opacity)
                     .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
@@ -355,7 +356,7 @@ class RekActivity : ComponentActivity() {
         val remoteHost = companionWorkspace.host
         val remotePeers = if (remoteHost != null) {
             val companionState by remoteHost.state.collectAsState()
-            companionState.peers.filter { it.status == "connected" && it.cameraAllowed }
+            companionState.peers.filter { it.status == "connected" }
         } else emptyList()
         LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive, remotePeers) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
@@ -1018,8 +1019,13 @@ class RekActivity : ComponentActivity() {
             return
         }
         discardPendingCompanion()
-        if (request.remotePeer != null) {
-            val lease = companionWorkspace.detachHostForLive(request.remotePeer)
+        val companionPeer = request.remotePeer ?: request.programPeer
+        if (companionPeer != null) {
+            if (request.remotePeer != null && request.programPeer != null && request.remotePeer != request.programPeer) {
+                RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
+                return
+            }
+            val lease = companionWorkspace.detachHostForLive(companionPeer,request.remotePeer != null)
             if (lease == null) {
                 RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
                 return

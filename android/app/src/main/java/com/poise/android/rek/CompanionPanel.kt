@@ -52,9 +52,9 @@ internal class CompanionWorkspace {
         client = CompanionClient(invite,name).also { it.start() }
     }
 
-    fun detachHostForLive(id: String): CompanionLiveLease? {
+    fun detachHostForLive(id: String,useCamera: Boolean = true): CompanionLiveLease? {
         val current = host ?: return null
-        val peer = current.sealForLive(id) ?: return null
+        val peer = current.sealForLive(id,useCamera) ?: return null
         host = null
         client?.close(); client = null
         return CompanionLiveLease(current,peer.id,peer.name)
@@ -116,8 +116,8 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
         if (expanded && enabled) {
             Segmented(listOf("host" to t("Principal","Host"),"client" to t("Companion","Companion")),
                 mode,!running) { mode = it }
-            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Mantenha os painéis abertos. Autorize a câmera no host e selecione-a no Live Studio. Preview do programa e chat ainda não estão disponíveis.",
-                "Connect the devices to the same Wi-Fi or hotspot. Keep both panels open. Authorize the camera on the host and select it in Live Studio. Program preview and chat are not yet available."),
+            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Mantenha os painéis abertos. Autorize a câmera no host e selecione-a no Live Studio. O monitor do programa pode ser autorizado pelo host no Live Studio. Chat ainda não disponível.",
+                "Connect the devices to the same Wi-Fi or hotspot. Keep both panels open. Authorize the camera on the host and select it in Live Studio. Program monitor can be authorized by the host in Live Studio. Chat is not yet available."),
                 color = Rek.Sub,fontSize = 12.sp)
             if (mode == "host") {
                 if (host == null) {
@@ -233,6 +233,7 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                     state.rttMs?.let { Text(t("Latência de controle: ","Control round trip: ") + it + " ms",
                         color = Rek.Accent,fontSize = 13.sp) }
                     if (state.phase == "connected") {
+                        CompanionProgramPanel(client,state,t)
                         SectionTitle(t("Câmera remota","Remote camera"))
                         val capturing = state.cameraStatus in listOf("opening","sending")
                         Text(when {

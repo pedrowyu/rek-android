@@ -21,7 +21,8 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean,
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
-    val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f))
+    val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
+    val programPeer: String? = null)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -46,7 +47,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     val avatarReady = !avatarImporting && (!avatarEnabled || avatarAssetsReady)
     var remotePeer by remember { mutableStateOf<String?>(null) }
     var remotePlacement by remember { mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) }
-    val remoteReady = remotePeer == null || remotePeers.any { it.id == remotePeer }
+    var programPeer by remember { mutableStateOf<String?>(null) }
+    val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
+        (programPeer == null || remotePeers.any { it.id == programPeer }) &&
+        (remotePeer == null || programPeer == null || remotePeer == programPeer)
     var cameraEnabled by remember { mutableStateOf(false) }
     var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
     var browserEnabled by remember { mutableStateOf(false) }
@@ -81,6 +85,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveBrowserRuntimePanel(state, t)
                 LiveCameraRuntimePanel(state, t)
                 LiveRemoteCameraRuntimePanel(state,t)
+                LiveProgramRuntimePanel(state,t)
                 LiveAvatarRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
@@ -181,8 +186,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (avatarEnabled && avatarConfig.tracking)
                 Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
                     color = Rek.Sub, fontSize = 12.sp)
-            LiveRemoteCameraSetup(remotePeers,remotePeer,remotePlacement,!busy && !recording,
-                { remotePeer = it },{ remotePlacement = it },t)
+            LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
+                { remotePeer = it; if (it != null && programPeer != null && programPeer != it) programPeer = null },
+                { remotePlacement = it },t)
+            LiveProgramSetup(remotePeers,programPeer,remotePeer,!busy && !recording,{ programPeer = it },t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
             Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
@@ -216,8 +223,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " The front camera is used for local tracking; only the avatar is composited.") else "") +
                 (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
                     " The selected camera video will also be broadcast.") else "") +
-                (if (remotePeer != null) t(" O vídeo autorizado do Companion também será transmitido. As outras conexões Companion serão encerradas.",
-                    " Authorized Companion video will also be broadcast. Other Companion connections will be closed.") else "") +
+                (if (remotePeer != null) t(" O vídeo autorizado do Companion também será transmitido.",
+                    " Authorized Companion video will also be broadcast.") else "") +
+                (if (programPeer != null) t(" A composição da live, inclusive informações privadas visíveis, será compartilhada com o Companion escolhido.",
+                    " The live composition, including any visible private information, will be shared with the selected Companion.") else "") +
+                (if (remotePeer != null || programPeer != null) t(" As outras conexões Companion serão encerradas.",
+                    " Other Companion connections will be closed.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
                     " The external widget will also appear in the video. Use only trusted sources without private data.") else "") +
                 (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
@@ -225,11 +236,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized())
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
                 remotePeer = null
+                programPeer = null
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })
