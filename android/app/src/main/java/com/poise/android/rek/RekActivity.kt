@@ -163,7 +163,8 @@ class RekActivity : ComponentActivity() {
         ShizukuBridge.refresh()
         updater.check(false)
     }
-    override fun onPause() { super.onPause(); saveSettings() }
+    private val companionWorkspace = CompanionWorkspace()
+    override fun onPause() { companionWorkspace.close(); super.onPause(); saveSettings() }
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
         val p = prefs
@@ -330,6 +331,7 @@ class RekActivity : ComponentActivity() {
             MixDrawer(s, initiallyOpen = true)
             VoiceDrawer(s)
         }
+        CompanionPanel(companionWorkspace, !s.active && !s.finalizing && !live.busy && pendingLive == null, ::t)
         LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
@@ -985,6 +987,7 @@ class RekActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
     }
     private fun beginLive(request: LiveRequest) {
+        companionWorkspace.close()
         if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy || pendingLive != null) return
         if (request.shizuku && (Build.VERSION.SDK_INT < 34 || ShizukuBridge.refresh() != ShizukuBridge.Status.READY)) {
             RekLiveService.state.value = LiveStatus("error", message = "shizuku_unavailable")
@@ -1029,6 +1032,7 @@ class RekActivity : ComponentActivity() {
         else launchCapture(null)
     }
     private fun launchCapture(data: Intent?) {
+        companionWorkspace.close()
         if (RekLiveService.state.value.busy || pendingLive != null) return
         saveSettings()
         try {

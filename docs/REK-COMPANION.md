@@ -1,6 +1,6 @@
 # REK 3.0 — Companion & Remote Camera (design proposal)
 
-Status: approved product direction; implementation and on-device tests pending.
+Status: pairing-only beta integrated; physical-device validation pending. All media and remote-control milestones below remain planned.
 
 ## Flexible workspaces
 The same Android app should offer a Studio host mode and a Companion mode. One host owns the actual broadcast, program composition and audio mixer. The host can pair multiple additional Android devices. A companion is not permanently tied to one role: each paired device chooses camera, program monitor, chat, remote controls, or a compatible combination. Support two-phone and three-phone setups without an artificial three-device limit; enforce practical limits based on the host's resources and network.
@@ -34,3 +34,7 @@ Use least-privilege roles: preview/chat do not grant control; scene changes and 
 
 ## Related Live Studio roadmap
 OBS-style cut, fade, swipe and custom stinger transitions; browser sources for donation alerts/Pix widgets, chat and goals; custom images and positioning; native facecam; audio-reactive PNGTuber; VTuber tracking and model import (2D/3D as feasible); USB/IP cameras. Keep all compatible recording audio controls available in live sessions, including microphone priority Solo/Call and Basic/Mixer/Advanced volume behavior. All features remain free, without mandatory watermark, paid subscription or mandatory intermediate server. Treat all unimplemented or untested integrations as planned, not available.
+
+## Pairing-only beta implementation
+
+Open Companion from Studio while neither recording nor streaming. Choose the host's private IPv4 interface, start an ephemeral TLS listener, and copy the one-use invitation to the other device (same Wi-Fi/hotspot). The invitation includes a 128-bit random secret and SHA-256 certificate pin; expires after two minutes and is consumed after successful authentication. The client verifies the host certificate before sending the secret, then waits up to 45 seconds for host approval. The host can decline or revoke each connection; the client measures round-trip PING/PONG time. Eight simultaneous sockets bound resource usage, including unapproved requests. No media, chat, stream keys or remote commands are transmitted. Closing the panel, leaving the Activity foreground, starting capture or ending the session closes sockets. QR scanning, background service lifecycle, media transport and reconnect remain future steps. Verify Android Keystore TLS compatibility, same-network/hotspot access, expiry/replay, rejection, revocation, and network loss on real devices. Treat the copied invite as a secret; clipboard access depends on Android/keyboard and users should clear it after transfer.
