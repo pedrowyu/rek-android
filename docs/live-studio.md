@@ -23,3 +23,7 @@ An explicit per-live opt-in enables call capture on Android 14+ when Shizuku is 
 ## Scenes beta (OpenGL)
 
 Five scene presets: plain gameplay, gameplay with a customizable title/subtitle lower or upper third and optional frame, Starting, Intermission and Ending. Scene artwork is rendered as an ARGB bitmap, with a capped texture size preserving orientation, and applied through one coalescing GL image filter on both live paths. Opaque slates replace the underlying picture, while the audio continues unchanged. No mandatory watermark. Scene settings persist locally and the editor previews the actual artwork, not screen content. The session starts in plain gameplay; switch explicitly while live. A GL-upload acknowledgment is not remote playback confirmation, and neither a slate nor a scene switch is a privacy shield. Test both capture paths, portrait/landscape, alpha compositing, static screens, rapid switches, CPU/GPU performance and local recording on-device. Facecam, external image assets, animated transitions and arbitrary layer editing are subsequent work.
+
+## Extended Studio roadmap
+
+See [Companion & Remote Camera](REK-COMPANION.md) for flexible multi-device camera, program monitor, chat and remote controls, as well as the extended sources/transition roadmap. Design only; not yet implemented.
