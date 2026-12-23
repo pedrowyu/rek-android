@@ -158,6 +158,9 @@ dependencies {
     // Pinned RootEncoder version compatible with Kotlin 1.9 and compileSdk 34.
     implementation("com.github.pedroSG94.RootEncoder:library:2.4.5")
 
+    // Offline QR generation and scan; existing Android camera permission.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
     // Shizuku (optional advanced mode: ADB shell permissions granted by the user, no root)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

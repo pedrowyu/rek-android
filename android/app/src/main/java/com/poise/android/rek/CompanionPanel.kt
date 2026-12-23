@@ -34,6 +34,8 @@ import android.os.SystemClock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 /** Foreground Companion workspace; selected host sessions transfer to the live service. */
 internal class CompanionWorkspace {
@@ -79,6 +81,20 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
     var cameraPermission by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val cameraPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         cameraPermission = it
+    }
+    var scanError by remember { mutableStateOf(false) }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        cameraPermission = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val scanned = result.contents
+        if (scanned != null) {
+            val parsed = CompanionInvite.parse(scanned)
+            scanError = parsed == null
+            if (parsed != null) {
+                // Fill the private field only; never connect automatically or open a URL.
+                invite = parsed.encode()
+                parsed.secret.fill(0)
+            }
+        }
     }
     var cameraFront by remember { mutableStateOf(true) }
     var cameraMirror by remember { mutableStateOf(true) }
@@ -146,9 +162,10 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                         val seconds = ((state.expiresAt-now+999)/1000).coerceAtLeast(0)
                         Text(t("Convite de uso único · ","One-use invite · ") + seconds + " s",
                             color = Rek.Accent,fontSize = 12.sp)
-                        Text(t("Copie o convite e transfira apenas para o aparelho que deseja autorizar.",
-                            "Copy the invite and transfer it only to the device you intend to authorize."),
+                        Text(t("Mostre o QR ou transfira o convite apenas para o aparelho que deseja autorizar.",
+                            "Show the QR or transfer the invite only to the device you intend to authorize."),
                             color = Rek.Sub,fontSize = 12.sp)
+                        CompanionInviteQr(code,seconds,t)
                         ActionButton(t("Copiar convite privado","Copy private invitation"),Modifier.fillMaxWidth()) {
                             clipboard.setText(AnnotatedString(code.encode()))
                         }
@@ -207,7 +224,18 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                     OutlinedTextField(value = deviceName,onValueChange = { deviceName = it.take(48) },
                         label = { Text(t("Nome do dispositivo","Device name")) },singleLine = true,
                         modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = invite,onValueChange = { invite = it.take(160) },
+                    ActionButton(t("Escanear QR Code","Scan QR Code"),Modifier.fillMaxWidth(),primary = true) {
+                        scanError = false
+                        try {
+                            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                .setPrompt(t("Aponte para o QR privado do REK Companion","Scan the private REK Companion QR"))
+                                .setBeepEnabled(false).setBarcodeImageEnabled(false).setOrientationLocked(false))
+                        } catch (_: Exception) { scanError = true }
+                    }
+                    if (scanError) Text(t("QR inválido ou leitor indisponível. Você também pode colar o convite.",
+                        "Invalid QR or scanner unavailable. You can also paste the invitation."),
+                        color = Rek.Amber,fontSize = 12.sp)
+                    OutlinedTextField(value = invite,onValueChange = { invite = it.take(160); scanError = false },
                         label = { Text(t("Convite privado","Private invitation")) },
                         placeholder = { Text("rek1:…") },singleLine = true,modifier = Modifier.fillMaxWidth(),
                         visualTransformation = PasswordVisualTransformation(),
