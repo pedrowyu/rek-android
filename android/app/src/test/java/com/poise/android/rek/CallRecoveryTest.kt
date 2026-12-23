@@ -45,11 +45,15 @@ class CallRecoveryTest {
     }
 
     @Test fun safeSourcesNeverIncludePrivacySensitiveOnes() {
-        val chain = MicSources.chain("VOICE_COMMUNICATION", true)
+        // Auto-rotation chain (safe preference) never includes privacy-sensitive sources.
+        val chain = MicSources.chain("MIC", true)
         assertFalse(chain.contains("VOICE_COMMUNICATION"))
         assertFalse(chain.contains("CAMCORDER"))
         assertEquals(listOf("MIC", "VOICE_RECOGNITION", "UNPROCESSED", "DEFAULT"), chain)
         assertEquals(listOf("VOICE_RECOGNITION", "MIC", "DEFAULT"), MicSources.chain("VOICE_RECOGNITION", false))
+        // Explicit user A/B choice (beta14/2.0 dropdown) is honored first, whole recording.
+        assertEquals("VOICE_COMMUNICATION", MicSources.chain("VOICE_COMMUNICATION", true).first())
+        assertEquals("CAMCORDER", MicSources.chain("CAMCORDER", true).first())
     }
 
     @Test fun recoveryKeepsRotatingWithGrowingIntervalsWhileDeadInCall() {
