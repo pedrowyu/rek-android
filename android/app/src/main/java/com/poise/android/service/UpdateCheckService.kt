@@ -32,8 +32,8 @@ class UpdateCheckService : JobService() {
         private const val JOB_ID = 1
         private const val CHANNEL_ID = "poise_updates"
         private const val NOTIFICATION_ID = 2 // the session's is 1
-        private const val LATEST = "https://api.github.com/repos/chabandou/poise-android/releases/latest"
-        private const val RELEASE_PAGE = "https://github.com/chabandou/poise-android/releases/latest"
+        private const val LATEST = "https://api.github.com/repos/pedrowyu/rek-android/releases/latest"
+        private const val RELEASE_PAGE = "https://github.com/pedrowyu/rek-android/releases/latest"
 
         /** Starts the daily check, or stops it when [on] is false. Kept across reboots. */
         fun schedule(context: Context, on: Boolean) {

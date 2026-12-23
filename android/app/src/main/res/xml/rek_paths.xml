@@ -1,1 +1,1 @@
-<paths xmlns:android="http://schemas.android.com/apk/res/android"><files-path name="recordings" path="recordings/"/></paths>
+<paths xmlns:android="http://schemas.android.com/apk/res/android"><files-path name="recordings" path="recordings/"/><cache-path name="rek_updates" path="rek-updates/"/></paths>

@@ -59,6 +59,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 class RekActivity : ComponentActivity() {
+    private val updater by lazy { RekUpdater(this) }
     private var accessibilityEnabled by mutableStateOf(false)
     private var accessibilityConsent by mutableStateOf(false)
     private var screen by mutableStateOf(true)
@@ -109,7 +110,12 @@ class RekActivity : ComponentActivity() {
         if (granted) requestMic() else permissionError = t("Permita notificações para gravar.", "Allow notifications to record.")
     }
 
-    override fun onResume() { super.onResume(); accessibilityEnabled = RekControlAccessibilityService.isEnabled(this); ShizukuBridge.refresh() }
+    override fun onResume() {
+        super.onResume()
+        accessibilityEnabled = RekControlAccessibilityService.isEnabled(this)
+        ShizukuBridge.refresh()
+        updater.check(false)
+    }
     override fun onPause() { super.onPause(); saveSettings() }
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
@@ -179,11 +185,13 @@ class RekActivity : ComponentActivity() {
                                 MixDrawer(s)
                                 VoiceDrawer(s)
                                 SaveDrawer(s)
+                                RekUpdatePanel(updater, s.active || s.finalizing, ::t)
                             }
                             else -> DiagnosticTab(s)
                         }
                     }
                     if (accessibilityConsent) ConsentDialog()
+                    else RekUpdateDialog(updater, s.active || s.finalizing, ::t)
                 }
             }
         }

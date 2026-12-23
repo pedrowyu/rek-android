@@ -1,7 +1,7 @@
 name: REK alpha build
 on:
   push:
-    branches: [main]
+    branches: [main, feature/rek-3.0-live-studio]
     paths: ['android/**', '.github/workflows/rek.yml']
   workflow_dispatch:
 permissions:
