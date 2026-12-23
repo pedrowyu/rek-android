@@ -117,6 +117,10 @@ class RekActivity : ComponentActivity() {
                     .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
                     .putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix).putExtra("masterMix", masterMix)
                     .putExtra("shizuku", request.shizuku).putExtra("micPriority", micPriority).putExtra("callMix", callMix)
+                    .putExtra("facecam", request.camera != null)
+                    .putExtra("cameraFront", request.camera?.front ?: true).putExtra("cameraMirror", request.camera?.mirror ?: true)
+                    .putExtra("cameraX", request.camera?.placement?.x ?: 100f).putExtra("cameraY", request.camera?.placement?.y ?: 100f)
+                    .putExtra("cameraSize", request.camera?.placement?.size ?: 28f).putExtra("cameraOpacity", request.camera?.placement?.opacity ?: 100f)
                     .putExtra("browserUrl", request.browser?.url)
                     .putExtra("browserX", request.browser?.x ?: 100f).putExtra("browserY", request.browser?.y ?: 0f)
                     .putExtra("browserSize", request.browser?.size ?: 40f).putExtra("browserGreen", request.browser?.keyGreen ?: false)
@@ -982,6 +986,8 @@ class RekActivity : ComponentActivity() {
         }
         pendingLive = request
         val missing = buildList {
+            if (request.camera != null && ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.CAMERA)
             if (ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)

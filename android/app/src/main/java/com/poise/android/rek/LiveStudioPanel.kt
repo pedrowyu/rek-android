@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.sp
 
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
     val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean,
-    val browser: LiveBrowserConfig? = null)
+    val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -37,6 +37,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
+    var cameraEnabled by remember { mutableStateOf(false) }
+    var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
     var browserEnabled by remember { mutableStateOf(false) }
     var browserUrl by remember { mutableStateOf("") }
     var browserPlacement by remember { mutableStateOf(LiveLayerPlacement()) }
@@ -67,6 +69,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
                 LiveScenePanel(state, true, t)
                 LiveBrowserRuntimePanel(state, t)
+                LiveCameraRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
                     LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
@@ -157,10 +160,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
             LiveScenePanel(state, !busy && !recording, t)
+            LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording,
+                { cameraEnabled = it }, { cameraConfig = it }, t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
-            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Facecam, stinger personalizado e faixas locais independentes ainda não disponíveis.",
-                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Facecam, custom stinger and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
+                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Custom stinger and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
@@ -183,12 +188,15 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
                 (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
                     " The broadcast includes call audio; confirm that all participants have consented.") else "") +
+                (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
+                    " The selected camera video will also be broadcast.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
                     " The external widget will also appear in the video. Use only trusted sources without private data.") else "") +
                 (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig)
+                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
+                    cameraConfig.takeIf { cameraEnabled && Build.VERSION.SDK_INT >= 30 })
                 key = ""
                 browserUrl = ""
                 browserEnabled = false

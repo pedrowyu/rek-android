@@ -1,5 +1,8 @@
 package com.poise.android.rek
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.view.Surface
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -43,7 +46,9 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val callMuted: Boolean = false, val callPeakDb: Float? = null,
     val scene: String = LiveSceneKind.GAMEPLAY.name, val sceneWidth: Int = 0, val sceneHeight: Int = 0,
     val scenePending: Boolean = false, val sceneIssue: Boolean = false,
-    val browserStatus: String = "off", val browserPlacement: LiveLayerPlacement = LiveLayerPlacement()) {
+    val browserStatus: String = "off", val browserPlacement: LiveLayerPlacement = LiveLayerPlacement(),
+    val cameraStatus: String = "off", val cameraPlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
+    val cameraFront: Boolean = true, val cameraMirror: Boolean = true) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -55,6 +60,7 @@ class RekLiveService : Service() {
         const val STOP = "com.rek.live.STOP"
         const val SCENE = "com.rek.live.SCENE"
         const val BROWSER = "com.rek.live.BROWSER"
+        const val CAMERA = "com.rek.live.CAMERA"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -97,12 +103,34 @@ class RekLiveService : Service() {
     @Volatile private var browserLayer: LiveVisualLayer? = null
     private var browserSource: LiveBrowserSource? = null
     private var browserSerial = 0L
+    @Volatile private var cameraConfig: LiveCameraConfig? = null
+    @Volatile private var cameraLayer: LiveVisualLayer? = null
+    private var cameraSource: LiveCameraSource? = null
+    private var cameraSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == CAMERA) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && state.value.phase == "live" && cameraConfig != null) {
+                when (intent.getStringExtra("command")) {
+                    "hide" -> hideCamera("hidden")
+                    "show" -> startCamera()
+                    "apply" -> {
+                        val current = state.value.cameraPlacement
+                        val layout = current.copy(x = intent.getFloatExtra("x", current.x),
+                            y = intent.getFloatExtra("y", current.y), size = intent.getFloatExtra("size", current.size),
+                            opacity = intent.getFloatExtra("opacity", current.opacity)).sanitized()
+                        cameraLayer?.setPlacement(layout)
+                        state.update { it.copy(cameraPlacement = layout) }
+                    }
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == BROWSER) {
             if (!sessionStarted) stopSelf()
             else if (!finishing && state.value.phase == "live" && browserConfig != null) {
@@ -148,6 +176,23 @@ class RekLiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val cameraRequested = intent.getBooleanExtra("facecam", false)
+        // The camera type must be declared at the initial, user-authorized foreground start.
+        val cameraAllowed = cameraRequested && Build.VERSION.SDK_INT >= 30 &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        @Suppress("DEPRECATION")
+        val rotation = when (getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        cameraConfig = if (cameraAllowed) LiveCameraConfig(
+            front = intent.getBooleanExtra("cameraFront", true), mirror = intent.getBooleanExtra("cameraMirror", true),
+            rotation = rotation, placement = LiveLayerPlacement(
+                x = intent.getFloatExtra("cameraX", 100f), y = intent.getFloatExtra("cameraY", 100f),
+                size = intent.getFloatExtra("cameraSize", 28f), opacity = intent.getFloatExtra("cameraOpacity", 100f))
+        ).sanitized() else null
         val widgetUrl = intent.getStringExtra("browserUrl").orEmpty()
         intent.removeExtra("browserUrl")
         browserConfig = if (widgetUrl.isNotBlank()) LiveBrowserConfig.parse(widgetUrl,
@@ -178,12 +223,16 @@ class RekLiveService : Service() {
             voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
             advanced = advanced, callGain = callGain,
             browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
-            browserPlacement = browserConfig?.placement ?: LiveLayerPlacement())
+            browserPlacement = browserConfig?.placement ?: LiveLayerPlacement(),
+            cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
+            cameraPlacement = cameraConfig?.placement ?: LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
+            cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
             val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                if (audio != "device") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+                (if (audio != "device") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+                (if (cameraAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
             startForeground(NOTIFICATION, notification(), type)
             val id = ++generation
             val checker = object : ConnectChecker {
@@ -198,6 +247,7 @@ class RekLiveService : Service() {
                     state.update { it.copy(phase = "live", startedAt = SystemClock.elapsedRealtime()) }
                     refresh()
                     if (browserConfig != null) startBrowser()
+                    if (cameraConfig != null) startCamera()
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
                 override fun onNewBitrate(bitrate: Long) = post { state.update { it.copy(bitrate = bitrate.coerceAtLeast(0)) } }
@@ -383,6 +433,11 @@ class RekLiveService : Service() {
         sceneGl = gl
         // Both normal and Shizuku video paths use the same single overlay on GL.
         gl.setFilter(filter)
+        if (cameraConfig != null) {
+            val layer = LiveVisualLayer()
+            cameraLayer = layer
+            gl.addFilter(layer)
+        }
         if (browserConfig != null) {
             val layer = LiveVisualLayer()
             browserLayer = layer
@@ -390,6 +445,54 @@ class RekLiveService : Service() {
         }
         gl.setForceRender(true, 5)
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
+    }
+
+    /** Opt-in video-only camera, independent of the Activity and the audio pipeline. */
+    private fun startCamera() {
+        val config = cameraConfig ?: return
+        val layer = cameraLayer ?: run {
+            state.update { it.copy(cameraStatus = "error") }
+            return
+        }
+        if (finishing || state.value.phase != "live" || cameraSource != null) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            state.update { it.copy(cameraStatus = "error") }
+            return
+        }
+        val id = ++cameraSerial
+        val layerId = layer.begin(state.value.cameraPlacement)
+        state.update { it.copy(cameraStatus = "loading") }
+        try {
+            val source = LiveCameraSource(this, config, { bitmap ->
+                layer.submit(bitmap, layerId)
+            }, {
+                if (!finishing && cameraSerial == id) hideCamera("error")
+            })
+            cameraSource = source
+            source.start()
+        } catch (_: Exception) {
+            hideCamera("error")
+            return
+        }
+        val deadline = SystemClock.elapsedRealtime() + 12_000
+        fun checkFrame() {
+            if (finishing || cameraSerial != id) return
+            if (layer.hasFrame(layerId)) {
+                state.update { it.copy(cameraStatus = "active") }
+            } else if (SystemClock.elapsedRealtime() >= deadline) {
+                hideCamera("error")
+            } else handler.postDelayed({ checkFrame() }, 150)
+        }
+        handler.postDelayed({ checkFrame() }, 150)
+    }
+
+    private fun hideCamera(status: String) {
+        cameraSerial++
+        cameraLayer?.hide()
+        val source = cameraSource
+        cameraSource = null
+        runCatching { source?.close() }
+        state.update { it.copy(cameraStatus = status) }
     }
 
     /** Only the live service owns the widget, independent of the Activity lifecycle. */
@@ -484,6 +587,9 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         generation++
+        hideCamera("off")
+        cameraConfig = null
+        cameraLayer?.closePending()
         hideBrowser("off")
         browserConfig = null
         browserLayer?.closePending()
@@ -498,6 +604,8 @@ class RekLiveService : Service() {
                 advancedStream = null
                 sceneFilter?.closePending()
                 sceneFilter = null
+                cameraLayer?.closePending()
+                cameraLayer = null
                 browserLayer?.closePending()
                 browserLayer = null
                 runCatching { if (generic?.isRecording == true) generic.stopRecord() }
@@ -522,6 +630,7 @@ class RekLiveService : Service() {
         val display = stream
         stream = null
         sceneFilter = null
+        cameraLayer = null
         browserLayer = null
         runCatching { if (display?.isRecording() == true) display.stopRecord() }
         runCatching { display?.stopStream() }
