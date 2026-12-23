@@ -52,6 +52,14 @@ internal class CompanionWorkspace {
         client = CompanionClient(invite,name).also { it.start() }
     }
 
+    fun detachHostForLive(id: String): CompanionLiveLease? {
+        val current = host ?: return null
+        val peer = current.sealForLive(id) ?: return null
+        host = null
+        client?.close(); client = null
+        return CompanionLiveLease(current,peer.id,peer.name)
+    }
+
     fun close() {
         host?.close(); host = null
         client?.close(); client = null
@@ -74,6 +82,7 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
     }
     var cameraFront by remember { mutableStateOf(true) }
     var cameraMirror by remember { mutableStateOf(true) }
+    var broadcastConsent by remember { mutableStateOf(false) }
     var selectedPreview by remember { mutableStateOf<String?>(null) }
     val host = workspace.host
     val client = workspace.client
@@ -97,8 +106,8 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
         }
         Text(t("Pareamento local entre celulares, com criptografia e aprovação do host.",
             "Local pairing between phones with encryption and host approval."),color = Rek.Sub,fontSize = 13.sp)
-        if (!enabled) Text(t("O teste de pareamento requer que a gravação e a live estejam encerradas.",
-            "The pairing test requires recording and streaming to be stopped."),color = Rek.Amber,fontSize = 12.sp)
+        if (!enabled) Text(t("Configure o pareamento antes da live. A câmera selecionada será mantida pelo serviço de transmissão.",
+            "Pair before streaming. The selected camera is kept by the broadcast service."),color = Rek.Amber,fontSize = 12.sp)
         ActionButton(if (expanded) t("Fechar painel", "Close panel") else t("Abrir Companion","Open Companion"),
             Modifier.fillMaxWidth(),enabled = enabled || expanded) {
             expanded = !expanded
@@ -107,8 +116,8 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
         if (expanded && enabled) {
             Segmented(listOf("host" to t("Principal","Host"),"client" to t("Companion","Companion")),
                 mode,!running) { mode = it }
-            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Mantenha os painéis abertos. A câmera remota tem prévia local; composição da live, preview do programa e chat ainda não estão disponíveis.",
-                "Connect the devices to the same Wi-Fi or hotspot. Keep both panels open. Remote camera has a local preview; broadcast composition, program preview and chat are not yet available."),
+            Text(t("Conecte os aparelhos à mesma rede Wi-Fi ou hotspot. Mantenha os painéis abertos. Autorize a câmera no host e selecione-a no Live Studio. Preview do programa e chat ainda não estão disponíveis.",
+                "Connect the devices to the same Wi-Fi or hotspot. Keep both panels open. Authorize the camera on the host and select it in Live Studio. Program preview and chat are not yet available."),
                 color = Rek.Sub,fontSize = 12.sp)
             if (mode == "host") {
                 if (host == null) {
@@ -238,11 +247,15 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                             cameraFront = it; cameraMirror = it
                         }
                         Toggle(t("Espelhar","Mirror"),null,cameraMirror,!capturing) { cameraMirror = it }
+                        Toggle(t("Permitir transmissão pública","Allow public broadcast"),
+                            t("Autoriza o host a incluir minha imagem na live e na gravação local. Desligado: apenas prévia.",
+                                "Allow the host to include my video in the stream and local recording. Off: preview only."),
+                            broadcastConsent,!capturing) { broadcastConsent = it }
                         ActionButton(if (capturing) t("Parar envio da câmera","Stop camera sharing") else t("Iniciar envio da câmera","Start camera sharing"),
                             Modifier.fillMaxWidth(),primary = !capturing,enabled = capturing || (state.cameraAllowed && cameraPermission)) {
                             if (capturing) client.stopCamera()
                             else client.startCamera(context,LiveCameraConfig(front = cameraFront,mirror = cameraMirror,
-                                rotation = companionDisplayRotation(context)))
+                                rotation = companionDisplayRotation(context)),broadcastConsent)
                         }
                         Text(t("Vídeo somente · até 640 × 480 e 10 FPS · sem microfone · a captura para ao sair do painel.",
                             "Video only · up to 640 × 480 at 10 FPS · no microphone · capture stops on leaving the panel."),
@@ -291,6 +304,6 @@ private fun CompanionCameraPreview(host: CompanionHost,id: String,name: String,t
             modifier = Modifier.fillMaxSize(),contentScale = ContentScale.Fit)
         else Text(t("Aguardando vídeo autorizado…","Waiting for authorized video…"),color = Rek.Sub,fontSize = 12.sp)
     }
-    Text(t("Prévia local — ainda não faz parte da live.","Local preview — not yet part of the broadcast."),
+    Text(t("Prévia local. Para transmitir, autorize no Companion e selecione a fonte no Live Studio.","Local preview. To broadcast, consent on the Companion and select the source in Live Studio."),
         color = Rek.Sub,fontSize = 12.sp)
 }

@@ -20,11 +20,12 @@ import androidx.compose.ui.unit.sp
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
     val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean,
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
-    val avatar: LiveAvatarConfig? = null)
+    val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
+    val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f))
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
-    onStart: (LiveRequest) -> Unit, onStop: () -> Unit) {
+    onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), onStop: () -> Unit) {
     val state by RekLiveService.state.collectAsState()
     var profile by remember { mutableStateOf(LiveProfile.CUSTOM) }
     var endpoint by remember { mutableStateOf("") }
@@ -43,6 +44,9 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var avatarAssetsReady by remember { mutableStateOf(false) }
     var avatarImporting by remember { mutableStateOf(false) }
     val avatarReady = !avatarImporting && (!avatarEnabled || avatarAssetsReady)
+    var remotePeer by remember { mutableStateOf<String?>(null) }
+    var remotePlacement by remember { mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) }
+    val remoteReady = remotePeer == null || remotePeers.any { it.id == remotePeer }
     var cameraEnabled by remember { mutableStateOf(false) }
     var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
     var browserEnabled by remember { mutableStateOf(false) }
@@ -76,6 +80,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveScenePanel(state, true, t)
                 LiveBrowserRuntimePanel(state, t)
                 LiveCameraRuntimePanel(state, t)
+                LiveRemoteCameraRuntimePanel(state,t)
                 LiveAvatarRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
@@ -176,6 +181,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (avatarEnabled && avatarConfig.tracking)
                 Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
                     color = Rek.Sub, fontSize = 12.sp)
+            LiveRemoteCameraSetup(remotePeers,remotePeer,remotePlacement,!busy && !recording,
+                { remotePeer = it },{ remotePlacement = it },t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
             Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
@@ -186,6 +193,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     "auth" -> t("O servidor recusou a autorização.", "Server authorization failed.")
                     "connection", "disconnected", "timeout" -> t("Conexão encerrada ou indisponível.", "Connection ended or unavailable.")
                     "projection" -> t("Captura encerrada pelo Android.", "Capture stopped by Android.")
+                    "remote_unavailable" -> t("Câmera remota desconectada. Pareie novamente ou desative a fonte.","Remote camera disconnected. Pair again or disable the source.")
                     "shizuku_unavailable" -> t("Shizuku indisponível. Ative e autorize antes da live.", "Shizuku unavailable. Start and authorize it before streaming.")
                     "shizuku_capture" -> t("Não foi possível capturar calls neste aparelho. Revise o Shizuku ou use o modo normal.",
                         "Unable to capture calls on this device. Check Shizuku or use normal mode.")
@@ -193,10 +201,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady) { confirm = true }
         }
     }
-    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady) {
+    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady && remoteReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
@@ -208,6 +216,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " The front camera is used for local tracking; only the avatar is composited.") else "") +
                 (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
                     " The selected camera video will also be broadcast.") else "") +
+                (if (remotePeer != null) t(" O vídeo autorizado do Companion também será transmitido. As outras conexões Companion serão encerradas.",
+                    " Authorized Companion video will also be broadcast. Other Companion connections will be closed.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
                     " The external widget will also appear in the video. Use only trusted sources without private data.") else "") +
                 (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
@@ -215,10 +225,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled })
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized())
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
+                remotePeer = null
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })

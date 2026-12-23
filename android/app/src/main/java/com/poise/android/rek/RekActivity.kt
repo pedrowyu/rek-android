@@ -102,9 +102,16 @@ class RekActivity : ComponentActivity() {
     private var gallerySaving by mutableStateOf(false)
     private var galleryVersion by mutableIntStateOf(0)
     private var pendingLive by mutableStateOf<LiveRequest?>(null)
+    private var pendingCompanionToken: String? = null
+    private fun discardPendingCompanion() {
+        CompanionLiveHandoff.discard(pendingCompanionToken)
+        pendingCompanionToken = null
+    }
     private val liveProjection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val request = pendingLive
         pendingLive = null
+        val companionToken = pendingCompanionToken
+        pendingCompanionToken = null
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null && request != null &&
             !MicService.state.value.active && !MicService.state.value.finalizing && !RekLiveService.state.value.busy) {
@@ -112,6 +119,10 @@ class RekActivity : ComponentActivity() {
                 RekLiveService.state.value = LiveStatus("starting")
                 ContextCompat.startForegroundService(this, Intent(this, RekLiveService::class.java).setAction(RekLiveService.START)
                     .putExtra("projection", data).putExtra("endpoint", request.endpoint).putExtra("key", request.key)
+                    .putExtra("remoteToken", companionToken)
+                    .putExtra("remoteRequested", request.remotePeer != null)
+                    .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
+                    .putExtra("remoteSize",request.remotePlacement.size).putExtra("remoteOpacity",request.remotePlacement.opacity)
                     .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
                     .putExtra("model", request.model).putExtra("micSource", source).putExtra("micGain", gain)
                     .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
@@ -133,13 +144,17 @@ class RekActivity : ComponentActivity() {
                     .putExtra("browserOpacity", request.browser?.opacity ?: 100f)
                     .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
             } catch (_: Exception) {
+                CompanionLiveHandoff.discard(companionToken)
                 RekLiveService.state.value = LiveStatus("error", message = "setup")
             }
-        } else RekLiveService.state.value = LiveStatus("error", message = "projection")
+        } else {
+            CompanionLiveHandoff.discard(companionToken)
+            RekLiveService.state.value = LiveStatus("error", message = "projection")
+        }
     }
     private val livePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         if (grants.values.all { it } && pendingLive != null) requestLiveProjection()
-        else { pendingLive = null; RekLiveService.state.value = LiveStatus("error", message = "setup") }
+        else { pendingLive = null; discardPendingCompanion(); RekLiveService.state.value = LiveStatus("error", message = "setup") }
     }
     private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { galleryVersion++ }
     private val videoPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { galleryVersion++ }
@@ -165,6 +180,11 @@ class RekActivity : ComponentActivity() {
     }
     private val companionWorkspace = CompanionWorkspace()
     override fun onPause() { companionWorkspace.close(); super.onPause(); saveSettings() }
+    override fun onDestroy() {
+        discardPendingCompanion()
+        companionWorkspace.close()
+        super.onDestroy()
+    }
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
         val p = prefs
@@ -332,7 +352,12 @@ class RekActivity : ComponentActivity() {
             VoiceDrawer(s)
         }
         CompanionPanel(companionWorkspace, !s.active && !s.finalizing && !live.busy && pendingLive == null, ::t)
-        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive) {
+        val remoteHost = companionWorkspace.host
+        val remotePeers = if (remoteHost != null) {
+            val companionState by remoteHost.state.collectAsState()
+            companionState.peers.filter { it.status == "connected" && it.cameraAllowed }
+        } else emptyList()
+        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive, remotePeers) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
     }
@@ -987,12 +1012,20 @@ class RekActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
     }
     private fun beginLive(request: LiveRequest) {
-        companionWorkspace.close()
         if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy || pendingLive != null) return
         if (request.shizuku && (Build.VERSION.SDK_INT < 34 || ShizukuBridge.refresh() != ShizukuBridge.Status.READY)) {
             RekLiveService.state.value = LiveStatus("error", message = "shizuku_unavailable")
             return
         }
+        discardPendingCompanion()
+        if (request.remotePeer != null) {
+            val lease = companionWorkspace.detachHostForLive(request.remotePeer)
+            if (lease == null) {
+                RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
+                return
+            }
+            pendingCompanionToken = CompanionLiveHandoff.offer(lease)
+        } else companionWorkspace.close()
         pendingLive = request
         val missing = buildList {
             if ((request.camera != null || request.avatar?.tracking == true) &&
@@ -1012,6 +1045,7 @@ class RekActivity : ComponentActivity() {
             liveProjection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
         } catch (_: Exception) {
             pendingLive = null
+            discardPendingCompanion()
             RekLiveService.state.value = LiveStatus("error", message = "setup")
         }
     }

@@ -33,7 +33,7 @@ internal class CompanionInvite private constructor(
 }
 
 internal object CompanionProtocol {
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAGIC = 0x52454B31
     const val HELLO = 1
     const val APPROVED = 2
@@ -46,6 +46,7 @@ internal object CompanionProtocol {
     const val CAMERA_STOP = 9
     const val CAMERA_ACK = 10
     const val CAMERA_DENIED = 11
+    const val CAMERA_LIVE_FRAME = 12
     const val MAX_JPEG = 256 * 1024
     const val MAX_NAME = 48
 
@@ -84,9 +85,9 @@ internal object CompanionProtocol {
     }
     fun writeMessage(out: DataOutputStream,type: Int) { out.writeByte(type); out.flush() }
 
-    fun writeJpeg(out: DataOutputStream, jpeg: ByteArray) {
+    fun writeJpeg(out: DataOutputStream, jpeg: ByteArray, allowBroadcast: Boolean = false) {
         require(jpeg.size in 4..MAX_JPEG)
-        out.writeByte(CAMERA_FRAME)
+        out.writeByte(if (allowBroadcast) CAMERA_LIVE_FRAME else CAMERA_FRAME)
         out.writeInt(jpeg.size)
         out.write(jpeg)
         out.flush()

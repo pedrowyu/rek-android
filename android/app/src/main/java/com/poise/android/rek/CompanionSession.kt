@@ -82,6 +82,7 @@ internal class CompanionHost(private val address: String) {
     private var invitation: CompanionInvite? = null
     private var expiration = 0L
     private var phase = "opening"
+    private var sealedPeer: String? = null
 
     fun start() {
         if (!started.compareAndSet(false,true) || stopped.get()) return
@@ -95,7 +96,7 @@ internal class CompanionHost(private val address: String) {
     fun newInvite() = synchronized(lock) {
         val server = listener ?: return@synchronized
         val key = identity ?: return@synchronized
-        if (stopped.get() || phase != "ready") return@synchronized
+        if (stopped.get() || phase != "ready" || sealedPeer != null) return@synchronized
         invitation = CompanionInvite.create(address,server.localPort,key.fingerprint)
         expiration = SystemClock.elapsedRealtime()+INVITE_MS
         publish()
@@ -137,7 +138,7 @@ internal class CompanionHost(private val address: String) {
                 expire()
                 val peer = try { socket.accept() as SSLSocket } catch (_: SocketTimeoutException) { continue }
                 val accepted = synchronized(lock) {
-                    if (stopped.get() || sessions.size >= MAX_SOCKETS ||
+                    if (stopped.get() || sealedPeer != null || sessions.size >= MAX_SOCKETS ||
                         !CompanionProtocol.isLocalIpv4(peer.inetAddress.hostAddress.orEmpty())) null
                     else Session(peer).also { sessions[it.id] = it }
                 }
@@ -189,10 +190,11 @@ internal class CompanionHost(private val address: String) {
             CompanionProtocol.writeMessage(output,CompanionProtocol.APPROVED)
             socket.soTimeout = 9000
             while (!stopped.get()) {
-                when (input.readUnsignedByte()) {
+                val message = input.readUnsignedByte()
+                when (message) {
                     CompanionProtocol.PING -> CompanionProtocol.writeMessage(output,
                         if (cameraAllowed(session)) CompanionProtocol.CAMERA_ALLOWED else CompanionProtocol.PONG)
-                    CompanionProtocol.CAMERA_FRAME -> {
+                    CompanionProtocol.CAMERA_FRAME, CompanionProtocol.CAMERA_LIVE_FRAME -> {
                         val jpeg = CompanionProtocol.readJpeg(input)
                         if (!cameraAllowed(session)) {
                             CompanionProtocol.writeMessage(output,CompanionProtocol.CAMERA_DENIED)
@@ -206,7 +208,7 @@ internal class CompanionHost(private val address: String) {
                         val accepted = synchronized(lock) {
                             if (!cameraAllowed(session)) false
                             else {
-                                mutableFrames.value = mutableFrames.value + (session.id to CompanionCameraFrame(jpeg,now))
+                                mutableFrames.value = mutableFrames.value + (session.id to CompanionCameraFrame(jpeg,now,message == CompanionProtocol.CAMERA_LIVE_FRAME))
                                 true
                             }
                         }
@@ -229,7 +231,26 @@ internal class CompanionHost(private val address: String) {
             session.peer?.status == "connected" && session.peer?.cameraAllowed == true
     }
 
+    /** Freeze membership before transferring the approved camera to the live service. */
+    fun sealForLive(id: String): CompanionPeer? = synchronized(lock) {
+        if (stopped.get() || phase != "ready" || sealedPeer != null) return@synchronized null
+        val peer = sessions[id]?.peer ?: return@synchronized null
+        if (peer.status != "connected" || !peer.cameraAllowed) return@synchronized null
+        sealedPeer = id
+        invitation = null; expiration = 0
+        sessions.values.filter { it.id != id }.forEach {
+            sessions.remove(it.id)
+            it.decision = false
+            it.approval.countDown()
+            runCatching { it.socket.close() }
+        }
+        mutableFrames.value = mutableFrames.value.filterKeys { it == id }
+        publish()
+        peer
+    }
+
     fun allowCamera(id: String,allow: Boolean) = synchronized(lock) {
+        if (sealedPeer != null) return@synchronized
         val session = sessions[id] ?: return@synchronized
         val peer = session.peer ?: return@synchronized
         if (peer.status != "connected") return@synchronized
@@ -275,7 +296,7 @@ internal class CompanionHost(private val address: String) {
 }
 
 /** One immutable compressed frame per peer; not persisted or logged. */
-internal class CompanionCameraFrame(val jpeg: ByteArray,val receivedAt: Long) {
+internal class CompanionCameraFrame(val jpeg: ByteArray,val receivedAt: Long,val broadcastAllowed: Boolean = false) {
     companion object {
         fun validJpeg(bytes: ByteArray): Boolean {
             if (bytes.size !in 4..CompanionProtocol.MAX_JPEG) return false
@@ -303,6 +324,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     private var cameraGeneration = 0L
     private var latestJpeg: ByteArray? = null
     private var stopPending = false
+    private var allowBroadcast = false
     private val mutable = MutableStateFlow(CompanionClientState())
     val state: StateFlow<CompanionClientState> = mutable
 
@@ -317,11 +339,12 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     }
 
     /** Only a local UI action can call this. No incoming request starts a camera. */
-    fun startCamera(context: Context,config: LiveCameraConfig) = synchronized(lock) {
+    fun startCamera(context: Context,config: LiveCameraConfig,broadcast: Boolean = false) = synchronized(lock) {
         if (stopped.get() || camera != null || mutable.value.phase != "connected" ||
             !mutable.value.cameraAllowed || context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             return@synchronized
         val id = ++cameraGeneration
+        allowBroadcast = broadcast
         latestJpeg = null
         mutable.value = mutable.value.copy(cameraStatus = "opening")
         try {
@@ -350,6 +373,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     private fun stopCameraLocked(status: String) {
         val wasActive = camera != null || latestJpeg != null || mutable.value.cameraStatus == "sending"
         cameraGeneration++
+        allowBroadcast = false
         val source = camera
         camera = null
         latestJpeg = null
@@ -402,7 +426,11 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
                     CompanionProtocol.writeMessage(output,CompanionProtocol.CAMERA_STOP)
                     require(input.readUnsignedByte() == CompanionProtocol.PONG)
                 } else if (jpeg != null) {
-                    CompanionProtocol.writeJpeg(output,jpeg)
+                    val permission = synchronized(lock) {
+                        if (id != cameraGeneration || camera == null || stopped.get()) null else allowBroadcast
+                    }
+                    if (permission == null) continue
+                    CompanionProtocol.writeJpeg(output,jpeg,permission)
                     when (input.readUnsignedByte()) {
                         CompanionProtocol.CAMERA_ACK -> synchronized(lock) {
                             if (!stopped.get() && id == cameraGeneration && camera != null)
