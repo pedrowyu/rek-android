@@ -10,7 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Single-use, in-process ownership transfer. Never serialize sockets or secrets. */
 internal class CompanionLiveLease(val host: CompanionHost,val cameraPeer: CompanionPeer?,val programPeer: CompanionPeer?) {
-    fun close() = host.close()
+    // Process-local only: no API key in intents, peer messages, or preferences.
+    var chatConfig: YouTubeChatConfig? = null
+    fun close() { chatConfig = null; host.close() }
 }
 internal object CompanionLiveHandoff {
     private val main = Handler(Looper.getMainLooper())

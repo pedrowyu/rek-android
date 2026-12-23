@@ -1025,6 +1025,7 @@ class RekActivity : ComponentActivity() {
                 RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
                 return
             }
+            lease.chatConfig = request.chat
             pendingCompanionToken = CompanionLiveHandoff.offer(lease)
         } else companionWorkspace.close()
         pendingLive = request

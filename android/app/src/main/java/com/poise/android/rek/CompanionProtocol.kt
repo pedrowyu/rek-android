@@ -33,7 +33,7 @@ internal class CompanionInvite private constructor(
 }
 
 internal object CompanionProtocol {
-    const val VERSION = 4
+    const val VERSION = 5
     const val MAGIC = 0x52454B31
     const val HELLO = 1
     const val APPROVED = 2
@@ -50,6 +50,8 @@ internal object CompanionProtocol {
     const val PROGRAM_PULL = 13
     const val PROGRAM_FRAME = 14
     const val PROGRAM_EMPTY = 15
+    const val CHAT_PULL = 16
+    const val CHAT_SNAPSHOT = 17
     const val MAX_JPEG = 256 * 1024
     const val MAX_NAME = 48
 
@@ -100,6 +102,33 @@ internal object CompanionProtocol {
         if (jpeg == null) { writeMessage(out,PROGRAM_EMPTY); return }
         require(jpeg.size in 4..MAX_JPEG)
         out.writeByte(PROGRAM_FRAME); out.writeInt(jpeg.size); out.write(jpeg); out.flush()
+    }
+
+    fun writeChat(out: DataOutputStream,snapshot: CompanionChatSnapshot) {
+        val messages = snapshot.messages.takeLast(30)
+        out.writeByte(CHAT_SNAPSHOT)
+        out.writeUTF(snapshot.status)
+        out.writeByte(messages.size)
+        messages.forEach {
+            out.writeUTF(it.author.take(80))
+            out.writeUTF(it.text.take(500))
+        }
+        out.flush()
+    }
+
+    fun readChat(input: DataInputStream): CompanionChatSnapshot {
+        require(input.readUnsignedByte() == CHAT_SNAPSHOT)
+        val status = input.readUTF()
+        require(status in CompanionChatSnapshot.STATUSES)
+        val count = input.readUnsignedByte()
+        require(count <= 30)
+        val messages = List(count) {
+            val author = input.readUTF()
+            val text = input.readUTF()
+            require(author.length <= 80 && text.length <= 500)
+            CompanionChatMessage(author,text)
+        }
+        return CompanionChatSnapshot(status,messages)
     }
 
     fun readJpeg(input: DataInputStream): ByteArray {

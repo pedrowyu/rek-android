@@ -53,7 +53,8 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val avatarConfig: LiveAvatarConfig = LiveAvatarConfig(), val avatarTracking: String = "off",
     val remoteStatus: String = "off", val remoteName: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programStatus: String = "off", val programPeerName: String? = null) {
+    val programStatus: String = "off", val programPeerName: String? = null,
+    val chatStatus: String = "off") {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -69,6 +70,7 @@ class RekLiveService : Service() {
         const val AVATAR = "com.rek.live.AVATAR"
         const val REMOTE_CAMERA = "com.rek.live.REMOTE_CAMERA"
         const val PROGRAM = "com.rek.live.PROGRAM"
+        const val CHAT = "com.rek.live.CHAT"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -130,12 +132,19 @@ class RekLiveService : Service() {
     @Volatile private var programRequested = false
     @Volatile private var programFilter: LiveProgramMonitor? = null
     private var companionWatchStarted = false
+    private var chatSource: YouTubeChatSource? = null
+    private var chatSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == CHAT) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && intent.getStringExtra("command") == "stop") stopChat("off")
+            return START_NOT_STICKY
+        }
         if (intent?.action == PROGRAM) {
             if (!sessionStarted) stopSelf()
             else if (!finishing && state.value.phase == "live" && programRequested && remoteLease != null) {
@@ -342,7 +351,8 @@ class RekLiveService : Service() {
             remoteStatus = if (remoteRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
             remoteName = remoteLease?.cameraPeer?.name,remotePlacement = remotePlacement,
             programStatus = if (programRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
-            programPeerName = remoteLease?.programPeer?.name)
+            programPeerName = remoteLease?.programPeer?.name,
+            chatStatus = if (remoteLease?.chatConfig != null && programRequested) "waiting" else "off")
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -370,6 +380,7 @@ class RekLiveService : Service() {
                         remoteLease?.host?.setProgramEnabled(true)
                         state.update { it.copy(programStatus = "enabled") }
                     }
+                    if (programRequested && state.value.chatStatus == "waiting") startChat()
                     if (remoteLease != null && !companionWatchStarted) {
                         companionWatchStarted = true
                         watchCompanionPeers()
@@ -591,6 +602,37 @@ class RekLiveService : Service() {
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
     }
 
+    private fun startChat() {
+        val lease = remoteLease ?: return
+        val config = lease.chatConfig ?: return
+        lease.chatConfig = null
+        if (!programRequested || finishing || chatSource != null) return
+        val id = ++chatSerial
+        lease.host.setChatEnabled(true)
+        try {
+            val source = YouTubeChatSource(config) { snapshot ->
+                handler.post {
+                    if (!finishing && id == chatSerial && remoteLease === lease) {
+                        lease.host.offerChat(snapshot)
+                        state.update { it.copy(chatStatus = snapshot.status) }
+                    }
+                }
+            }
+            chatSource = source
+            source.start()
+        } catch (_: Exception) {
+            stopChat("error")
+        }
+    }
+
+    private fun stopChat(status: String) {
+        chatSerial++
+        chatSource?.close(); chatSource = null
+        remoteLease?.chatConfig = null
+        remoteLease?.host?.setChatEnabled(false)
+        state.update { it.copy(chatStatus = status) }
+    }
+
     private fun watchCompanionPeers() {
         if (finishing) return
         val lease = remoteLease ?: return
@@ -612,6 +654,7 @@ class RekLiveService : Service() {
             hideRemote("disconnected")
         }
         if (programRequested && lease.programPeer?.id == id) {
+            stopChat("off")
             programRequested = false
             programFilter?.stopPreview()
             state.update { it.copy(programStatus = "disconnected") }
@@ -838,6 +881,7 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         generation++
+        stopChat("off")
         programFilter?.stopPreview()
         programRequested = false
         remoteCameraRequested = false

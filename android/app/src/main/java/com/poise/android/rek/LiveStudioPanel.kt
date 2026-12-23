@@ -22,7 +22,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programPeer: String? = null)
+    val programPeer: String? = null, val chat: YouTubeChatConfig? = null)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -48,6 +48,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var remotePeer by remember { mutableStateOf<String?>(null) }
     var remotePlacement by remember { mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) }
     var programPeer by remember { mutableStateOf<String?>(null) }
+    var chatEnabled by remember { mutableStateOf(false) }
+    var chatVideo by remember { mutableStateOf("") }
+    var chatKey by remember { mutableStateOf("") }
+    val chatConfig = if (chatEnabled && programPeer != null) YouTubeChatConfig.parse(chatVideo,chatKey) else null
+    val chatReady = !chatEnabled || chatConfig != null
     val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
         (programPeer == null || remotePeers.any { it.id == programPeer })
     var cameraEnabled by remember { mutableStateOf(false) }
@@ -85,6 +90,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveCameraRuntimePanel(state, t)
                 LiveRemoteCameraRuntimePanel(state,t)
                 LiveProgramRuntimePanel(state,t)
+                LiveChatRuntimePanel(state,t)
                 LiveAvatarRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
@@ -187,7 +193,13 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     color = Rek.Sub, fontSize = 12.sp)
             LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
                 { remotePeer = it },{ remotePlacement = it },t)
-            LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{ programPeer = it },t)
+            LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{
+                programPeer = it
+                if (it == null) { chatEnabled = false; chatKey = ""; chatVideo = "" }
+            },t)
+            LiveChatSetup(chatEnabled,chatVideo,chatKey,programPeer != null,!busy && !recording,
+                { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = "" } },
+                { chatVideo = it },{ chatKey = it },t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
             Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
@@ -206,10 +218,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
         }
     }
-    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady && remoteReady) {
+    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
@@ -225,6 +237,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " Authorized Companion video will also be broadcast.") else "") +
                 (if (programPeer != null) t(" A composição da live, inclusive informações privadas visíveis, será compartilhada com o Companion escolhido.",
                     " The live composition, including any visible private information, will be shared with the selected Companion.") else "") +
+                (if (chatConfig != null) t(" O chat público do YouTube será compartilhado com o Companion do monitor.",
+                    " Public YouTube chat will be shared with the monitor Companion.") else "") +
                 (if (remotePeer != null || programPeer != null) t(" As outras conexões Companion serão encerradas.",
                     " Other Companion connections will be closed.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
@@ -234,12 +248,15 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
                 remotePeer = null
                 programPeer = null
+                chatEnabled = false
+                chatVideo = ""
+                chatKey = ""
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })

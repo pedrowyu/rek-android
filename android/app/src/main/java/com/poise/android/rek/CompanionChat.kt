@@ -1,0 +1,41 @@
+package com.poise.android.rek
+
+internal data class CompanionChatMessage(val author: String,val text: String)
+internal data class CompanionChatSnapshot(val status: String,val messages: List<CompanionChatMessage> = emptyList()) {
+    companion object {
+        val STATUSES = setOf("off","waiting","active","ended","quota","error")
+    }
+}
+
+/** Public chat only. No generated toString containing credentials. */
+internal class YouTubeChatConfig private constructor(val videoId: String,val apiKey: String) {
+    companion object {
+        fun parse(video: String,key: String): YouTubeChatConfig? {
+            val id = video.trim()
+            val cleanKey = key.trim()
+            return if (id.matches(Regex("[A-Za-z0-9_-]{11}")) &&
+                cleanKey.matches(Regex("[A-Za-z0-9_-]{20,128}"))) YouTubeChatConfig(id,cleanKey) else null
+        }
+    }
+}
+
+/** Bounded live-only history; provider IDs stay on the host. */
+internal class CompanionChatHistory {
+    private data class Item(val channel: String,val message: CompanionChatMessage)
+    private val items = LinkedHashMap<String,Item>()
+    private fun clean(s: String,limit: Int) = s.filter {
+        !it.isISOControl() && it.code !in 0x202A..0x202E && it.code !in 0x2066..0x2069
+    }.take(limit)
+    fun add(id: String,channel: String,author: String,text: String) {
+        if (id.isBlank() || id.length > 256 || id in items) return
+        val safe = clean(text,500)
+        if (safe.isBlank()) return
+        items[id] = Item(channel.take(256),CompanionChatMessage(clean(author,80),safe))
+        while (items.size > 30) items.remove(items.keys.first())
+    }
+    fun delete(id: String) { items.remove(id) }
+    fun ban(channel: String) {
+        if (channel.isNotBlank()) items.entries.removeAll { it.value.channel == channel }
+    }
+    fun snapshot() = CompanionChatSnapshot("active",items.values.map { it.message })
+}

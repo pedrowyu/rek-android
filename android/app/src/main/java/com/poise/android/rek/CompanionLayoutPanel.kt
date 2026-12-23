@@ -94,6 +94,7 @@ internal fun CompanionLayoutPanel(client: CompanionClient,state: CompanionClient
             }
         }
     }
+    CompanionChatPanel(client,state,t)
     Text(t("Alterar o layout não inicia nem encerra o envio de vídeo.",
         "Changing layout does not start or stop video sharing."),color = Rek.Sub,fontSize = 12.sp)
 }
