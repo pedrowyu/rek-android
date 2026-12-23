@@ -16,13 +16,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal data class LiveRequest(val endpoint: String, val key: String, val audio: String,
+internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
     val resolution: Int, val bitrate: Int, val localCopy: Boolean)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, String) -> String,
     onStart: (LiveRequest) -> Unit, onStop: () -> Unit) {
     val state by RekLiveService.state.collectAsState()
+    var profile by remember { mutableStateOf(LiveProfile.CUSTOM) }
     var endpoint by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var audio by remember { mutableStateOf("mic") }
@@ -49,6 +50,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
             if (state.phase == "live") {
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
+                SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
+                val audioLabel = if (state.audio == "device") t("Áudio interno", "Internal audio") else t("Microfone", "Microphone")
+                Meter(audioLabel, state.peakDb, Rek.Green, if (state.muted) t("Mutado", "Muted") else null)
+                Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
+                    RekLiveService.setGain(it)
+                }
+                ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
+                    Modifier.fillMaxWidth(), primary = state.muted) { RekLiveService.setMuted(!state.muted) }
             }
             ActionButton(t("Encerrar transmissão", "End broadcast"), Modifier.fillMaxWidth(), primary = true,
                 enabled = state.phase != "stopping", onClick = onStop)
@@ -56,6 +65,22 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
             if (recording) Text(t("Encerre a gravação atual antes de transmitir.", "Stop the current recording before streaming."), color = Rek.Amber, fontSize = 13.sp)
             Text(t("Use a URL e a chave de transmissão fornecidas pela plataforma. RTMPS é recomendado.",
                 "Use the ingest URL and stream key from your platform. RTMPS is recommended."), color = Rek.Sub, fontSize = 13.sp)
+            SectionTitle(t("Plataforma", "Platform"))
+            SelectBox(LiveProfile.values().map { it to it.label }, profile, !busy && !recording) {
+                profile = it
+                resolution = it.resolution
+                bitrate = it.bitrate
+                endpoint = ""
+                key = ""
+            }
+            if (profile == LiveProfile.TIKTOK || profile == LiveProfile.INSTAGRAM) Text(
+                t("Requer acesso a um servidor/chave de transmissão externa. Use o telefone na vertical antes de iniciar.",
+                    "Requires external streaming URL/key access. Hold your phone vertically before starting."),
+                color = Rek.Amber, fontSize = 12.sp)
+            else if (profile != LiveProfile.CUSTOM) Text(
+                t("Copie a URL e a chave no painel da sua conta. Perfil inicial ajustável.",
+                    "Copy URL and key from your account dashboard. Adjustable starting profile."),
+                color = Rek.Sub, fontSize = 12.sp)
             OutlinedTextField(value = endpoint, onValueChange = { endpoint = it.take(300) }, label = { Text(t("URL do servidor", "Server URL")) },
                 placeholder = { Text("rtmps://…/live") }, singleLine = true, enabled = !busy && !recording, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
@@ -65,15 +90,17 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
             if (dest != null && !dest.secure) Text(t("RTMP sem criptografia: sua chave e mídia passam pela rede sem TLS.",
                 "Unencrypted RTMP: your key and media travel without TLS."), color = Rek.Amber, fontSize = 12.sp)
             SectionTitle(t("Qualidade", "Quality"))
-            Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) { resolution = it }
-            Level(t("Bitrate", "Bitrate"), bitrate.toString() + " Mbps", bitrate.toFloat(), 2f..8f,
-                enabled = !busy && !recording, steps = 5) { bitrate = it.toInt() }
+            Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) {
+                resolution = it; bitrate = profile.bitrateFor(it)
+            }
+            Level(t("Bitrate", "Bitrate"), bitrate.toString() + " Mbps", bitrate.toFloat(), 2f..profile.maxBitrate.toFloat(),
+                enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
             Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
             SectionTitle(t("Fonte de áudio", "Audio source"))
             Segmented(listOf("mic" to t("Microfone", "Microphone"), "device" to t("Interno", "Internal")), audio, !busy && !recording) { audio = it }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
-            Text(t("Beta: uma fonte de áudio por vez; sem mixer multifaixa, câmera ou cenas nesta etapa.",
-                "Beta: one audio source at a time; no multitrack mixer, camera or scenes in this stage."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Beta: ganho e mute na fonte ativa; mixer multifaixa, câmera e cenas ainda em desenvolvimento.",
+                "Beta: gain and mute for the active source; multitrack mixer, camera and scenes are still in development."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")

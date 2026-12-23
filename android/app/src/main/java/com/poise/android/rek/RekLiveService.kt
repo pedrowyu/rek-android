@@ -17,6 +17,8 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.pedro.common.ConnectChecker
+import com.pedro.encoder.input.audio.CustomAudioEffect
+import kotlinx.coroutines.flow.update
 import com.pedro.library.rtmp.RtmpDisplay
 import com.poise.android.R
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +27,8 @@ import java.util.Locale
 
 internal data class LiveStatus(val phase: String = "idle", val host: String? = null,
     val bitrate: Long = 0, val startedAt: Long = 0L, val localCopy: Boolean = false,
-    val message: String? = null) {
+    val message: String? = null, val audio: String = "mic", val gain: Float = 1f,
+    val muted: Boolean = false, val peakDb: Float? = null) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -38,6 +41,8 @@ class RekLiveService : Service() {
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
+        internal fun setGain(value: Float) { state.update { if (it.busy) it.copy(gain = value.coerceIn(0f, 1.5f)) else it } }
+        internal fun setMuted(muted: Boolean) { state.update { if (it.busy) it.copy(muted = muted, peakDb = if (muted) null else it.peakDb) else it } }
     }
     private val handler = Handler(Looper.getMainLooper())
     private var stream: RtmpDisplay? = null
@@ -79,7 +84,7 @@ class RekLiveService : Service() {
         // Remove credentials from the retained intent as soon as they are parsed.
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
-        state.value = LiveStatus("starting", host = dest.host)
+        state.value = LiveStatus("starting", host = dest.host, audio = audio)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -87,29 +92,29 @@ class RekLiveService : Service() {
                 if (audio == "mic") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
             startForeground(NOTIFICATION, notification(), type)
             val id = ++generation
-            val check = object : ConnectChecker {
+            val checker = object : ConnectChecker {
                 private fun post(work: () -> Unit) {
                     handler.post { if (generation == id && !finishing && stream != null) work() }
                 }
                 override fun onConnectionStarted(url: String) = post {
-                    state.value = state.value.copy(phase = "connecting")
+                    state.update { it.copy(phase = "connecting") }
                     refresh()
                 }
                 override fun onConnectionSuccess() = post {
-                    state.value = state.value.copy(phase = "live", startedAt = SystemClock.elapsedRealtime())
+                    state.update { it.copy(phase = "live", startedAt = SystemClock.elapsedRealtime()) }
                     refresh()
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
-                override fun onNewBitrate(bitrate: Long) = post { state.value = state.value.copy(bitrate = bitrate.coerceAtLeast(0)) }
+                override fun onNewBitrate(bitrate: Long) = post { state.update { it.copy(bitrate = bitrate.coerceAtLeast(0)) } }
                 override fun onDisconnect() = post { finish("disconnected") }
                 override fun onAuthError() = post { finish("auth") }
                 override fun onAuthSuccess() = Unit
             }
-            val display = RtmpDisplay(this, true, check)
+            val display = RtmpDisplay(this, true, checker)
             stream = display
-            display.streamClient.setLogs(false)
-            display.streamClient.setReTries(0)
-            if (dest.secure) display.streamClient.addCertificates(arrayOf(LiveTlsTrust(dest.host)))
+            display.getStreamClient().setLogs(false)
+            display.getStreamClient().setReTries(0)
+            if (dest.secure) display.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
             display.setIntentResult(Activity.RESULT_OK, data)
             display.setMediaProjectionCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
@@ -123,14 +128,27 @@ class RekLiveService : Service() {
             val prepared = if (audio == "device") display.prepareInternalAudio(128_000, 44100, true)
                 else display.prepareAudio(128_000, 44100, true)
             check(prepared)
-            state.value = state.value.copy(phase = "connecting")
+            display.setCustomAudioEffect(object : CustomAudioEffect() {
+                private var lastMeter = 0L
+                override fun process(pcmBuffer: ByteArray): ByteArray {
+                    val settings = state.value
+                    val peak = LivePcmGain.process(pcmBuffer, settings.gain, settings.muted)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastMeter >= 100) {
+                        lastMeter = now
+                        state.update { if (it.busy) it.copy(peakDb = if (it.muted) null else peak) else it }
+                    }
+                    return pcmBuffer
+                }
+            })
+            state.update { it.copy(phase = "connecting") }
             display.startStream(dest.publishUrl())
             if (copy) {
                 val dir = RecordingTracksStore.dir(this)
                 val file = File(dir, System.currentTimeMillis().toString() + "_rek.mp4")
                 localFile = file
                 display.startRecord(file.absolutePath)
-                state.value = state.value.copy(localCopy = true)
+                state.update { it.copy(localCopy = true) }
             }
             refresh()
             handler.postDelayed({
@@ -166,7 +184,7 @@ class RekLiveService : Service() {
         state.value = s.copy(phase = "stopping")
         val display = stream
         stream = null
-        runCatching { if (display?.isRecording == true) display.stopRecord() }
+        runCatching { if (display?.isRecording() == true) display.stopRecord() }
         runCatching { display?.stopStream() }
         val file = localFile
         localFile = null
