@@ -9,7 +9,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Single-use, in-process ownership transfer. Never serialize sockets or secrets. */
-internal class CompanionLiveLease(val host: CompanionHost,val peerId: String,val peerName: String) {
+internal class CompanionLiveLease(val host: CompanionHost,val cameraPeer: CompanionPeer?,val programPeer: CompanionPeer?) {
     fun close() = host.close()
 }
 internal object CompanionLiveHandoff {
@@ -47,6 +47,7 @@ internal class CompanionLiveSource(
     private val closed = AtomicBoolean(false)
     private val worker = HandlerThread("REK remote video").also { it.start() }
     private val handler = Handler(worker.looper)
+    private val cameraId = requireNotNull(lease.cameraPeer).id
     private var last: CompanionCameraFrame? = null
     private var status = ""
     fun start() { handler.post { tick() } }
@@ -56,8 +57,8 @@ internal class CompanionLiveSource(
     private fun tick() {
         if (closed.get()) return
         try {
-            val peer = lease.host.state.value.peers.firstOrNull { it.id == lease.peerId && it.status == "connected" && it.cameraAllowed }
-            val candidate = lease.host.frames.value[lease.peerId]
+            val peer = lease.host.state.value.peers.firstOrNull { it.id == cameraId && it.status == "connected" && it.cameraAllowed }
+            val candidate = lease.host.frames.value[cameraId]
             val frame = candidate?.takeIf { it.broadcastAllowed && SystemClock.elapsedRealtime()-it.receivedAt in 0L..1200L }
             if (peer == null || frame == null) {
                 if (last != null) { last = null; onBlank() }
@@ -66,7 +67,7 @@ internal class CompanionLiveSource(
                 last = frame
                 val image = frame.bitmap()
                 if (image == null) { onBlank(); update("waiting") }
-                else if (closed.get() || lease.host.frames.value[lease.peerId]?.broadcastAllowed != true) image.recycle()
+                else if (closed.get() || lease.host.frames.value[cameraId]?.broadcastAllowed != true) image.recycle()
                 else { onFrame(image); update("active") }
             }
         } catch (_: Exception) { onBlank(); update("waiting") }

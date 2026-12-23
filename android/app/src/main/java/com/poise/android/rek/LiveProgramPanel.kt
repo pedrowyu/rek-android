@@ -24,9 +24,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun LiveProgramSetup(peers: List<CompanionPeer>, selected: String?, cameraPeer: String?,
+internal fun LiveProgramSetup(peers: List<CompanionPeer>, selected: String?,
     editable: Boolean, onPeer: (String?) -> Unit,t: (String,String) -> String) {
-    val eligible = peers.filter { cameraPeer == null || it.id == cameraPeer }
+    val eligible = peers
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rek.CardHigh)
         .border(1.dp,Rek.Line,RoundedCornerShape(18.dp)).padding(12.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Program Monitor",color = Rek.Text,fontWeight = FontWeight.Bold,fontSize = 18.sp)
@@ -37,8 +37,8 @@ internal fun LiveProgramSetup(peers: List<CompanionPeer>, selected: String?, cam
                 if (selected != null && eligible.none { it.id == selected }) listOf(selected to t("Desconectado","Disconnected")) else emptyList()
             SelectBox(options,selected.orEmpty(),editable) { onPeer(it.ifBlank { null }) }
         }
-        if (selected != null) Text(t("Prévia da composição real, sem áudio. O dispositivo escolhido poderá ver tudo que aparecer na live. Nesta beta, câmera e monitor precisam usar o mesmo Companion.",
-            "Actual composition preview, no audio. The selected device can see everything shown in the broadcast. In this beta camera and monitor must use the same Companion."),
+        if (selected != null) Text(t("Prévia da composição real, sem áudio. O dispositivo escolhido poderá ver tudo que aparecer na live. O monitor pode usar o mesmo Companion da câmera ou outro aparelho autorizado.",
+            "Actual composition preview, no audio. The selected device can see everything shown in the broadcast. The monitor can use the camera Companion or another approved device."),
             color = Rek.Sub,fontSize = 12.sp)
     }
 }

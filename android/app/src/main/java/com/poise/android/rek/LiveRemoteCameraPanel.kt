@@ -29,8 +29,8 @@ internal fun LiveRemoteCameraSetup(peers: List<CompanionPeer>, selected: String?
             SelectBox(options,selected.orEmpty(),editable) { onPeer(it.ifBlank { null }) }
             if (selected != null) {
                 RemotePlacementControls(layout,editable,onLayout,t)
-                Text(t("Apenas um Companion nesta beta. No celular secundário, marque Permitir transmissão pública antes de iniciar a câmera. A imagem aparece em todas as cenas quando habilitada. Outras conexões serão encerradas ao iniciar.",
-                    "One Companion in this beta. On the second phone, enable Allow public broadcast before starting the camera. The source appears in all scenes when enabled. Other peers disconnect at broadcast start."),
+                Text(t("Uma câmera remota nesta beta. O monitor pode estar em outro aparelho. No celular secundário, marque Permitir transmissão pública antes de iniciar a câmera. A imagem aparece em todas as cenas quando habilitada.",
+                    "One remote camera in this beta. The monitor may use another phone. On the second phone, enable Allow public broadcast before starting the camera. The source appears in all scenes when enabled."),
                     color = Rek.Sub,fontSize = 12.sp)
             }
         }

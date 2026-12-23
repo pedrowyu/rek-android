@@ -115,3 +115,13 @@ internal object CompanionProtocol {
 internal data class CompanionPeer(val id: String,val name: String,val address: String,
     val status: String = "pending",val rttMs: Long? = null,
     val cameraAllowed: Boolean = false)
+
+/** Independent least-privilege live roles; one camera and one monitor in this
+ * milestone, optionally on the same approved device. */
+internal data class CompanionLiveRoles(val cameraId: String?,val programId: String?) {
+    val ids: Set<String> get() = setOfNotNull(cameraId,programId)
+    fun cameraAllowed(id: String) = id == cameraId
+    fun programAllowed(id: String) = id == programId
+}
+
+internal data class CompanionLiveSelection(val camera: CompanionPeer?,val program: CompanionPeer?)

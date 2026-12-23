@@ -82,7 +82,7 @@ internal class CompanionHost(private val address: String) {
     private var invitation: CompanionInvite? = null
     private var expiration = 0L
     private var phase = "opening"
-    private var sealedPeer: String? = null
+    private var sealedRoles: CompanionLiveRoles? = null
     private var programEnabled = false
     private var programDemandAt = 0L
     private var latestProgram: CompanionCameraFrame? = null
@@ -99,7 +99,7 @@ internal class CompanionHost(private val address: String) {
     fun newInvite() = synchronized(lock) {
         val server = listener ?: return@synchronized
         val key = identity ?: return@synchronized
-        if (stopped.get() || phase != "ready" || sealedPeer != null) return@synchronized
+        if (stopped.get() || phase != "ready" || sealedRoles != null) return@synchronized
         invitation = CompanionInvite.create(address,server.localPort,key.fingerprint)
         expiration = SystemClock.elapsedRealtime()+INVITE_MS
         publish()
@@ -141,7 +141,7 @@ internal class CompanionHost(private val address: String) {
                 expire()
                 val peer = try { socket.accept() as SSLSocket } catch (_: SocketTimeoutException) { continue }
                 val accepted = synchronized(lock) {
-                    if (stopped.get() || sealedPeer != null || sessions.size >= MAX_SOCKETS ||
+                    if (stopped.get() || sealedRoles != null || sessions.size >= MAX_SOCKETS ||
                         !CompanionProtocol.isLocalIpv4(peer.inetAddress.hostAddress.orEmpty())) null
                     else Session(peer).also { sessions[it.id] = it }
                 }
@@ -219,7 +219,7 @@ internal class CompanionHost(private val address: String) {
                     }
                     CompanionProtocol.PROGRAM_PULL -> {
                         val jpeg = synchronized(lock) {
-                            if (programEnabled && sealedPeer == session.id && sessions[session.id] === session &&
+                            if (programEnabled && sealedRoles?.programAllowed(session.id) == true && sessions[session.id] === session &&
                                 session.peer?.status == "connected") {
                                 val now = SystemClock.elapsedRealtime()
                                 programDemandAt = now
@@ -242,35 +242,45 @@ internal class CompanionHost(private val address: String) {
 
     private fun cameraAllowed(session: Session): Boolean = synchronized(lock) {
         !stopped.get() && sessions[session.id] === session &&
-            session.peer?.status == "connected" && session.peer?.cameraAllowed == true
+            session.peer?.status == "connected" && session.peer?.cameraAllowed == true &&
+            (sealedRoles == null || sealedRoles?.cameraAllowed(session.id) == true)
     }
 
-    /** Freeze membership before transferring the approved camera to the live service. */
-    fun sealForLive(id: String, useCamera: Boolean = true): CompanionPeer? = synchronized(lock) {
-        if (stopped.get() || phase != "ready" || sealedPeer != null) return@synchronized null
-        val peer = sessions[id]?.peer ?: return@synchronized null
-        if (peer.status != "connected" || (useCamera && !peer.cameraAllowed)) return@synchronized null
-        sealedPeer = id
+    /** Seal membership atomically; validate both independently selected roles
+     * before mutating the session. Close only peers not selected for either role. */
+    fun sealForLive(cameraId: String?,programId: String?): CompanionLiveSelection? = synchronized(lock) {
+        val roles = CompanionLiveRoles(cameraId,programId)
+        if (stopped.get() || phase != "ready" || sealedRoles != null || roles.ids.isEmpty()) return@synchronized null
+        val camera = cameraId?.let { sessions[it]?.peer }
+        val program = programId?.let { sessions[it]?.peer }
+        if (cameraId != null && (camera?.status != "connected" || camera.cameraAllowed != true)) return@synchronized null
+        if (programId != null && program?.status != "connected") return@synchronized null
+        sealedRoles = roles
         invitation = null; expiration = 0
-        sessions.values.filter { it.id != id }.forEach {
+        sessions.values.filter { it.id !in roles.ids }.forEach {
             sessions.remove(it.id)
             it.decision = false
             it.approval.countDown()
             runCatching { it.socket.close() }
         }
-        mutableFrames.value = mutableFrames.value.filterKeys { it == id }
+        sessions.values.forEach { session ->
+            if (!roles.cameraAllowed(session.id))
+                session.peer = session.peer?.copy(cameraAllowed = false)
+        }
+        mutableFrames.value = mutableFrames.value.filterKeys { roles.cameraAllowed(it) }
         publish()
-        peer
+        CompanionLiveSelection(camera,program)
     }
 
     fun setProgramEnabled(enabled: Boolean) = synchronized(lock) {
-        programEnabled = enabled && sealedPeer != null && !stopped.get()
+        val id = sealedRoles?.programId
+        programEnabled = enabled && id != null && sessions[id]?.peer?.status == "connected" && !stopped.get()
         programDemandAt = 0L
         latestProgram = null
     }
 
     fun needsProgram(): Boolean = synchronized(lock) {
-        val id = sealedPeer
+        val id = sealedRoles?.programId
         val now = SystemClock.elapsedRealtime()
         programEnabled && id != null && sessions[id]?.peer?.status == "connected" &&
             programDemandAt > 0L && now-programDemandAt in 0L..1600L
@@ -282,7 +292,7 @@ internal class CompanionHost(private val address: String) {
     }
 
     fun allowCamera(id: String,allow: Boolean) = synchronized(lock) {
-        if (sealedPeer != null) return@synchronized
+        if (sealedRoles != null) return@synchronized
         val session = sessions[id] ?: return@synchronized
         val peer = session.peer ?: return@synchronized
         if (peer.status != "connected") return@synchronized
@@ -300,6 +310,9 @@ internal class CompanionHost(private val address: String) {
 
     fun revoke(id: String) {
         val session = synchronized(lock) {
+            if (sealedRoles?.programAllowed(id) == true) {
+                programEnabled = false; programDemandAt = 0L; latestProgram = null
+            }
             mutableFrames.value = mutableFrames.value - id
             sessions.remove(id)?.also { it.decision = false; it.approval.countDown(); publish() }
         }
@@ -309,6 +322,9 @@ internal class CompanionHost(private val address: String) {
     private fun remove(session: Session) {
         synchronized(lock) {
             sessions.remove(session.id)
+            if (sealedRoles?.programAllowed(session.id) == true) {
+                programEnabled = false; programDemandAt = 0L; latestProgram = null
+            }
             mutableFrames.value = mutableFrames.value - session.id
             publish()
         }

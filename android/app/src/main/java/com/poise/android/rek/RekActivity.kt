@@ -1019,13 +1019,8 @@ class RekActivity : ComponentActivity() {
             return
         }
         discardPendingCompanion()
-        val companionPeer = request.remotePeer ?: request.programPeer
-        if (companionPeer != null) {
-            if (request.remotePeer != null && request.programPeer != null && request.remotePeer != request.programPeer) {
-                RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
-                return
-            }
-            val lease = companionWorkspace.detachHostForLive(companionPeer,request.remotePeer != null)
+        if (request.remotePeer != null || request.programPeer != null) {
+            val lease = companionWorkspace.detachHostForLive(request.remotePeer,request.programPeer)
             if (lease == null) {
                 RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
                 return

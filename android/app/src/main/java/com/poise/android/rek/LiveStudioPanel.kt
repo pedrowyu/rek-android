@@ -49,8 +49,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var remotePlacement by remember { mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) }
     var programPeer by remember { mutableStateOf<String?>(null) }
     val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
-        (programPeer == null || remotePeers.any { it.id == programPeer }) &&
-        (remotePeer == null || programPeer == null || remotePeer == programPeer)
+        (programPeer == null || remotePeers.any { it.id == programPeer })
     var cameraEnabled by remember { mutableStateOf(false) }
     var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
     var browserEnabled by remember { mutableStateOf(false) }
@@ -187,9 +186,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
                     color = Rek.Sub, fontSize = 12.sp)
             LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
-                { remotePeer = it; if (it != null && programPeer != null && programPeer != it) programPeer = null },
-                { remotePlacement = it },t)
-            LiveProgramSetup(remotePeers,programPeer,remotePeer,!busy && !recording,{ programPeer = it },t)
+                { remotePeer = it },{ remotePlacement = it },t)
+            LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{ programPeer = it },t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
             Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",

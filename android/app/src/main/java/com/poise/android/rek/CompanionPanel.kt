@@ -52,12 +52,12 @@ internal class CompanionWorkspace {
         client = CompanionClient(invite,name).also { it.start() }
     }
 
-    fun detachHostForLive(id: String,useCamera: Boolean = true): CompanionLiveLease? {
+    fun detachHostForLive(cameraId: String?,programId: String?): CompanionLiveLease? {
         val current = host ?: return null
-        val peer = current.sealForLive(id,useCamera) ?: return null
+        val selection = current.sealForLive(cameraId,programId) ?: return null
         host = null
         client?.close(); client = null
-        return CompanionLiveLease(current,peer.id,peer.name)
+        return CompanionLiveLease(current,selection.camera,selection.program)
     }
 
     fun close() {

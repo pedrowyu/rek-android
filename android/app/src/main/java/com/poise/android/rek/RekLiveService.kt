@@ -129,6 +129,7 @@ class RekLiveService : Service() {
     @Volatile private var remoteCameraRequested = false
     @Volatile private var programRequested = false
     @Volatile private var programFilter: LiveProgramMonitor? = null
+    private var companionWatchStarted = false
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
@@ -147,18 +148,18 @@ class RekLiveService : Service() {
                         remoteLease?.host?.setProgramEnabled(true)
                         state.update { it.copy(programStatus = "enabled") }
                     }
-                    "disconnect" -> disconnectCompanion()
+                    "disconnect" -> disconnectCompanionPeer(remoteLease?.programPeer?.id)
                 }
             }
             return START_NOT_STICKY
         }
         if (intent?.action == REMOTE_CAMERA) {
             if (!sessionStarted) stopSelf()
-            else if (!finishing && state.value.phase == "live" && remoteLease != null) {
+            else if (!finishing && state.value.phase == "live" && remoteCameraRequested && remoteLease != null) {
                 when (intent.getStringExtra("command")) {
                     "hide" -> hideRemote("hidden")
                     "show" -> startRemote()
-                    "disconnect" -> disconnectCompanion()
+                    "disconnect" -> disconnectCompanionPeer(remoteLease?.cameraPeer?.id)
                     "apply" -> {
                         val current = state.value.remotePlacement
                         val layout = current.copy(x = intent.getFloatExtra("x",current.x),
@@ -339,9 +340,9 @@ class RekLiveService : Service() {
             avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig,
             avatarTracking = if (avatarCameraAllowed) "searching" else if (trackingRequested) "unavailable" else "off",
             remoteStatus = if (remoteRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
-            remoteName = remoteLease?.peerName,remotePlacement = remotePlacement,
+            remoteName = remoteLease?.cameraPeer?.name,remotePlacement = remotePlacement,
             programStatus = if (programRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
-            programPeerName = remoteLease?.peerName)
+            programPeerName = remoteLease?.programPeer?.name)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -364,11 +365,14 @@ class RekLiveService : Service() {
                     if (browserConfig != null) startBrowser()
                     if (cameraConfig != null) startCamera()
                     if (avatarEnabled) startAvatar()
-                    if (remoteCameraRequested && remoteLease != null) startRemote()
+                    if (remoteCameraRequested && remoteLease != null && state.value.remoteStatus == "waiting") startRemote()
                     if (programRequested && remoteLease != null && state.value.programStatus == "waiting") {
                         remoteLease?.host?.setProgramEnabled(true)
                         state.update { it.copy(programStatus = "enabled") }
-                        watchProgramPeer()
+                    }
+                    if (remoteLease != null && !companionWatchStarted) {
+                        companionWatchStarted = true
+                        watchCompanionPeers()
                     }
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
@@ -587,21 +591,36 @@ class RekLiveService : Service() {
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
     }
 
-    private fun watchProgramPeer() {
-        if (finishing || !programRequested) return
+    private fun watchCompanionPeers() {
+        if (finishing) return
         val lease = remoteLease ?: return
-        if (lease.host.state.value.peers.none { it.id == lease.peerId && it.status == "connected" }) {
-            disconnectCompanion()
-            return
-        }
-        handler.postDelayed({ watchProgramPeer() },1000)
+        val connected = lease.host.state.value.peers.filter { it.status == "connected" }.map { it.id }.toSet()
+        val cameraId = lease.cameraPeer?.id
+        val programId = lease.programPeer?.id
+        if (remoteCameraRequested && cameraId !in connected) disconnectCompanionPeer(cameraId)
+        if (programRequested && programId !in connected) disconnectCompanionPeer(programId)
+        if (remoteLease != null) handler.postDelayed({ watchCompanionPeers() },1000)
     }
 
-    private fun disconnectCompanion() {
-        if (remoteCameraRequested) hideRemote("disconnected")
-        programFilter?.stopPreview()
-        remoteLease?.close(); remoteLease = null
-        if (programRequested) state.update { it.copy(programStatus = "disconnected") }
+    /** Disconnect only this peer. If both roles share a device both stop;
+     * another phone's independent role continues. */
+    private fun disconnectCompanionPeer(id: String?) {
+        val lease = remoteLease ?: return
+        if (id == null) return
+        if (remoteCameraRequested && lease.cameraPeer?.id == id) {
+            remoteCameraRequested = false
+            hideRemote("disconnected")
+        }
+        if (programRequested && lease.programPeer?.id == id) {
+            programRequested = false
+            programFilter?.stopPreview()
+            state.update { it.copy(programStatus = "disconnected") }
+        }
+        lease.host.revoke(id)
+        if (!remoteCameraRequested && !programRequested) {
+            lease.close()
+            remoteLease = null
+        }
     }
 
     private fun startRemote() {
@@ -609,7 +628,7 @@ class RekLiveService : Service() {
         val layer = remoteLayer ?: run {
             state.update { it.copy(remoteStatus = "unavailable") }; return
         }
-        if (finishing || state.value.phase != "live" || remoteSource != null) return
+        if (finishing || !remoteCameraRequested || lease.cameraPeer == null || state.value.phase != "live" || remoteSource != null) return
         val id = ++remoteSerial
         state.update { it.copy(remoteStatus = "waiting") }
         val binding = RemoteLayerBinding(layer,state.value.remotePlacement)
@@ -619,7 +638,7 @@ class RekLiveService : Service() {
                 handler.post {
                     if (!finishing && remoteSerial == id) {
                         state.update { it.copy(remoteStatus = status) }
-                        if (status == "disconnected") disconnectCompanion()
+                        if (status == "disconnected") disconnectCompanionPeer(lease.cameraPeer?.id)
                     }
                 }
             },{ binding.blank() })
