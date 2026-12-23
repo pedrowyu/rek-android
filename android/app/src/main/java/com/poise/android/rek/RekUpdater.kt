@@ -44,7 +44,7 @@ internal class RekUpdater(private val activity: RekActivity) {
         activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
     }.getOrNull() ?: "?"
 
-    fun setAutomatic(on: Boolean) {
+    fun changeAutomatic(on: Boolean) {
         automatic = on
         prefs.edit().putBoolean("automatic", on).apply()
         if (on) { lastCheck = null; check(false) } else dialog = false
@@ -123,7 +123,7 @@ internal fun RekUpdatePanel(updater: RekUpdater, busy: Boolean, t: (String, Stri
         .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle(t("Atualizações", "Updates"))
         Text("REK " + updater.current, color = Rek.Sub, fontSize = 13.sp)
-        Toggle(t("Verificar ao abrir", "Check on launch"), t("Consulta apenas a release oficial no GitHub.", "Checks only the official GitHub release."), updater.automatic, !busy) { updater.setAutomatic(it) }
+        Toggle(t("Verificar ao abrir", "Check on launch"), t("Consulta apenas a release oficial no GitHub.", "Checks only the official GitHub release."), updater.automatic, !busy) { updater.changeAutomatic(it) }
         val status = when {
             updater.checking -> t("Verificando…", "Checking…")
             updater.release != null -> t("Nova versão: ", "New version: ") + updater.release!!.version

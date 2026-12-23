@@ -34,22 +34,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.poise.android.R
 
-/** REK palette and shared building blocks for the Beta 06 interface. */
+/** REK 3.0 studio palette and shared UI components. */
 object Rek {
     val Black = Color(0xFF000000)
-    val Card = Color(0xFF0B0E15)
-    val CardHigh = Color(0xFF121722)
-    val Line = Color(0xFF1C2332)
-    val Text = Color(0xFFF4F6FA)
-    val Sub = Color(0xFF8E98AB)
-    val Indigo = Color(0xFF1018CE)
-    val Blue = Color(0xFF0055EF)
-    val Sky = Color(0xFF00A9EF)
-    val Cyan = Color(0xFF00E7EE)
-    val Red = Color(0xFFFF2D55)
+    val Card = Color(0xFF101012)
+    val CardHigh = Color(0xFF19191D)
+    val Line = Color(0xFF2D2D33)
+    val Text = Color(0xFFF7F5F5)
+    val Sub = Color(0xFFAAAAAF)
+    val Primary = Color(0xFFFF4B55)
+    val Accent = Color(0xFFFF747B)
+    val PrimaryDark = Color(0xFFB81F32)
+    val PrimaryPressed = Color(0xFFD32D40)
+    // Compatibility names preserve established mixer, cleaner and gallery APIs.
+    val Indigo = PrimaryDark
+    val Blue = PrimaryPressed
+    val Sky = Primary
+    val Cyan = Accent
+    val Red = Primary
     val Amber = Color(0xFFFFB020)
     val Green = Color(0xFF2BD98A)
-    val Brand = Brush.horizontalGradient(listOf(Indigo, Blue, Sky, Cyan))
+    val Brand = Brush.horizontalGradient(listOf(PrimaryDark, PrimaryPressed))
     val Display = FontFamily(Font(R.font.rajdhani_bold, FontWeight.Bold), Font(R.font.rajdhani_semibold, FontWeight.SemiBold))
 }
 
@@ -186,7 +191,8 @@ fun RecordButton(active: Boolean, finalizing: Boolean, paused: Boolean, onClick:
         if (active && !paused && !finalizing) Box(Modifier.size(136.dp).graphicsLayer { scaleX = halo; scaleY = halo }
             .clip(CircleShape).background(Rek.Red.copy(alpha = 0.16f)))
         Box(Modifier.size(112.dp).clip(CircleShape)
-            .background(Brush.sweepGradient(listOf(Rek.Indigo, Rek.Blue, Rek.Sky, Rek.Cyan, Rek.Indigo)))
+            .background(if (active) Rek.Primary else Rek.PrimaryPressed)
+            .border(2.dp, Rek.Accent.copy(alpha = .48f), CircleShape)
             .clickable(enabled = !finalizing, role = Role.Button, onClickLabel = if (active) "Stop" else "Record") { onClick() },
             contentAlignment = Alignment.Center) {
             Box(Modifier.size(102.dp).clip(CircleShape).background(Rek.Black), contentAlignment = Alignment.Center) {

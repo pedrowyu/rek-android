@@ -148,11 +148,11 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         return true
     }
 
-    private val cyan = Color.parseColor("#00E7EE")
-    private val blue = Color.parseColor("#0055EF")
-    private val red = Color.parseColor("#FF2D55")
+    private val cyan = Color.parseColor("#FF747B")
+    private val blue = Color.parseColor("#D32D40")
+    private val red = Color.parseColor("#FF4B55")
     private val amber = Color.parseColor("#FFB020")
-    private val dim = Color.parseColor("#5A6478")
+    private val dim = Color.parseColor("#77777E")
 
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
     private fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
@@ -253,7 +253,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
 
     private fun smallButton(text: String, description: String, action: () -> Unit) = label(text, 11f).apply {
         contentDescription = description
-        background = round(Color.parseColor("#1A2233"), 12)
+        background = round(Color.parseColor("#19191D"), 12)
         setPadding(dp(7), dp(5), dp(7), dp(5))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) }
         setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
@@ -262,7 +262,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         val fill = View(context).apply { setBackgroundColor(green)
             layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT) }
         val bar = FrameLayout(context).apply {
-            background = round(Color.parseColor("#1C2332"), 5)
+            background = round(Color.parseColor("#2D2D33"), 5)
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(9)).apply { marginStart = dp(6) }
             addView(fill)
         }
@@ -294,7 +294,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             gravity = Gravity.CENTER
         }
-        val textView = label(text, 8f, Color.parseColor("#C7D2E0")).apply {
+        val textView = label(text, 8f, Color.parseColor("#D3D3D7")).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) }
         }
         val box = LinearLayout(context).apply {
@@ -369,7 +369,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         }.also { grip.addView(it) }
         panelView.addView(grip)
         panelView.addView(stripButton("◌", if (pt) "Invisível" else "Invisible",
-            if (pt) "Deixar invisível" else "Make invisible", Color.parseColor("#1A2233")) { setHidden(true) }.first)
+            if (pt) "Deixar invisível" else "Make invisible", Color.parseColor("#19191D")) { setHidden(true) }.first)
         if (screen) {
             val (box, icon, text) = stripButton("❚❚", if (pt) "Pausar" else "Pause",
                 if (pt) "Pausar ou continuar" else "Pause or resume", blue, pause)
@@ -378,11 +378,11 @@ class FloatingControls(private val context: Context, private val accessibilityOv
         if (mute != null) {
             val (box, icon, text) = stripButton("🎙", if (pt) "Voz" else "Voice",
                 if (pt) "Silenciar voz na gravação" else "Mute recording microphone",
-                Color.parseColor("#1A2233")) { mute.invoke() }
+                Color.parseColor("#19191D")) { mute.invoke() }
             voiceBtn = box; voiceIcon = icon; voiceLabel = text; panelView.addView(box)
         }
         val (mixerBox, _, _) = stripButton("≡", "Mixer",
-            if (pt) "Mixer de áudio" else "Audio mixer", Color.parseColor("#1A2233")) {
+            if (pt) "Mixer de áudio" else "Audio mixer", Color.parseColor("#19191D")) {
             mixerOpen = !mixerOpen
             mixerView?.visibility = if (mixerOpen && !minimized) View.VISIBLE else View.GONE
             paintMixerButton()
@@ -425,7 +425,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
      * (paused/finalizing) the bars decay to silence instead of freezing lit.
      */
     private fun paintMixerButton() {
-        mixerBtn?.background = if (mixerOpen) round(Color.parseColor("#0B3B4A"), 16, 1, cyan) else null
+        mixerBtn?.background = if (mixerOpen) round(Color.parseColor("#41141C"), 16, 1, cyan) else null
     }
     private fun paintMixer() {
         val s = lastState ?: return
@@ -491,7 +491,7 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                 s.inputDb > -50f -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(Color.BLACK)
                     voiceIcon?.background = round(cyan, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
                 else -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(cyan)
-                    voiceIcon?.background = round(Color.parseColor("#1A2233"), 18)
+                    voiceIcon?.background = round(Color.parseColor("#19191D"), 18)
                     voiceLabel?.text = if (pt) "Voz" else "Voice" }
             }
             box.contentDescription = if (s.micMuted) (if (pt) "Reativar voz na gravação" else "Unmute recording microphone")

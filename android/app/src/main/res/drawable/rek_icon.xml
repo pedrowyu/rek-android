@@ -1,16 +1,9 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-<!-- REK logo (Beta 17): geometric rabbit whose head is a record button. Original artwork. -->
-<path android:fillColor="#FF000000" android:pathData="M24,0H84A24,24 0 0 1 108,24V84A24,24 0 0 1 84,108H24A24,24 0 0 1 0,84V24A24,24 0 0 1 24,0Z"/>
-<group android:rotation="-13" android:pivotX="44" android:pivotY="52">
-<path android:pathData="M44.0,14H44.0A6.5,6.5 0 0 1 50.5,20.5V47.5A6.5,6.5 0 0 1 44.0,54H44.0A6.5,6.5 0 0 1 37.5,47.5V20.5A6.5,6.5 0 0 1 44.0,14Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="24" android:startY="92" android:endX="84" android:endY="14">
-<item android:offset="0" android:color="#FF1018CE"/><item android:offset="0.45" android:color="#FF0055EF"/><item android:offset="0.75" android:color="#FF00A9EF"/><item android:offset="1" android:color="#FF00E7EE"/></gradient></aapt:attr></path>
-<path android:fillColor="#FF000000" android:pathData="M44,21H44A2,2 0 0 1 46,23V41A2,2 0 0 1 44,43H44A2,2 0 0 1 42,41V23A2,2 0 0 1 44,21Z"/></group>
-<group android:rotation="13" android:pivotX="64" android:pivotY="52">
-<path android:pathData="M64.0,14H64.0A6.5,6.5 0 0 1 70.5,20.5V47.5A6.5,6.5 0 0 1 64.0,54H64.0A6.5,6.5 0 0 1 57.5,47.5V20.5A6.5,6.5 0 0 1 64.0,14Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="24" android:startY="92" android:endX="84" android:endY="14">
-<item android:offset="0" android:color="#FF1018CE"/><item android:offset="0.45" android:color="#FF0055EF"/><item android:offset="0.75" android:color="#FF00A9EF"/><item android:offset="1" android:color="#FF00E7EE"/></gradient></aapt:attr></path>
-<path android:fillColor="#FF000000" android:pathData="M64,21H64A2,2 0 0 1 66,23V41A2,2 0 0 1 64,43H64A2,2 0 0 1 62,41V23A2,2 0 0 1 64,21Z"/></group>
-<path android:pathData="M31,64A23,23 0 1 0 77,64A23,23 0 1 0 31,64Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="24" android:startY="92" android:endX="84" android:endY="14">
-<item android:offset="0" android:color="#FF1018CE"/><item android:offset="0.45" android:color="#FF0055EF"/><item android:offset="0.75" android:color="#FF00A9EF"/><item android:offset="1" android:color="#FF00E7EE"/></gradient></aapt:attr></path>
-<path android:fillColor="#FF000000" android:pathData="M41,65A13,13 0 1 0 67,65A13,13 0 1 0 41,65Z"/>
-<path android:fillColor="#FFFF2D55" android:pathData="M47.5,65A6.5,6.5 0 1 0 60.5,65A6.5,6.5 0 1 0 47.5,65Z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FF101012" android:pathData="M24,0H84A24,24 0 0 1 108,24V84A24,24 0 0 1 84,108H24A24,24 0 0 1 0,84V24A24,24 0 0 1 24,0Z"/>
+<group android:pivotX="54" android:pivotY="54" android:scaleX="1.14" android:scaleY="1.14">
+  <!-- Studio frame, play triangle and recording indicator. -->
+  <path android:fillColor="#00000000" android:strokeColor="#FFFF4B55" android:strokeWidth="5.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M68,32H33Q26,32 26,39V71Q26,78 33,78H75Q82,78 82,71V48"/>
+  <path android:fillColor="#FFF7F5F5" android:pathData="M47,43Q45,42 45,45V65Q45,68 48,66L65,57Q68,55 65,53Z"/>
+  <path android:fillColor="#FFFF4B55" android:pathData="M75.5,32A6.5,6.5 0,1 0,88.5 32A6.5,6.5 0,1 0,75.5 32Z"/>
+</group>
 </vector>

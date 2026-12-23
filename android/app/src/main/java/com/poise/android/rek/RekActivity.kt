@@ -162,7 +162,7 @@ class RekActivity : ComponentActivity() {
         setContent {
             val s by MicService.state.collectAsState()
             var tab by remember { mutableIntStateOf(0) } // beta9: never restore saved tab on startup
-            MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Sky, onPrimary = Color.Black, background = Rek.Black,
+            MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Primary, onPrimary = Color.Black, secondary = Rek.Accent, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
                 Scaffold(containerColor = Rek.Black, contentColor = Rek.Text, bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
@@ -180,10 +180,13 @@ class RekActivity : ComponentActivity() {
                                 }
                             }
                             2 -> {
-                                CallDrawer(s)
+                                SectionTitle(t("Captura", "Capture"))
                                 VideoDrawer(s)
+                                CallDrawer(s)
+                                SectionTitle(t("Áudio e voz", "Audio and voice"))
                                 MixDrawer(s)
                                 VoiceDrawer(s)
+                                SectionTitle(t("Arquivos e aplicativo", "Files and app"))
                                 SaveDrawer(s)
                                 RekUpdatePanel(updater, s.active || s.finalizing, ::t)
                             }
@@ -212,10 +215,13 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun Header(s: ProbeState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)))
+            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)))
             Column(Modifier.weight(1f)) {
-                Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = Rek.Text, lineHeight = 28.sp)
-                Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
+                    Text("STUDIO", color = Rek.Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                }
+                Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 11.sp)
             }
             val (label, color) = when {
                 s.finalizing -> t("Salvando", "Saving") to Rek.Sky
@@ -230,6 +236,10 @@ class RekActivity : ComponentActivity() {
     @Composable private fun Hero(s: ProbeState) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(24.dp)).padding(vertical = 22.dp, horizontal = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(t("CAPTURA", "CAPTURE"), color = Rek.Sub, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+                Badge(codec + " · " + fps + " FPS", Rek.Accent)
+            }
             Text(clock(s.seconds.takeIf { s.active || s.finalizing } ?: 0), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 46.sp,
                 color = if (s.active && !s.paused) Rek.Text else Rek.Sub, lineHeight = 46.sp)
             RecordButton(s.active, s.finalizing, s.paused) {
