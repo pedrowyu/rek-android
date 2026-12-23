@@ -1,5 +1,6 @@
 package com.poise.android.rek
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -17,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
-    val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String)
+    val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -28,6 +29,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var key by remember { mutableStateOf("") }
     var audio by remember { mutableStateOf("mix") }
     var model by remember { mutableStateOf(initialModel.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off") }
+    val shellStatus by ShizukuBridge.status.collectAsState()
+    var shellRequested by remember { mutableStateOf(false) }
+    val shellSelected = shellRequested && audio != "mic" && Build.VERSION.SDK_INT >= 34
+    val shellReady = !shellSelected || shellStatus == ShizukuBridge.Status.READY
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
@@ -60,9 +65,17 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
                         else t("Microfone indisponível.", "Microphone unavailable."), color = Rek.Amber, fontSize = 12.sp) }
                 }
+                if (state.advanced) Badge(if (state.splitCall) t("Shizuku · separado", "Shizuku · split")
+                    else t("Shizuku · combinado", "Shizuku · combined"), Rek.Accent)
                 if (state.audio != "mic") {
-                    LiveChannel(t("Jogo / mídia", "Game / media"), state.gamePeakDb, state.gameGain, state.gameMuted, t,
+                    val gameLabel = if (state.advanced && !state.splitCall) t("Jogo + mídia + call", "Game + media + call")
+                        else t("Jogo / mídia", "Game / media")
+                    LiveChannel(gameLabel, state.gamePeakDb, state.gameGain, state.gameMuted, t,
                         { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) })
+                }
+                if (state.splitCall) {
+                    LiveChannel(t("Call", "Call"), state.callPeakDb, state.callGain, state.callMuted, t,
+                        { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) })
                 }
                 Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
                     if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
@@ -112,6 +125,18 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             SectionTitle(t("Fonte de áudio", "Audio source"))
             Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
                 "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
+            if (audio != "mic") {
+                Toggle(t("Incluir áudio de calls (Shizuku)", "Include call audio (Shizuku)"),
+                    t("Android 14+. Capture só com autorização dos participantes. A separação depende do dispositivo.",
+                        "Android 14+. Capture only with participants' consent. Separation depends on the device."),
+                    shellSelected, !busy && !recording && Build.VERSION.SDK_INT >= 34) { shellRequested = it }
+                if (shellSelected && !shellReady) {
+                    Text(t("Shizuku precisa estar iniciado e autorizado.", "Shizuku must be running and authorized."),
+                        color = Rek.Amber, fontSize = 13.sp)
+                    if (shellStatus == ShizukuBridge.Status.NEEDS_PERMISSION)
+                        ActionButton(t("Autorizar Shizuku", "Authorize Shizuku"), Modifier.fillMaxWidth()) { ShizukuBridge.requestPermission() }
+                }
+            }
             if (audio != "device") {
                 SectionTitle(t("Redução de ruído (IA)", "Noise reduction (AI)"))
                 Segmented(listOf("Off" to t("Desligada", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"),
@@ -120,29 +145,34 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     color = Rek.Sub, fontSize = 12.sp)
             }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
-            Text(t("Beta: voz e mídia permitida pelo Android. Call separada via Shizuku, faixas locais independentes, câmera e cenas ainda não disponíveis.",
-                "Beta: voice and Android-permitted media. Separate Shizuku call, local isolated tracks, camera and scenes are not available yet."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Câmera, cenas e faixas locais independentes ainda não disponíveis.",
+                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Camera, scenes and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
                     "auth" -> t("O servidor recusou a autorização.", "Server authorization failed.")
                     "connection", "disconnected", "timeout" -> t("Conexão encerrada ou indisponível.", "Connection ended or unavailable.")
                     "projection" -> t("Captura encerrada pelo Android.", "Capture stopped by Android.")
+                    "shizuku_unavailable" -> t("Shizuku indisponível. Ative e autorize antes da live.", "Shizuku unavailable. Start and authorize it before streaming.")
+                    "shizuku_capture" -> t("Não foi possível capturar calls neste aparelho. Revise o Shizuku ou use o modo normal.",
+                        "Unable to capture calls on this device. Check Shizuku or use normal mode.")
                     else -> t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady) { confirm = true }
         }
     }
-    if (confirm && dest != null && !busy) {
+    if (confirm && dest != null && !busy && shellReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
-                if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted.")) },
+                (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
+                    " The broadcast includes call audio; confirm that all participants have consented.") else "") +
+                (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model)
+                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected)
                 key = ""
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },

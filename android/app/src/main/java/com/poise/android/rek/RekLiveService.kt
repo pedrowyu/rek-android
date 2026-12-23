@@ -10,6 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaMetadataRetriever
 import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import com.pedro.library.generic.GenericStream
+import com.pedro.library.util.sources.video.ScreenSource
+import com.pedro.library.base.recording.RecordController
+import java.util.concurrent.Executors
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -31,7 +37,9 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val muted: Boolean = false, val peakDb: Float? = null,
     val voiceGain: Float = 1f, val gameGain: Float = .65f, val voiceMuted: Boolean = false,
     val gameMuted: Boolean = false, val voicePeakDb: Float? = null, val gamePeakDb: Float? = null,
-    val micIssue: String? = null, val aiModel: String = "Off", val clipping: Boolean = false) {
+    val micIssue: String? = null, val aiModel: String = "Off", val clipping: Boolean = false,
+    val advanced: Boolean = false, val splitCall: Boolean = false, val callGain: Float = .65f,
+    val callMuted: Boolean = false, val callPeakDb: Float? = null) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -50,6 +58,12 @@ class RekLiveService : Service() {
             state.update { if (!it.busy) it else if (voice) it.copy(voiceGain = value.coerceIn(0f, 1.5f))
                 else it.copy(gameGain = value.coerceIn(0f, 1.5f)) }
         }
+        internal fun setCallGain(value: Float) {
+            state.update { if (it.busy && it.splitCall) it.copy(callGain = value.coerceIn(0f, 1.5f)) else it }
+        }
+        internal fun setCallMute(muted: Boolean) {
+            state.update { if (it.busy && it.splitCall) it.copy(callMuted = muted, callPeakDb = if (muted) null else it.callPeakDb) else it }
+        }
         internal fun setChannelMute(voice: Boolean, muted: Boolean) {
             state.update { if (!it.busy) it else if (voice) it.copy(voiceMuted = muted, voicePeakDb = if (muted) null else it.voicePeakDb)
                 else it.copy(gameMuted = muted, gamePeakDb = if (muted) null else it.gamePeakDb) }
@@ -60,8 +74,16 @@ class RekLiveService : Service() {
     private var localFile: File? = null
     private var voiceInput: LiveVoiceInput? = null
     private var directVoice: LiveVoiceProcessor? = null
-    private var generation = 0
-    private var finishing = false
+    @Volatile private var generation = 0
+    @Volatile private var finishing = false
+    private var advanced = false
+    private var sessionStarted = false
+    private val advancedExecutor by lazy { Executors.newSingleThreadExecutor() }
+    @Volatile private var advancedStream: GenericStream? = null
+    private var advancedAudio: ShellLiveAudio? = null
+    private var advancedProjection: MediaProjection? = null
+    private var acquiredShell: IRekShell? = null
+    private var acquiredProcessor: LiveVoiceProcessor? = null
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
@@ -76,7 +98,7 @@ class RekLiveService : Service() {
             if (stream == null) stopSelf()
             return START_NOT_STICKY
         }
-        if (stream != null || finishing) return START_NOT_STICKY
+        if (sessionStarted || finishing) return START_NOT_STICKY
         if (MicService.state.value.active || MicService.state.value.finalizing) {
             state.value = LiveStatus("error", message = "recorder_busy")
             stopSelf()
@@ -93,6 +115,10 @@ class RekLiveService : Service() {
         val audio = intent.getStringExtra("audio")?.takeIf { it in setOf("mic", "device", "mix") } ?: "mic"
         val model = intent.getStringExtra("model")?.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off"
         val source = intent.getStringExtra("micSource") ?: "MIC"
+        advanced = intent.getBooleanExtra("shizuku", false) && audio != "mic"
+        val pinnedMic = intent.getStringExtra("micPriority") == "CALL"
+        val callGain = intent.getFloatExtra("callMix", .65f).coerceIn(0f, 1.5f)
+        sessionStarted = true
         val micGain = intent.getFloatExtra("micGain", 12f).coerceIn(0f, 30f)
         val agc = intent.getBooleanExtra("agc", true)
         val gate = intent.getStringExtra("gate") ?: "STANDARD"
@@ -107,7 +133,8 @@ class RekLiveService : Service() {
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
         state.value = LiveStatus("starting", host = dest.host, audio = audio, gain = master,
-            voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model)
+            voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
+            advanced = advanced, callGain = callGain)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -117,7 +144,7 @@ class RekLiveService : Service() {
             val id = ++generation
             val checker = object : ConnectChecker {
                 private fun post(work: () -> Unit) {
-                    handler.post { if (generation == id && !finishing && stream != null) work() }
+                    handler.post { if (generation == id && !finishing && (stream != null || advancedStream != null)) work() }
                 }
                 override fun onConnectionStarted(url: String) = post {
                     state.update { it.copy(phase = "connecting") }
@@ -132,6 +159,87 @@ class RekLiveService : Service() {
                 override fun onDisconnect() = post { finish("disconnected") }
                 override fun onAuthError() = post { finish("auth") }
                 override fun onAuthSuccess() = Unit
+            }
+            if (advanced) {
+                if (Build.VERSION.SDK_INT < 34 || ShizukuBridge.refresh() != ShizukuBridge.Status.READY) {
+                    finish("shizuku_unavailable")
+                    return START_NOT_STICKY
+                }
+                ShizukuBridge.bind()
+                advancedExecutor.execute {
+                    try {
+                        val shell = ShizukuBridge.await(4000) ?: error("Shell unavailable")
+                        if (finishing || generation != id) return@execute
+                        acquiredShell = shell
+                        val wantVoice = audio != "device"
+                        val result = shell.start(MicCapture.sourceId(source) + if (pinnedMic) 3000 else 0,
+                            48000, wantVoice, true)
+                        val layout = ShellLiveLayout.parse(result, wantVoice, true)
+                        if (layout == null) {
+                            handler.post { if (!finishing) finish("shizuku_capture") }
+                            return@execute
+                        }
+                        if (finishing || generation != id) return@execute
+                        val processor = if (wantVoice) LiveVoiceProcessor(this, model, micGain, agc, gate, strength) else null
+                        acquiredProcessor = processor
+                        val sourceAudio = ShellLiveAudio(shell, layout, processor, { state.value }, { levels ->
+                            state.update { current ->
+                                if (!finishing && generation == id && current.busy) current.copy(
+                                    peakDb = if (current.muted) null else levels.master,
+                                    voicePeakDb = if (current.voiceMuted) null else levels.voice,
+                                    gamePeakDb = if (current.gameMuted) null else levels.game,
+                                    callPeakDb = if (current.callMuted) null else levels.call,
+                                    clipping = levels.clipped && !current.muted) else current
+                            }
+                        }, {
+                            handler.post { if (!finishing && generation == id) finish("shizuku_capture") }
+                        })
+                        advancedAudio = sourceAudio
+                        // The audio source now owns the shared shell and model.
+                        acquiredShell = null
+                        acquiredProcessor = null
+                        if (finishing || generation != id) return@execute
+                        val projection = getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)
+                        advancedProjection = projection
+                        val screen = ScreenSource(this, projection, object : MediaProjection.Callback() {
+                            override fun onStop() {
+                                handler.post { if (!finishing && generation == id) finish("projection") }
+                            }
+                        })
+                        val generic = GenericStream(this, checker, screen, sourceAudio)
+                        advancedStream = generic
+                        generic.getStreamClient().setLogs(false)
+                        generic.getStreamClient().setReTries(0)
+                        if (dest.secure) generic.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
+                        @Suppress("DEPRECATION")
+                        val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
+                        val (w, h) = VideoResolution.dimensions(metrics.widthPixels, metrics.heightPixels, size)
+                        check(generic.prepareVideo(w, h, rate * 1_000_000, 30))
+                        check(generic.prepareAudio(48000, true, 128_000))
+                        if (finishing || generation != id) return@execute
+                        state.update { it.copy(phase = "connecting", splitCall = layout.split) }
+                        generic.startStream(dest.publishUrl())
+                        if (copy && !finishing) {
+                            val file = File(RecordingTracksStore.dir(this), System.currentTimeMillis().toString() + "_rek.mp4")
+                            localFile = file
+                            generic.startRecord(file.absolutePath, RecordController.Listener { })
+                            state.update { it.copy(localCopy = true) }
+                        }
+                        handler.post {
+                            if (generation == id && !finishing) {
+                                refresh()
+                                handler.postDelayed({
+                                    if (generation == id && state.value.phase == "connecting") finish("timeout")
+                                }, 35_000)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        handler.post { if (!finishing && generation == id) finish("shizuku_capture") }
+                    } catch (_: LinkageError) {
+                        handler.post { if (!finishing && generation == id) finish("shizuku_capture") }
+                    }
+                }
+                return START_NOT_STICKY
             }
             val display = RtmpDisplay(this, true, checker)
             stream = display
@@ -228,6 +336,30 @@ class RekLiveService : Service() {
         generation++
         val s = state.value
         state.value = s.copy(phase = "stopping")
+        if (advanced) {
+            // Serialized with setup: do not return to idle until the shell capture is stopped.
+            advancedExecutor.execute {
+                val generic = advancedStream
+                advancedStream = null
+                runCatching { if (generic?.isRecording == true) generic.stopRecord() }
+                runCatching { generic?.release() }
+                runCatching { advancedProjection?.stop() }
+                advancedProjection = null
+                advancedAudio?.let { audio ->
+                    audio.stop()
+                    runCatching { audio.awaitReleased() }
+                }
+                advancedAudio = null
+                runCatching { acquiredShell?.stop() }
+                acquiredShell = null
+                runCatching { acquiredProcessor?.close() }
+                acquiredProcessor = null
+                val valid = finalizeLocalCopy()
+                handler.post { completeFinish(error, valid) }
+                advancedExecutor.shutdown()
+            }
+            return
+        }
         val display = stream
         stream = null
         runCatching { if (display?.isRecording() == true) display.stopRecord() }
@@ -236,6 +368,10 @@ class RekLiveService : Service() {
         voiceInput = null
         runCatching { directVoice?.close() }
         directVoice = null
+        completeFinish(error, finalizeLocalCopy())
+    }
+
+    private fun finalizeLocalCopy(): Boolean {
         val file = localFile
         localFile = null
         val valid = file?.let { f ->
@@ -248,14 +384,20 @@ class RekLiveService : Service() {
             }.getOrDefault(false)
         } ?: false
         if (!valid) file?.delete()
+        return valid
+    }
+
+    private fun completeFinish(error: String?, valid: Boolean) {
         state.value = LiveStatus(if (error == null) "idle" else "error", message = error ?: if (valid) "saved" else null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        if (stream != null && !finishing) finish("disconnected")
-        handler.removeCallbacksAndMessages(null)
+        if (sessionStarted && !finishing) finish("disconnected")
+        // Advanced teardown may still need its completion callback. Delayed timeouts
+        // are invalidated by the generation counter.
+        if (!advanced) handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }

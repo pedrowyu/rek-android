@@ -116,6 +116,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("model", request.model).putExtra("micSource", source).putExtra("micGain", gain)
                     .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
                     .putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix).putExtra("masterMix", masterMix)
+                    .putExtra("shizuku", request.shizuku).putExtra("micPriority", micPriority).putExtra("callMix", callMix)
                     .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
             } catch (_: Exception) {
                 RekLiveService.state.value = LiveStatus("error", message = "setup")
@@ -297,9 +298,10 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun StudioTab(s: ProbeState, openCapture: () -> Unit) {
         PageHeading("Studio", t("Controle o som da sua produção.", "Control the sound of your production."))
+        val live by RekLiveService.state.collectAsState()
         if (s.active && !s.finalizing) {
             LiveCard(s)
-        } else {
+        } else if (!live.busy && pendingLive == null) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
                 .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -970,6 +972,10 @@ class RekActivity : ComponentActivity() {
     }
     private fun beginLive(request: LiveRequest) {
         if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy || pendingLive != null) return
+        if (request.shizuku && (Build.VERSION.SDK_INT < 34 || ShizukuBridge.refresh() != ShizukuBridge.Status.READY)) {
+            RekLiveService.state.value = LiveStatus("error", message = "shizuku_unavailable")
+            return
+        }
         pendingLive = request
         val missing = buildList {
             if (ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
