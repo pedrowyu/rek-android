@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Foreground-only connection and remote camera preview. No live media integration yet. */
+/** Foreground Companion workspace; selected host sessions transfer to the live service. */
 internal class CompanionWorkspace {
     var host by mutableStateOf<CompanionHost?>(null)
         private set
@@ -233,7 +233,7 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
                     state.rttMs?.let { Text(t("Latência de controle: ","Control round trip: ") + it + " ms",
                         color = Rek.Accent,fontSize = 13.sp) }
                     if (state.phase == "connected") {
-                        CompanionProgramPanel(client,state,t)
+                        CompanionLayoutPanel(client,state,t)
                         SectionTitle(t("Câmera remota","Remote camera"))
                         val capturing = state.cameraStatus in listOf("opening","sending")
                         Text(when {

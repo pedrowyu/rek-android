@@ -373,6 +373,9 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
     private var latestJpeg: ByteArray? = null
     private var stopPending = false
     private var allowBroadcast = false
+    // Reuse outgoing JPEGs for the local preview; no second capture or encoder.
+    private val localCameraMutable = MutableStateFlow<CompanionCameraFrame?>(null)
+    val localCamera: StateFlow<CompanionCameraFrame?> = localCameraMutable
     private val programMutable = MutableStateFlow<CompanionCameraFrame?>(null)
     val program: StateFlow<CompanionCameraFrame?> = programMutable
     private var programEpoch = 0L
@@ -425,6 +428,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
         val id = ++cameraGeneration
         allowBroadcast = broadcast
         latestJpeg = null
+        localCameraMutable.value = null
         mutable.value = mutable.value.copy(cameraStatus = "opening")
         try {
             val source = LiveCameraSource(context.applicationContext,config, { frame ->
@@ -435,8 +439,10 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
                         if (frame.compress(Bitmap.CompressFormat.JPEG,65,bytes)) {
                             val jpeg = bytes.toByteArray()
                             if (jpeg.size <= CompanionProtocol.MAX_JPEG) synchronized(lock) {
-                                if (!stopped.get() && id == cameraGeneration && mutable.value.cameraAllowed)
+                                if (!stopped.get() && id == cameraGeneration && mutable.value.cameraAllowed) {
                                     latestJpeg = jpeg
+                                    localCameraMutable.value = CompanionCameraFrame(jpeg,SystemClock.elapsedRealtime())
+                                }
                             }
                         }
                     }
@@ -456,6 +462,7 @@ internal class CompanionClient(private val invitation: CompanionInvite,private v
         val source = camera
         camera = null
         latestJpeg = null
+        localCameraMutable.value = null
         if (wasActive) stopPending = true
         runCatching { source?.close() }
         mutable.value = mutable.value.copy(cameraStatus = status)

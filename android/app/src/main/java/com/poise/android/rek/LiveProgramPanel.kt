@@ -72,35 +72,3 @@ internal fun LiveProgramRuntimePanel(state: LiveStatus,t: (String,String) -> Str
     }
 }
 
-@Composable
-internal fun CompanionProgramPanel(client: CompanionClient,state: CompanionClientState,t: (String,String) -> String) {
-    SectionTitle("Program Monitor")
-    Toggle(t("Assistir à composição","Watch composition"),
-        t("Prévia local autorizada pelo host, sem áudio.","Local preview authorized by the host, no audio."),
-        state.programRequested,true) { client.requestProgram(it) }
-    if (state.programRequested) {
-        val bitmap by produceState<Bitmap?>(null,client) {
-            var last: CompanionCameraFrame? = null
-            while (true) {
-                val frame = client.program.value?.takeIf { SystemClock.elapsedRealtime()-it.receivedAt in 0L..1200L }
-                if (frame !== last) {
-                    last = frame
-                    val decoded = if (frame == null) null else withContext(Dispatchers.Default) {
-                        runCatching { frame.bitmap() }.getOrNull()
-                    }
-                    value = if (frame != null && client.program.value != null && client.state.value.programRequested) decoded else null
-                }
-                delay(120)
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(12.dp)).background(Rek.Black)
-            .border(1.dp,Rek.Line,RoundedCornerShape(12.dp)),contentAlignment = Alignment.Center) {
-            val image = bitmap
-            if (image != null) Image(image.asImageBitmap(),t("Composição da live","Broadcast composition"),
-                modifier = Modifier.fillMaxSize(),contentScale = ContentScale.Fit)
-            else Text(t("Aguardando prévia autorizada…","Waiting for authorized preview…"),color = Rek.Sub,fontSize = 12.sp)
-        }
-        Text(t("Monitor sem áudio. O envio de câmera pode continuar simultaneamente.","Muted monitor. Camera sharing can continue simultaneously."),
-            color = Rek.Sub,fontSize = 12.sp)
-    }
-}
