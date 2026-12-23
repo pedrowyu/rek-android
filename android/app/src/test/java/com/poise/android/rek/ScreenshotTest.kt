@@ -4,6 +4,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onAllNodesWithText
@@ -57,8 +58,14 @@ class ScreenshotTest {
     }
 
     @Test fun e_diagnostics() {
-        open("Diagnóstico", "Diagnostics")
+        open("Ajustes", "Settings")
+        compose.onAllNodesWithText("Diagnóstico", substring = true).onFirst().performScrollTo().performClick()
         shot("05_diagnostics")
+    }
+
+    @Test fun h_studio() {
+        open("Studio")
+        shot("08_studio")
     }
 
     @Test fun c_recording() {

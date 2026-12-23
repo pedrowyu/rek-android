@@ -13,6 +13,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -165,32 +172,51 @@ class RekActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Primary, onPrimary = Color.Black, secondary = Rek.Accent, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
-                Scaffold(containerColor = Rek.Black, contentColor = Rek.Text, bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
-                    Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Header(s)
-                        when (tab) {
-                            1 -> GalleryTab(s)
-                            0 -> {
-                                Hero(s)
-                                if (s.active && !s.finalizing) LiveCard(s) else if (!s.finalizing) {
-                                    Result(s)
-                                    SourcesCard()
-                                    CallReadyCard { tab = 2 }
+                Scaffold(containerColor = Rek.Black, contentColor = Rek.Text,
+                    topBar = { Column { Header(s); HorizontalDividerCompat() } },
+                    bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
+                    key(tab) {
+                        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            when (tab) {
+                                0 -> {
+                                    PageHeading(t("Captura", "Capture"), t("Pronto para o próximo momento.", "Ready for the next moment."))
+                                    Hero(s)
+                                    if (s.active && !s.finalizing) {
+                                        LiveCard(s)
+                                    } else if (!s.finalizing) {
+                                        Result(s)
+                                        SourcesCard()
+                                        SectionTitle(t("Acesso rápido", "Quick access"))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            StudioShortcut(t("Mixer", "Mixer"), t("Voz e jogo", "Voice & game"), 4, Modifier.weight(1f)) { tab = 4 }
+                                            StudioShortcut(t("Galeria", "Gallery"), t("Seus vídeos", "Your videos"), 1, Modifier.weight(1f)) { tab = 1 }
+                                        }
+                                        CallReadyCard { tab = 2 }
+                                    }
+                                }
+                                1 -> GalleryTab(s)
+                                4 -> StudioTab(s) { tab = 0 }
+                                2 -> {
+                                    PageHeading(t("Ajustes", "Settings"), t("Seu REK, do seu jeito.", "Make REK yours."))
+                                    SectionTitle(t("Captura", "Capture"))
+                                    VideoDrawer(s)
+                                    CallDrawer(s)
+                                    SectionTitle(t("Áudio e voz", "Audio and voice"))
+                                    MixDrawer(s)
+                                    VoiceDrawer(s)
+                                    SectionTitle(t("Arquivos e aplicativo", "Files and app"))
+                                    SaveDrawer(s)
+                                    RekUpdatePanel(updater, s.active || s.finalizing, ::t)
+                                    StudioShortcut(t("Diagnóstico", "Diagnostics"), t("Permissões, rotas e relatório", "Permissions, routing and report"), 3, Modifier.fillMaxWidth()) { tab = 3 }
+                                    Text("REK " + versionName(), color = Rek.Sub, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
+                                }
+                                else -> {
+                                    TextButton(onClick = { tab = 2 }) { Text(t("‹ Voltar aos ajustes", "‹ Back to settings"), color = Rek.Accent) }
+                                    PageHeading(t("Diagnóstico", "Diagnostics"), t("Informações técnicas da sessão.", "Technical session information."))
+                                    DiagnosticTab(s)
                                 }
                             }
-                            2 -> {
-                                SectionTitle(t("Captura", "Capture"))
-                                VideoDrawer(s)
-                                CallDrawer(s)
-                                SectionTitle(t("Áudio e voz", "Audio and voice"))
-                                MixDrawer(s)
-                                VoiceDrawer(s)
-                                SectionTitle(t("Arquivos e aplicativo", "Files and app"))
-                                SaveDrawer(s)
-                                RekUpdatePanel(updater, s.active || s.finalizing, ::t)
-                            }
-                            else -> DiagnosticTab(s)
                         }
                     }
                     if (accessibilityConsent) ConsentDialog()
@@ -201,30 +227,35 @@ class RekActivity : ComponentActivity() {
     }
 
     @Composable private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
-        NavigationBar(containerColor = Rek.Card, tonalElevation = 0.dp) {
-            listOf(Triple(Icons.Default.Home, t("Gravar", "Record"), 0), Triple(Icons.Default.PlayArrow, t("Galeria", "Gallery"), 1),
-                Triple(Icons.Default.Settings, t("Ajustes", "Settings"), 2), Triple(Icons.Default.Info, t("Diagnóstico", "Diagnostics"), 3)).forEach { (icon, label, i) ->
-                NavigationBarItem(selected = tab == i, onClick = { onTab(i) }, alwaysShowLabel = true,
-                    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(label, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color.White, selectedTextColor = Rek.Text,
-                        indicatorColor = Rek.Blue, unselectedIconColor = Rek.Sub, unselectedTextColor = Rek.Sub))
+        Column(Modifier.fillMaxWidth().background(Rek.Black).navigationBarsPadding()) {
+            HorizontalDividerCompat()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to t("Gravar", "Record"), 4 to "Studio", 1 to t("Galeria", "Gallery"), 2 to t("Ajustes", "Settings")).forEach { (i, label) ->
+                    val selected = tab == i || tab == 3 && i == 2
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) Rek.Primary.copy(alpha = .13f) else Color.Transparent)
+                        .selectable(selected, role = Role.Tab) { onTab(i) }
+                        .padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WorkspaceIcon(i, if (selected) Rek.Primary else Rek.Sub)
+                        Text(label, color = if (selected) Rek.Accent else Rek.Sub, fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    }
+                }
             }
         }
     }
 
     @Composable private fun Header(s: ProbeState) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)))
+        Row(Modifier.fillMaxWidth().background(Rek.Black).statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Image(painterResource(R.drawable.rek_icon), contentDescription = "REK", modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Rek.Text, lineHeight = 30.sp)
-                    Text("STUDIO", color = Rek.Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                }
+                Text("REK", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 29.sp, lineHeight = 29.sp)
                 Text("Record. Relive. Repeat.", color = Rek.Sub, fontSize = 11.sp)
             }
             val (label, color) = when {
-                s.finalizing -> t("Salvando", "Saving") to Rek.Sky
+                s.finalizing -> t("Salvando", "Saving") to Rek.Accent
                 s.active && s.paused -> t("Pausado", "Paused") to Rek.Amber
                 s.active -> "REC" to Rek.Red
                 else -> t("Pronto", "Ready") to Rek.Green
@@ -233,15 +264,127 @@ class RekActivity : ComponentActivity() {
         }
     }
 
+    @Composable private fun StudioTab(s: ProbeState, openCapture: () -> Unit) {
+        PageHeading("Studio", t("Controle o som da sua produção.", "Control the sound of your production."))
+        if (s.active && !s.finalizing) {
+            LiveCard(s)
+        } else {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
+                .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WorkspaceIcon(4, Rek.Primary)
+                    Text(t("Mixer de áudio", "Audio mixer"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Badge(t("Em espera", "Standby"), Rek.Sub)
+                }
+                Text(t("Ajuste os canais antes de gravar. Os medidores reais aparecem durante a captura.",
+                    "Set your channels before recording. Live meters appear during capture."), color = Rek.Sub, fontSize = 13.sp)
+                ActionButton(t("Abrir captura", "Open capture"), Modifier.fillMaxWidth(), primary = true, enabled = !s.finalizing) { openCapture() }
+            }
+            MixDrawer(s, initiallyOpen = true)
+            VoiceDrawer(s)
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
+            .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionTitle(t("Transmissão", "Broadcast"))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Live Studio", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                Badge(t("Em desenvolvimento", "In development"), Rek.Accent)
+            }
+            Text(t("Transmissões e cenas ainda não estão disponíveis nesta build.",
+                "Streaming and scenes are not available in this build yet."), color = Rek.Sub, fontSize = 13.sp)
+        }
+    }
+
+
+    @Composable private fun HorizontalDividerCompat() {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Rek.Line))
+    }
+
+    @Composable private fun PageHeading(title: String, subtitle: String) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = Rek.Text, fontSize = 27.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Rek.Sub, fontSize = 13.sp)
+        }
+    }
+
+    @Composable private fun WorkspaceIcon(kind: Int, tint: Color) {
+        Canvas(Modifier.size(24.dp)) {
+            val d = size.width
+            val sw = d * .08f
+            when (kind) {
+                0 -> {
+                    drawCircle(tint, d * .42f, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                    drawCircle(tint, d * .23f)
+                }
+                4 -> {
+                    listOf(.36f, .82f, .55f).forEachIndexed { i, length ->
+                        val x = d * (.22f + i * .28f)
+                        drawLine(tint, Offset(x, d * (1f - length) / 2f), Offset(x, d * (1f + length) / 2f),
+                            strokeWidth = sw * 1.4f, cap = StrokeCap.Round)
+                    }
+                }
+                1 -> {
+                    drawRoundRect(tint, Offset(d * .08f, d * .17f), androidx.compose.ui.geometry.Size(d * .84f, d * .66f),
+                        androidx.compose.ui.geometry.CornerRadius(d * .1f), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                    val triangle = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(d * .42f, d * .34f); lineTo(d * .68f, d * .5f); lineTo(d * .42f, d * .66f); close()
+                    }
+                    drawPath(triangle, tint)
+                }
+                3 -> {
+                    drawCircle(tint, d * .4f, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                    drawCircle(tint, d * .045f, Offset(d * .5f, d * .31f))
+                    drawLine(tint, Offset(d * .5f, d * .47f), Offset(d * .5f, d * .71f), sw, StrokeCap.Round)
+                }
+                else -> {
+                    repeat(3) { i ->
+                        val y = d * (.24f + i * .26f)
+                        drawLine(tint, Offset(d * .13f, y), Offset(d * .87f, y), sw, StrokeCap.Round)
+                        drawCircle(Rek.Black, d * .11f, Offset(d * (if (i == 1) .65f else .35f), y))
+                        drawCircle(tint, d * .1f, Offset(d * (if (i == 1) .65f else .35f), y))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable private fun StudioShortcut(title: String, subtitle: String, kind: Int, modifier: Modifier, onClick: () -> Unit) {
+        Column(modifier.clip(RoundedCornerShape(18.dp)).background(Rek.Card)
+            .border(1.dp, Rek.Line, RoundedCornerShape(18.dp)).clickable(role = Role.Button, onClick = onClick).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Rek.Primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+                    WorkspaceIcon(kind, Rek.Accent)
+                }
+                Text("›", color = Rek.Sub, fontSize = 22.sp)
+            }
+            Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Rek.Sub, fontSize = 12.sp)
+        }
+    }
+
+    @Composable private fun StatCard(label: String, value: String, modifier: Modifier) {
+        Column(modifier.clip(RoundedCornerShape(18.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(18.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(label, color = Rek.Sub, fontSize = 12.sp)
+            Text(value, color = Rek.Text, fontSize = 25.sp, fontFamily = Rek.Display, fontWeight = FontWeight.Bold)
+        }
+    }
+
     @Composable private fun Hero(s: ProbeState) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(24.dp)).padding(vertical = 22.dp, horizontal = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF191012), Rek.Card, Rek.Card)))
+            .border(1.dp, if (s.active && !s.paused) Rek.Primary.copy(alpha = .65f) else Rek.Line, RoundedCornerShape(26.dp))
+            .padding(vertical = 20.dp, horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(t("CAPTURA", "CAPTURE"), color = Rek.Sub, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
                 Badge(codec + " · " + fps + " FPS", Rek.Accent)
             }
-            Text(clock(s.seconds.takeIf { s.active || s.finalizing } ?: 0), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 46.sp,
-                color = if (s.active && !s.paused) Rek.Text else Rek.Sub, lineHeight = 46.sp)
+            val seconds = s.seconds.takeIf { s.active || s.finalizing } ?: 0
+            Text(String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60),
+                fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 48.sp,
+                color = if (s.paused) Rek.Sub else Rek.Text, lineHeight = 48.sp, letterSpacing = 1.5.sp)
             RecordButton(s.active, s.finalizing, s.paused) {
                 if (s.active) startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.STOP)) else requestPermissionsForTest()
             }
@@ -253,7 +396,7 @@ class RekActivity : ComponentActivity() {
                         startService(Intent(this@RekActivity, MicService::class.java).setAction(MicService.MUTE)) }
                 }
             } else {
-                Text(if (s.finalizing) t("Salvando vídeo…", "Saving video…") + (s.saveProgress?.let { " ${(it * 100).toInt()}%" } ?: "") else t("Toque para gravar", "Tap to record"),
+                Text(if (s.finalizing) t("Salvando vídeo…", "Saving video…") + (s.saveProgress?.let { " ${(it * 100).toInt()}%" } ?: "") else t("Iniciar gravação", "Start recording"),
                     color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 s.saveProgress?.takeIf { s.finalizing }?.let { p ->
                     Box(Modifier.fillMaxWidth(0.7f).height(6.dp).clip(RoundedCornerShape(50)).background(Rek.Line)) {
@@ -325,7 +468,9 @@ class RekActivity : ComponentActivity() {
                                          onLevel: (Float) -> Unit, onMute: () -> Unit,
                                          meterLevel: Float = level) {
         var clipping by remember(key) { mutableStateOf(false) }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Rek.CardHigh)
+            .border(1.dp, if (muted) Rek.Primary.copy(alpha = .4f) else Rek.Line, RoundedCornerShape(16.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (clipping) Badge(t("ESTOUROU", "CLIP"), Rek.Red)
@@ -337,7 +482,7 @@ class RekActivity : ComponentActivity() {
                 Slider(level, onLevel, valueRange = 0f..1.5f, modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Rek.Sky,
                         inactiveTrackColor = Rek.Line))
-                ActionButton(if (muted) t("Ativar", "Unmute") else t("Mutar", "Mute")) { onMute() }
+                ActionButton(if (muted) t("Ativar", "Unmute") else t("Mutar", "Mute"), primary = muted) { onMute() }
             }
         }
     }
@@ -453,26 +598,31 @@ class RekActivity : ComponentActivity() {
         var playing by remember { mutableStateOf<RekVideo?>(null) }
         var confirmDelete by remember { mutableStateOf<RekVideo?>(null) }
         var cleaning by remember { mutableStateOf<RekVideo?>(null) }
+        var filter by rememberSaveable { mutableIntStateOf(0) }
         LaunchedEffect(galleryVersion, s.galleryUri, s.video, s.active) {
             items = withContext(Dispatchers.IO) { GalleryRepo.list(this@RekActivity) }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(t("Galeria", "Gallery"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 24.sp, modifier = Modifier.weight(1f))
-            items?.let { Text(if (it.size == 1) t("1 vídeo", "1 video") else t("${it.size} vídeos", "${it.size} videos"), color = Rek.Sub, fontSize = 13.sp) }
+        PageHeading(t("Galeria", "Gallery"), t("Reviva seus melhores momentos.", "Relive your best moments."))
+        items?.let { all ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatCard(t("Vídeos", "Videos"), all.size.toString(), Modifier.weight(1f))
+                StatCard(t("Armazenamento", "Storage"), GalleryRepo.sizeLabel(all.sumOf { it.bytes.coerceAtLeast(0L) }), Modifier.weight(1f))
+            }
         }
+        Segmented(listOf(0 to t("Todos", "All"), 1 to t("No celular", "Device"), 2 to t("No app", "In app")), filter, true) { filter = it }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.Card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Vídeos de antes de reinstalar o app não aparecem sem permissão.", "Videos from before a reinstall need permission."), color = Rek.Sub, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = { videoPermission.launch(Manifest.permission.READ_MEDIA_VIDEO) }) { Text(t("Permitir", "Allow"), color = Rek.Cyan) }
             }
         }
-        val list = items
+        val list = items?.filter { filter == 0 || filter == 1 && it.file == null || filter == 2 && it.file != null }
         when {
             list == null -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Rek.Cyan) }
             list.isEmpty() -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(t("Nenhuma gravação ainda", "No recordings yet"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text(t("Seus vídeos aparecem aqui depois de gravar.", "Your videos show up here after recording."), color = Rek.Sub, fontSize = 14.sp, textAlign = TextAlign.Center)
+                Text(if (filter == 0) t("Nenhuma gravação ainda", "No recordings yet") else t("Nenhum vídeo neste filtro", "No videos in this filter"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text(if (filter == 0) t("Seus vídeos aparecem aqui depois de gravar.", "Your videos show up here after recording.") else t("Selecione Todos para ver a galeria completa.", "Select All to see the entire gallery."), color = Rek.Sub, fontSize = 14.sp, textAlign = TextAlign.Center)
             }
             else -> list.chunked(2).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -498,8 +648,8 @@ class RekActivity : ComponentActivity() {
         val thumb by produceState<android.graphics.Bitmap?>(null, v.uri) { value = withContext(Dispatchers.IO) { GalleryRepo.thumbnail(this@RekActivity, v) } }
         Column(modifier.clip(RoundedCornerShape(18.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(18.dp))
             .clickable(onClickLabel = t("Assistir", "Play")) { onOpen() }) {
-            Box(Modifier.fillMaxWidth().aspectRatio(0.8f).background(Rek.CardHigh), contentAlignment = Alignment.Center) {
-                thumb?.let { Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            Box(Modifier.fillMaxWidth().aspectRatio(1.12f).background(Rek.CardHigh), contentAlignment = Alignment.Center) {
+                thumb?.let { Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
                     ?: Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Rek.Sub)
                 Text(clock(v.durationMs / 1000), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xB3000000)).padding(horizontal = 6.dp, vertical = 2.dp))
@@ -686,9 +836,9 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun MixDrawer(s: ProbeState) {
+    @Composable private fun MixDrawer(s: ProbeState, initiallyOpen: Boolean = false) {
         fun pct(v: Float) = "${(v * 100).toInt()}%"
-        Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + " · Call " + pct(callMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB") {
+        Drawer("mix", t("Volumes", "Volumes"), (if (autoBalance) t("Auto · ", "Auto · ") else "") + t("Voz ", "Voice ") + pct(voiceMix) + " · Call " + pct(callMix) + t(" · Jogo ", " · Game ") + pct(gameMix) + " · " + t("Destaque ", "Priority ") + "${duck.toInt()} dB", initiallyOpen = initiallyOpen) {
             Toggle(t("Equilibrar voz e call automaticamente", "Balance voice and call automatically"),
                 t("Mede os dois volumes no fim e deixa sua voz um pouco acima da call", "Measures both levels at the end and puts your voice slightly above the call"), autoBalance) { autoBalance = it; MicService.autoBalance = it }
             Text(t("Controle de volume", "Volume control"), color = Rek.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

@@ -236,7 +236,7 @@ fun Tile(title: String, detail: String, on: Boolean, enabled: Boolean, modifier:
 @Composable
 fun ActionButton(text: String, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
-    Box(modifier.alpha(if (enabled) 1f else 0.45f).clip(shape)
+    Box(modifier.heightIn(min = 46.dp).alpha(if (enabled) 1f else 0.45f).clip(shape)
         .then(if (primary) Modifier.background(Rek.Brand) else Modifier.background(Rek.CardHigh).border(1.dp, Rek.Line, shape))
         .clickable(enabled = enabled, role = Role.Button) { onClick() }.padding(horizontal = 14.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center) {
