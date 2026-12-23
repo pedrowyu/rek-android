@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.0
+- Volume modes Básico/Mix/Avançado: recording follows the phone media and call
+  volumes, the REK mixer, or both. Proportional curve, zero silences the game.
+- Precise noise gate (spectral + broadband expander, Leve/Padrão/Forte),
+  DeepFilter/GTCRN strength 0-100%, silence decay, voice monitoring.
+- Anti-duplication: speaker bleed cancelled against the internal track,
+  stronger above 80% media volume; post-MossFormer2 silence gate.
+- MossFormer2 post cleanup much faster (DSP rewrite, parallel lanes, silence
+  and stationary-noise skip, time estimate in the UI).
+- Mic priority Solo/Call and mic source dropdown with full names; cleaner,
+  minimalist Microfone e IA settings.
+
+
+## 1.1.0-beta6 (test)
+- Precision noise gate (new, Ajustes > Microfone e IA > Gate de ruído preciso:
+  Desligado/Leve/Padrão/Forte, default Padrão, changeable live): two calibrated
+  layers after the live model / MossFormer2 and before gain/AGC, also when the AI
+  model is Off. (1) Spectral expander: per-frequency noise floor by minimum
+  statistics over ~1.3 s, Wiener-style per-bin gain, stronger suppression above
+  6 kHz in pauses; voice bins pass untouched. (2) Broadband expander with
+  adaptive threshold above the tracked room floor, 250 ms hang, smooth slope.
+  Speech presence from voice-band bin SNRs, so hiss alone does not open it and
+  quiet speech still does. Unit tests: pause hiss -12 dB or more (Forte), voice
+  level within 1.5 dB, quiet speech preserved.
+- DTLN evaluated as a third live model: MIT, <1M params, ONNX/TFLite, 16 kHz,
+  32 ms window/8 ms hop. Feasible on the A54 via the existing ONNX Runtime, but
+  it needs its own stateful two-stage integration and device validation, so it
+  was not stacked into this beta; the gate fixes the pause-hiss cause directly.
+
+## 1.1.0-beta5 (test)
+- Anti-duplication: speaker bleed in the voice track is cancelled offline against the
+  recorded internal/call reference (two-pass NLMS adaptive filter + residual duck in
+  bleed-only stretches), in the final mix, the MossFormer2 cleanup and its preview.
+  Two passes mean the first second is already clean; headphones (no correlation)
+  leave the voice untouched. Diagnostic/detail line reports delay/correlation/dB.
+- Anti-hiss: MossFormer2 output now goes through the silence gate (-28 dB floor)
+  before gain/AGC, which previously lifted residual hiss in every pause; live
+  DeepFilter/GTCRN gate floor deepened -20 -> -24 dB.
+- Live-model research: NVIDIA Broadcast is proprietary/RTX-only and Krisp is a paid
+  SDK; open real-time options (DeepFilterNet3 48 kHz, GTCRN, DTLN 16 kHz MIT,
+  RNNoise BSD) do not beat the current DF3/GTCRN live + MossFormer2 post pairing on
+  the A54, so no new model was stacked in.
+
 ## 1.1.0-beta4 (test)
 - Volume follow curve proportional to volume index (Samsung dB curve was compressed:
   50/100/150 sounded identical, only zero changed).

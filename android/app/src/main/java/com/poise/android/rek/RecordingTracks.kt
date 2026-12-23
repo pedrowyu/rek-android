@@ -52,6 +52,7 @@ data class RecordingTracks(
     val autoBalance: Boolean = false,
     val gainDb: Float = 12f,
     val agc: Boolean = true,
+    val gateMode: String = "STANDARD",
     /** True when offsets/settings came from the sidecar; false for pre-Beta-21 recordings. */
     val exact: Boolean = false
 )
@@ -83,6 +84,7 @@ object RecordingTracksStore {
         p.setProperty("autoBalance", tracks.autoBalance.toString())
         p.setProperty("gainDb", tracks.gainDb.toString())
         p.setProperty("agc", tracks.agc.toString())
+        p.setProperty("gateMode", tracks.gateMode)
         runCatching {
             File(dir(context), "${tracks.id}_tracks.properties").outputStream().use { p.store(it, "REK tracks") }
         }
@@ -150,6 +152,7 @@ object RecordingTracksStore {
                 autoBalance = p.getProperty("autoBalance")?.toBoolean() ?: false,
                 gainDb = p.getProperty("gainDb")?.toFloatOrNull() ?: 12f,
                 agc = p.getProperty("agc")?.toBoolean() ?: true,
+                gateMode = p.getProperty("gateMode") ?: "STANDARD",
                 exact = true
             )
         }

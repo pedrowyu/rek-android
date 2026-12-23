@@ -64,6 +64,11 @@ class DF3Processor(context: Context) : Denoiser {
         val ms = (System.nanoTime() - start) / 1e6
         smoothedInferenceTimeMs = if (smoothedInferenceTimeMs == 0.0) ms else 0.9 * smoothedInferenceTimeMs + 0.1 * ms
 
+        // Beta7: DeepFilter accumulates audible noise in long silence (Pedro). After the
+        // hang time, ramp output down to -20 dB over ~1 s; speech restores instantly.
+        val quiet = framesSinceActive - hangFrames
+        val silenceGain = if (quiet <= 0) 1f else maxOf(0.1f, 1f - 0.9f * quiet / (SAMPLE_RATE / FRAME_SIZE))
+        if (silenceGain < 1f) for (i in output.indices) output[i] *= silenceGain
         for (i in 0 until FRAME_SIZE) {
             val delayed = dry[dryPos]
             dry[dryPos] = inputFrame[i]

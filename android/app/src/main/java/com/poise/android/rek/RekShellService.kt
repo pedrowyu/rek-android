@@ -9,6 +9,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
 import android.os.Binder
 import android.os.Build
 import android.os.Process
@@ -42,14 +46,19 @@ class RekShellService() : IRekShell.Stub() {
     private val log = mutableListOf<String>()
     private var ctx: Context? = null
     private var mic: ShellStream? = null
+    /** Beta16 stream 3: second mic pinned to builtin (beta10 call sound), dual mode only. */
+    private var micPin: ShellStream? = null
+    private var micMode = 0
     /** Stream 1: call-only when [splitInternal], combined call+game+media otherwise. */
     private var call: ShellStream? = null
     /** Stream 2: game/media only; non-null only when [splitInternal]. */
     private var game: ShellStream? = null
     private var splitInternal = false
+    private var micFx = "n/a"
+    private var micFxEffects = listOf<AudioEffect>()
     private var policy: Any? = null
     private var policyClass: Class<*>? = null
-    private val queues = arrayOf(ByteQueue(), ByteQueue(), ByteQueue())
+    private val queues = arrayOf(ByteQueue(), ByteQueue(), ByteQueue(), ByteQueue())
 
     private fun note(text: String) { synchronized(log) { if (log.size < 30) log.add(text.replace(';', ',').replace('=', ':')) } }
 
@@ -76,11 +85,26 @@ class RekShellService() : IRekShell.Stub() {
         var micError = ""
         var callError = ""
         var splitError = ""
+        // Beta16 mic modes encoded in micSource: +0 solo (beta9 unpinned), +1000 noFx
+        // experimental (beta15, worsened call), +2000 dual (solo stream0 + pinned stream3),
+        // +3000 pinned only (beta10). Dual/pinned replicate beta9/beta10 exactly: no noFx.
+        micMode = micSource / 1000
+        val noFx = micMode == 1
+        val realSource = micSource % 1000
         if (wantMic) {
             try {
-                val record = micRecord(context, micSource, rate)
+                val record = micRecord(context, realSource, rate, pinBuiltin = micMode == 3)
+                micFx = if (noFx) disableHalEffects(record) else "default"
+                note("mic source=$realSource mode=$micMode fx=$micFx session=${record.audioSessionId}")
                 mic = ShellStream("mic", record, queues[0], 1, rate).also { it.start() }
             } catch (t: Throwable) { micError = describe(t) }
+            if (micMode == 2 && mic != null) {
+                try {
+                    val pin = micRecord(context, realSource, rate, pinBuiltin = true)
+                    micPin = ShellStream("micPin", pin, queues[3], 1, rate).also { it.start() }
+                    note("dual pinned mic started routed=${micPin?.routedType()}")
+                } catch (t: Throwable) { note("dual pinned mic failed: ${describe(t)}; solo only") }
+            }
         }
         if (wantCall) {
             // Split first (Android 14+): one policy, two loopback mixes. Any failure before
@@ -125,7 +149,8 @@ class RekShellService() : IRekShell.Stub() {
         return "ok=${if (mic != null || call != null) 1 else 0};uid=${Process.myUid()};sdk=${Build.VERSION.SDK_INT}" +
             ";micStartNs=${mic?.startNs ?: 0};callStartNs=${call?.startNs ?: 0};gameStartNs=${game?.startNs ?: 0}" +
             ";split=${if (splitInternal) 1 else 0};splitError=$splitError" +
-            ";micError=$micError;callError=$callError;voiceComm=${voiceCommunication}"
+            ";micError=$micError;callError=$callError;voiceComm=${voiceCommunication};micFx=$micFx;micRouted=${mic?.routedType() ?: -1}" +
+            ";micMode=$micMode;dualMicStartNs=${micPin?.startNs ?: 0};pinRouted=${micPin?.routedType() ?: -1}"
     }
 
     /** Starts a stream, releasing its record if startRecording or the state check fails. */
@@ -143,25 +168,28 @@ class RekShellService() : IRekShell.Stub() {
             ";micPadMs=${mic?.paddedMs() ?: 0};callPadMs=${call?.paddedMs() ?: 0};gamePadMs=${game?.paddedMs() ?: 0}" +
             ";micErr=${mic?.error ?: ""};callErr=${call?.error ?: ""};gameErr=${game?.error ?: ""}" +
             ";callSignal=${call?.hadSignal ?: false};gameSignal=${game?.hadSignal ?: false}" +
-            ";micDropped=${queues[0].dropped};callDropped=${queues[1].dropped};gameDropped=${queues[2].dropped}"
+            ";micDropped=${queues[0].dropped};callDropped=${queues[1].dropped};gameDropped=${queues[2].dropped};micRouted=${mic?.routedType() ?: -1};micFx=$micFx;pinSamples=${micPin?.samples ?: 0};pinRouted=${micPin?.routedType() ?: -1};micMode=$micMode"
         stopStreams()
         return summary + ";log=" + synchronized(log) { log.joinToString(" | ") }
     }
 
     override fun status(): String = String.format(Locale.US,
-        "micDb=%.1f;callDb=%.1f;gameDb=%.1f;mic=%b;call=%b;game=%b;split=%b",
+        "micDb=%.1f;callDb=%.1f;gameDb=%.1f;mic=%b;call=%b;game=%b;split=%b;micRouted=%d;micFx=%s;pinDb=%.1f;pin=%b;pinRouted=%d;micMode=%d",
         mic?.lastDb ?: -120f, call?.lastDb ?: -120f, game?.lastDb ?: -120f,
-        mic != null, call != null, game != null, splitInternal)
+        mic != null, call != null, game != null, splitInternal, mic?.routedType() ?: -1, micFx,
+        micPin?.lastDb ?: -120f, micPin != null, micPin?.routedType() ?: -1, micMode)
 
     override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
-    override fun setPaused(paused: Boolean) { mic?.setPaused(paused); call?.setPaused(paused); game?.setPaused(paused) }
-    override fun setMicMuted(muted: Boolean) { mic?.muted = muted }
+    override fun setPaused(paused: Boolean) { mic?.setPaused(paused); micPin?.setPaused(paused); call?.setPaused(paused); game?.setPaused(paused) }
+    override fun setMicMuted(muted: Boolean) { mic?.muted = muted; micPin?.muted = muted }
 
     override fun destroy() { runCatching { stop() }; exitProcess(0) }
 
     private fun stopStreams() {
         mic?.stop(); mic = null
+        micPin?.stop(); micPin = null
+        micFxEffects.forEach { runCatching { it.release() } }; micFxEffects = emptyList()
         call?.stop(); call = null
         game?.stop(); game = null
         splitInternal = false
@@ -173,8 +201,27 @@ class RekShellService() : IRekShell.Stub() {
         return (root.javaClass.simpleName + ": " + (root.message ?: "")).take(160).replace(';', ',').replace('=', ':')
     }
 
+    /**
+     * Beta15 experimental: explicitly create AEC/NS/AGC on the shell mic session and disable
+     * them, registering shell control instead of inheriting HAL source defaults / the call
+     * app's preprocessing on the shared concurrent input stream. Effects kept alive until stop.
+     */
+    private fun disableHalEffects(record: AudioRecord): String {
+        val made = mutableListOf<AudioEffect>()
+        fun <T : AudioEffect> fx(available: Boolean, make: () -> T?): String {
+            if (!available) return "n/a"
+            val e = runCatching { make()?.apply { enabled = false } }.getOrNull() ?: return "fail"
+            made += e; return if (e.enabled) "ON!" else "off"
+        }
+        val s = "aec:" + fx(AcousticEchoCanceler.isAvailable()) { AcousticEchoCanceler.create(record.audioSessionId) } +
+            ",ns:" + fx(NoiseSuppressor.isAvailable()) { NoiseSuppressor.create(record.audioSessionId) } +
+            ",agc:" + fx(AutomaticGainControl.isAvailable()) { AutomaticGainControl.create(record.audioSessionId) }
+        micFxEffects = made
+        return s
+    }
+
     @SuppressLint("MissingPermission")
-    private fun micRecord(context: Context, source: Int, rate: Int): AudioRecord {
+    private fun micRecord(context: Context, source: Int, rate: Int, pinBuiltin: Boolean = false): AudioRecord {
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val builder = AudioRecord.Builder().setAudioSource(source)
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
@@ -184,6 +231,14 @@ class RekShellService() : IRekShell.Stub() {
         if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
         val r = builder.build()
         check(r.state == AudioRecord.STATE_INITIALIZED) { "mic AudioRecord not initialized" }
+        // Beta10 proven path: pin BEFORE startRecording (live reroute was ignored, beta11).
+        if (pinBuiltin) runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            val builtin = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            if (builtin != null) { r.setPreferredDevice(builtin); note("mic pinned builtin pre-start") }
+            else note("builtin mic not found; pin skipped")
+        }
         return r
     }
 
@@ -377,6 +432,8 @@ internal class ShellStream(private val name: String, private val record: AudioRe
     private var thread: Thread? = null
 
     fun paddedMs() = aligner.padded * 1000 / rate
+    /** Beta14 diagnostic only (no pin): which device type Android routed this record to. */
+    fun routedType(): Int = runCatching { record.routedDevice?.type ?: -1 }.getOrDefault(-1)
 
     @Synchronized fun setPaused(value: Boolean) {
         if (paused == value) return

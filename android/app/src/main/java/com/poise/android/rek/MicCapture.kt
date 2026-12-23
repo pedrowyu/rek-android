@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import java.util.concurrent.Executors
@@ -15,9 +16,10 @@ import java.util.concurrent.Executors
  * One microphone AudioRecord that can be reopened with another safe source. Never changes the
  * audio mode, routing or volume, so the call app keeps its own microphone path untouched.
  */
-class MicCapture(private val rate: Int, private val frameSize: Int, private val echoReduce: Boolean = true) {
+class MicCapture(private val rate: Int, private val frameSize: Int, private val echoReduce: Boolean = true, private val noFx: Boolean = true) {
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
+    private var agcFx: AutomaticGainControl? = null
     var echoStatus = "-"; private set
     private val callbacks = Executors.newSingleThreadExecutor()
     var record: AudioRecord? = null
@@ -39,6 +41,8 @@ class MicCapture(private val rate: Int, private val frameSize: Int, private val 
             "UNPROCESSED" -> MediaRecorder.AudioSource.UNPROCESSED
             "VOICE_RECOGNITION" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
             "DEFAULT" -> MediaRecorder.AudioSource.DEFAULT
+            "CAMCORDER" -> MediaRecorder.AudioSource.CAMCORDER
+            "VOICE_COMMUNICATION" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
             else -> MediaRecorder.AudioSource.MIC
         }
     }
@@ -70,13 +74,18 @@ class MicCapture(private val rate: Int, private val frameSize: Int, private val 
         record = r; sourceName = name; preferredType = preferred?.type
         // Room echo/reverb + speaker bleed (video in background): Android AEC/NS on
         // REK's own session only; call app mic path untouched. UNPROCESSED skips effects.
-        echoStatus = if (!echoReduce) "off" else try {
-            val a = if (name != "UNPROCESSED" && AcousticEchoCanceler.isAvailable())
-                AcousticEchoCanceler.create(r.audioSessionId)?.apply { enabled = true } else null
-            // No NoiseSuppressor: it fights DeepFilter/GTCRN (beta2 denoise stopped
-            // working). AEC alone handles speaker bleed/echo.
-            aec = a; ns = null
-            "AEC ${if (a?.enabled == true) "on" else "n/a"}"
+        // Beta15 experimental: explicitly create AEC/NS/AGC on REK's session and disable
+        // them (unless echoReduce wants AEC). Not creating them left HAL defaults for the
+        // source (audio_effects.xml) and, in concurrent capture, the call app's highest-
+        // priority preprocessing (Discord NS/AEC) on the shared input stream — the muffled
+        // call mic. Creating disabled effects registers REK's own control on its session.
+        echoStatus = if (!noFx && !echoReduce) "default" else try {
+            fun <T : android.media.audiofx.AudioEffect> fx(available: Boolean, make: () -> T?, on: Boolean): T? =
+                if (available) runCatching { make()?.apply { enabled = on } }.getOrNull() else null
+            aec = fx(AcousticEchoCanceler.isAvailable(), { AcousticEchoCanceler.create(r.audioSessionId) }, echoReduce)
+            ns = fx(NoiseSuppressor.isAvailable(), { NoiseSuppressor.create(r.audioSessionId) }, false)
+            agcFx = fx(AutomaticGainControl.isAvailable(), { AutomaticGainControl.create(r.audioSessionId) }, false)
+            "fx aec=${aec?.enabled} ns=${ns?.enabled} agc=${agcFx?.enabled} session=${r.audioSessionId}"
         } catch (e: Exception) { "unavailable" }
     }
     var preferredType: Int? = null
@@ -97,7 +106,7 @@ class MicCapture(private val rate: Int, private val frameSize: Int, private val 
     fun silenced(): Boolean? = configuration()?.isClientSilenced ?: silencedByCallback
 
     fun close() {
-        runCatching { aec?.release() }; runCatching { ns?.release() }; aec = null; ns = null
+        runCatching { aec?.release() }; runCatching { ns?.release() }; runCatching { agcFx?.release() }; aec = null; ns = null; agcFx = null
         val r = record ?: return
         record = null
         runCatching { r.unregisterAudioRecordingCallback(callback) }

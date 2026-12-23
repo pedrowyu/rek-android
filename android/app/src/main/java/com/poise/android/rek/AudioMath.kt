@@ -60,13 +60,14 @@ class SilenceGate(sampleRate: Int) {
  * frozen while the gate is closed so it cannot chase the residual back up.
  */
 class MicGain(@Volatile var maxDb: Float, private val automatic: Boolean,
-              sampleRate: Int = 48000, private val ceiling: Float = 0.95f, releaseMs: Float = 80f) {
+              sampleRate: Int = 48000, private val ceiling: Float = 0.95f, releaseMs: Float = 80f,
+              gateFloorDb: Float = -24f) {
     private var agcDb = 0f
     private var lastMakeup = Float.NaN
     private var limiter = 1f
     private val release = 1f - exp(-1f / (releaseMs / 1000f * sampleRate.coerceAtLeast(1000)))
     // Silence gate state (see class doc). Thresholds are on the denoised frame RMS.
-    private val gateFloor = AudioMath.linear(-20f)
+    private val gateFloor = AudioMath.linear(gateFloorDb) // beta5: -24 dB (was -20, hiss audible)
     private var gateGain = 1f
     private val gateAttack = 1f - exp(-1f / (0.003f * sampleRate.coerceAtLeast(1000)))
     private val gateRelease = 1f - exp(-1f / (0.070f * sampleRate.coerceAtLeast(1000)))
@@ -140,8 +141,13 @@ class TimelineAligner(private val rate: Int, triggerMs: Long = 300, cushionMs: L
  */
 object MicSources {
     val SAFE = listOf("MIC", "VOICE_RECOGNITION", "UNPROCESSED", "DEFAULT")
+    /** Beta14 A/B only: chosen explicitly by the user, used for the whole recording
+     *  (never switched mid-call). CAMCORDER often keeps the camera mic tuning;
+     *  VOICE_COMMUNICATION is the call tuning itself. Neither is ever auto-rotated to. */
+    val TEST = listOf("CAMCORDER", "VOICE_COMMUNICATION")
+    val ALL = SAFE + TEST
     fun chain(preferred: String, unprocessedSupported: Boolean): List<String> =
-        (listOf(preferred) + SAFE).distinct().filter { it in SAFE && (it != "UNPROCESSED" || unprocessedSupported) }
+        (listOf(preferred) + SAFE).distinct().filter { (it in ALL) && (it != "UNPROCESSED" || unprocessedSupported) }
             .ifEmpty { listOf("MIC") }
     /**
      * During a call AOSP's audio policy (AudioPolicyService::updateUidStates_l) lets an accessibility
