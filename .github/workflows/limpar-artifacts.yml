@@ -1,0 +1,44 @@
+name: Limpar artifacts antigos (temporário)
+on: workflow_dispatch
+permissions:
+  actions: write
+jobs:
+  limpar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apagar artifacts antigos, manter os 3 mais recentes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tok = os.environ["GH_TOKEN"]
+          def req(method, url):
+              r = urllib.request.Request(url, method=method, headers={
+                  "Authorization": f"Bearer {tok}",
+                  "Accept": "application/vnd.github+json"})
+              with urllib.request.urlopen(r) as resp:
+                  body = resp.read()
+                  return json.loads(body) if body else {}
+          arts, page = [], 1
+          while True:
+              d = req("GET", f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100&page={page}")
+              arts += d["artifacts"]
+              if len(arts) >= d["total_count"] or not d["artifacts"]:
+                  break
+              page += 1
+          arts.sort(key=lambda a: a["created_at"], reverse=True)
+          keep, delete = arts[:3], arts[3:]
+          print(f"Total: {len(arts)} artifacts, {sum(a['size_in_bytes'] for a in arts)/1e6:.1f} MB")
+          for a in keep:
+              print(f"MANTER {a['name']} {a['size_in_bytes']/1e6:.1f} MB {a['created_at']}")
+          freed = 0
+          for a in delete:
+              if a["expired"]:
+                  continue
+              req("DELETE", f"https://api.github.com/repos/{repo}/actions/artifacts/{a['id']}")
+              freed += a["size_in_bytes"]
+              print(f"APAGADO {a['name']} {a['size_in_bytes']/1e6:.1f} MB {a['created_at']}")
+          print(f"LIBERADO: {freed/1e6:.1f} MB em {len(delete)} artifacts")
+          PY
