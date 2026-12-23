@@ -19,7 +19,8 @@ import androidx.compose.ui.unit.sp
 
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
     val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String, val shizuku: Boolean,
-    val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null)
+    val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
+    val avatar: LiveAvatarConfig? = null)
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
@@ -37,6 +38,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
+    var avatarEnabled by remember { mutableStateOf(false) }
+    var avatarConfig by remember { mutableStateOf(LiveAvatarConfig()) }
+    var avatarAssetsReady by remember { mutableStateOf(false) }
+    var avatarImporting by remember { mutableStateOf(false) }
+    val avatarReady = !avatarImporting && (!avatarEnabled || avatarAssetsReady)
     var cameraEnabled by remember { mutableStateOf(false) }
     var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
     var browserEnabled by remember { mutableStateOf(false) }
@@ -70,6 +76,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveScenePanel(state, true, t)
                 LiveBrowserRuntimePanel(state, t)
                 LiveCameraRuntimePanel(state, t)
+                LiveAvatarRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
                     LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
@@ -160,6 +167,9 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
             LiveScenePanel(state, !busy && !recording, t)
+            LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
+                { avatarEnabled = it }, { avatarConfig = it },
+                { avatarAssetsReady = it }, { avatarImporting = it }, t)
             LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording,
                 { cameraEnabled = it }, { cameraConfig = it }, t)
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
@@ -179,15 +189,17 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady) { confirm = true }
         }
     }
-    if (confirm && dest != null && !busy && shellReady && browserReady) {
+    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
                 (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
                     " The broadcast includes call audio; confirm that all participants have consented.") else "") +
+                (if (avatarEnabled) t(" O avatar PNGTuber também fará parte do vídeo.",
+                    " The PNGTuber avatar will also appear in the video.") else "") +
                 (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
                     " The selected camera video will also be broadcast.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
@@ -196,7 +208,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             confirmButton = { TextButton(onClick = {
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
-                    cameraConfig.takeIf { cameraEnabled && Build.VERSION.SDK_INT >= 30 })
+                    cameraConfig.takeIf { cameraEnabled && Build.VERSION.SDK_INT >= 30 },
+                    avatarConfig.sanitized().takeIf { avatarEnabled })
                 key = ""
                 browserUrl = ""
                 browserEnabled = false

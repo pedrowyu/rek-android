@@ -48,7 +48,9 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val scenePending: Boolean = false, val sceneIssue: Boolean = false,
     val browserStatus: String = "off", val browserPlacement: LiveLayerPlacement = LiveLayerPlacement(),
     val cameraStatus: String = "off", val cameraPlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
-    val cameraFront: Boolean = true, val cameraMirror: Boolean = true) {
+    val cameraFront: Boolean = true, val cameraMirror: Boolean = true,
+    val voicePeakAt: Long = 0L, val avatarStatus: String = "off", val avatarTalking: Boolean = false,
+    val avatarConfig: LiveAvatarConfig = LiveAvatarConfig()) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -61,6 +63,7 @@ class RekLiveService : Service() {
         const val SCENE = "com.rek.live.SCENE"
         const val BROWSER = "com.rek.live.BROWSER"
         const val CAMERA = "com.rek.live.CAMERA"
+        const val AVATAR = "com.rek.live.AVATAR"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -107,12 +110,38 @@ class RekLiveService : Service() {
     @Volatile private var cameraLayer: LiveVisualLayer? = null
     private var cameraSource: LiveCameraSource? = null
     private var cameraSerial = 0L
+    @Volatile private var avatarEnabled = false
+    @Volatile private var avatarLayer: LiveVisualLayer? = null
+    private var avatarSource: LiveAvatarSource? = null
+    private var avatarSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == AVATAR) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && state.value.phase == "live" && avatarEnabled) {
+                when (intent.getStringExtra("command")) {
+                    "hide" -> hideAvatar("hidden")
+                    "show" -> startAvatar()
+                    "apply" -> {
+                        val config = state.value.avatarConfig
+                        val layout = config.placement.copy(x = intent.getFloatExtra("x",config.placement.x),
+                            y = intent.getFloatExtra("y",config.placement.y),
+                            size = intent.getFloatExtra("size",config.placement.size),
+                            opacity = intent.getFloatExtra("opacity",config.placement.opacity))
+                        val updated = config.copy(placement = layout,
+                            thresholdDb = intent.getFloatExtra("threshold",config.thresholdDb),
+                            holdMs = intent.getIntExtra("hold",config.holdMs)).sanitized()
+                        avatarLayer?.setPlacement(updated.placement)
+                        state.update { it.copy(avatarConfig = updated) }
+                    }
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == CAMERA) {
             if (!sessionStarted) stopSelf()
             else if (!finishing && state.value.phase == "live" && cameraConfig != null) {
@@ -200,6 +229,11 @@ class RekLiveService : Service() {
             intent.getFloatExtra("browserSize", 40f), intent.getBooleanExtra("browserGreen", false),
             intent.getFloatExtra("browserOpacity", 100f)) else null
         val audio = intent.getStringExtra("audio")?.takeIf { it in setOf("mic", "device", "mix") } ?: "mic"
+        avatarEnabled = intent.getBooleanExtra("avatar",false)
+        val avatarConfig = LiveAvatarConfig(
+            LiveLayerPlacement(x = intent.getFloatExtra("avatarX",0f), y = intent.getFloatExtra("avatarY",100f),
+                size = intent.getFloatExtra("avatarSize",28f), opacity = intent.getFloatExtra("avatarOpacity",100f)),
+            intent.getFloatExtra("avatarThreshold",-38f), intent.getIntExtra("avatarHold",220)).sanitized()
         val model = intent.getStringExtra("model")?.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off"
         val source = intent.getStringExtra("micSource") ?: "MIC"
         advanced = intent.getBooleanExtra("shizuku", false) && audio != "mic"
@@ -226,7 +260,8 @@ class RekLiveService : Service() {
             browserPlacement = browserConfig?.placement ?: LiveLayerPlacement(),
             cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
             cameraPlacement = cameraConfig?.placement ?: LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
-            cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true)
+            cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true,
+            avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig)
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
@@ -248,6 +283,7 @@ class RekLiveService : Service() {
                     refresh()
                     if (browserConfig != null) startBrowser()
                     if (cameraConfig != null) startCamera()
+                    if (avatarEnabled) startAvatar()
                 }
                 override fun onConnectionFailed(reason: String) = post { finish("connection") }
                 override fun onNewBitrate(bitrate: Long) = post { state.update { it.copy(bitrate = bitrate.coerceAtLeast(0)) } }
@@ -282,6 +318,7 @@ class RekLiveService : Service() {
                                 if (!finishing && generation == id && current.busy) current.copy(
                                     peakDb = if (current.muted) null else levels.master,
                                     voicePeakDb = if (current.voiceMuted) null else levels.voice,
+                                    voicePeakAt = SystemClock.elapsedRealtime(),
                                     gamePeakDb = if (current.gameMuted) null else levels.game,
                                     callPeakDb = if (current.callMuted) null else levels.call,
                                     clipping = levels.clipped && !current.muted) else current
@@ -383,6 +420,7 @@ class RekLiveService : Service() {
                         state.update { if (it.busy) it.copy(
                             peakDb = if (it.muted) null else levels.master,
                             voicePeakDb = if (it.voiceMuted) null else levels.voice,
+                            voicePeakAt = now,
                             gamePeakDb = if (it.gameMuted) null else levels.game,
                             clipping = levels.clipped && !it.muted) else it }
                     }
@@ -433,6 +471,11 @@ class RekLiveService : Service() {
         sceneGl = gl
         // Both normal and Shizuku video paths use the same single overlay on GL.
         gl.setFilter(filter)
+        if (avatarEnabled) {
+            val layer = LiveVisualLayer(preserveAlpha = true)
+            avatarLayer = layer
+            gl.addFilter(layer)
+        }
         if (cameraConfig != null) {
             val layer = LiveVisualLayer()
             cameraLayer = layer
@@ -445,6 +488,43 @@ class RekLiveService : Service() {
         }
         gl.setForceRender(true, 5)
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
+    }
+
+    private fun startAvatar() {
+        if (finishing || !avatarEnabled || state.value.phase != "live" || avatarSource != null) return
+        val layer = avatarLayer ?: run { state.update { it.copy(avatarStatus = "error") }; return }
+        val id = ++avatarSerial
+        val layerId = layer.begin(state.value.avatarConfig.placement)
+        state.update { it.copy(avatarStatus = "loading", avatarTalking = false) }
+        try {
+            val source = LiveAvatarSource(this, { state.value }, { bitmap, talking ->
+                layer.submit(bitmap,layerId)
+                handler.post {
+                    if (!finishing && avatarSerial == id) state.update { it.copy(avatarTalking = talking) }
+                }
+            }, {
+                handler.post { if (!finishing && avatarSerial == id) hideAvatar("error") }
+            })
+            avatarSource = source
+            source.start()
+        } catch (_: Exception) { hideAvatar("error"); return }
+        val deadline = SystemClock.elapsedRealtime() + 8000
+        fun checkFrame() {
+            if (finishing || avatarSerial != id) return
+            if (layer.hasFrame(layerId)) state.update { it.copy(avatarStatus = "active") }
+            else if (SystemClock.elapsedRealtime() >= deadline) hideAvatar("error")
+            else handler.postDelayed({ checkFrame() },100)
+        }
+        handler.postDelayed({ checkFrame() },100)
+    }
+
+    private fun hideAvatar(status: String) {
+        avatarSerial++
+        avatarLayer?.hide()
+        val source = avatarSource
+        avatarSource = null
+        runCatching { source?.close() }
+        state.update { it.copy(avatarStatus = status, avatarTalking = false) }
     }
 
     /** Opt-in video-only camera, independent of the Activity and the audio pipeline. */
@@ -587,6 +667,9 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         generation++
+        hideAvatar("off")
+        avatarEnabled = false
+        avatarLayer?.closePending()
         hideCamera("off")
         cameraConfig = null
         cameraLayer?.closePending()
@@ -604,6 +687,8 @@ class RekLiveService : Service() {
                 advancedStream = null
                 sceneFilter?.closePending()
                 sceneFilter = null
+                avatarLayer?.closePending()
+                avatarLayer = null
                 cameraLayer?.closePending()
                 cameraLayer = null
                 browserLayer?.closePending()
@@ -630,6 +715,7 @@ class RekLiveService : Service() {
         val display = stream
         stream = null
         sceneFilter = null
+        avatarLayer = null
         cameraLayer = null
         browserLayer = null
         runCatching { if (display?.isRecording() == true) display.stopRecord() }

@@ -29,7 +29,12 @@ internal object LiveSceneAssets {
 
     fun importImage(context: Context, kind: LiveSceneKind, uri: Uri) {
         require(kind != LiveSceneKind.GAMEPLAY && uri.scheme == "content")
-        val target = file(context, kind)
+        importTo(context, file(context, kind), uri)
+    }
+
+    /** Shared bounded importer; callers choose a fixed private target, never user paths. */
+    internal fun importTo(context: Context, target: File, uri: Uri, maxSide: Int = MAX_SIDE, pngOnly: Boolean = false) {
+        require(uri.scheme == "content" && maxSide in 1..MAX_SIDE)
         val temp = File.createTempFile("scene_", ".tmp", context.cacheDir)
         try {
             val input = checkNotNull(context.contentResolver.openInputStream(uri))
@@ -51,8 +56,8 @@ internal object LiveSceneAssets {
                 val w = info.size.width
                 val h = info.size.height
                 require(w > 0 && h > 0 && w.toLong() * h <= MAX_PIXELS)
-                require(info.mimeType in setOf("image/png", "image/jpeg", "image/webp"))
-                val factor = minOf(1f, MAX_SIDE.toFloat() / maxOf(w, h))
+                require(if (pngOnly) info.mimeType == "image/png" else info.mimeType in setOf("image/png", "image/jpeg", "image/webp"))
+                val factor = minOf(1f, maxSide.toFloat() / maxOf(w, h))
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetSize((w * factor).toInt().coerceAtLeast(1), (h * factor).toInt().coerceAtLeast(1))
             }

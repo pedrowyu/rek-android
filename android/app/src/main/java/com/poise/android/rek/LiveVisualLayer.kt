@@ -24,7 +24,7 @@ internal data class LiveLayerPlacement(
 
 /** Latest-frame-only queue. Texture and compositing are confined to the GL thread.
  * A generation prevents stale frames after hiding/restarting the browser. */
-internal class LiveVisualLayer : BaseFilterRender() {
+internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : BaseFilterRender() {
     private data class Pending(val bitmap: Bitmap, val generation: Long)
     private var pending: Pending? = null
     private var closed = false
@@ -44,6 +44,7 @@ internal class LiveVisualLayer : BaseFilterRender() {
     private var opacity = -1
     private var green = -1
     private var shown = -1
+    private var alphaMode = -1
 
     init {
         val vertices = floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f)
@@ -94,19 +95,25 @@ internal class LiveVisualLayer : BaseFilterRender() {
             uniform float uOpacity;
             uniform float uGreen;
             uniform float uShown;
+            uniform float uAlphaMode;
             varying vec2 vUv;
             void main() {
                 vec3 result = texture2D(uBase, vUv).rgb;
                 vec2 topUv = vec2(vUv.x, 1.0-vUv.y);
                 vec2 p = (topUv-uRect.xy)/uRect.zw;
                 if (uShown > 0.5 && p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0) {
-                    vec3 widget = texture2D(uLayer,p).rgb;
-                    float alpha = uOpacity;
-                    if (uGreen > 0.5) {
-                        float excess = widget.g-max(widget.r,widget.b);
-                        alpha *= 1.0-smoothstep(0.14,0.38,excess);
+                    vec4 widget = texture2D(uLayer,p);
+                    if (uAlphaMode > 0.5) {
+                        // Android ARGB bitmaps are premultiplied; do not multiply twice.
+                        result = widget.rgb*uOpacity + result*(1.0-widget.a*uOpacity);
+                    } else {
+                        float alpha = uOpacity;
+                        if (uGreen > 0.5) {
+                            float excess = widget.g-max(widget.r,widget.b);
+                            alpha *= 1.0-smoothstep(0.14,0.38,excess);
+                        }
+                        result = mix(result,widget.rgb,alpha);
                     }
-                    result = mix(result,widget,alpha);
                 }
                 gl_FragColor = vec4(result,1.0);
             }
@@ -121,6 +128,7 @@ internal class LiveVisualLayer : BaseFilterRender() {
         opacity = GLES20.glGetUniformLocation(program,"uOpacity")
         green = GLES20.glGetUniformLocation(program,"uGreen")
         shown = GLES20.glGetUniformLocation(program,"uShown")
+        alphaMode = GLES20.glGetUniformLocation(program,"uAlphaMode")
         GLES20.glGenTextures(1, texture, 0)
         val blank = Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888)
         try { upload(blank) } finally { blank.recycle() }
@@ -170,6 +178,7 @@ internal class LiveVisualLayer : BaseFilterRender() {
         GLES20.glUniform1f(opacity,placement.opacity/100f)
         GLES20.glUniform1f(green,if (placement.keyGreen) 1f else 0f)
         GLES20.glUniform1f(shown,if (visible && uploadedGeneration == generation) 1f else 0f)
+        GLES20.glUniform1f(alphaMode,if (preserveAlpha) 1f else 0f)
     }
 
     @Synchronized fun closePending() {
