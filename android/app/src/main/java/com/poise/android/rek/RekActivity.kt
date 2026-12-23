@@ -113,6 +113,9 @@ class RekActivity : ComponentActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, RekLiveService::class.java).setAction(RekLiveService.START)
                     .putExtra("projection", data).putExtra("endpoint", request.endpoint).putExtra("key", request.key)
                     .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
+                    .putExtra("model", request.model).putExtra("micSource", source).putExtra("micGain", gain)
+                    .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
+                    .putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix).putExtra("masterMix", masterMix)
                     .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
             } catch (_: Exception) {
                 RekLiveService.state.value = LiveStatus("error", message = "setup")
@@ -311,7 +314,7 @@ class RekActivity : ComponentActivity() {
             MixDrawer(s, initiallyOpen = true)
             VoiceDrawer(s)
         }
-        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, ::t, ::beginLive) {
+        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
     }

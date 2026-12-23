@@ -17,16 +17,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal class LiveRequest(val endpoint: String, val key: String, val audio: String,
-    val resolution: Int, val bitrate: Int, val localCopy: Boolean)
+    val resolution: Int, val bitrate: Int, val localCopy: Boolean, val model: String)
 
 @Composable
-internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, String) -> String,
+internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
     onStart: (LiveRequest) -> Unit, onStop: () -> Unit) {
     val state by RekLiveService.state.collectAsState()
     var profile by remember { mutableStateOf(LiveProfile.CUSTOM) }
     var endpoint by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
-    var audio by remember { mutableStateOf("mic") }
+    var audio by remember { mutableStateOf("mix") }
+    var model by remember { mutableStateOf(initialModel.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off") }
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
@@ -51,8 +52,20 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
-                val audioLabel = if (state.audio == "device") t("Áudio interno", "Internal audio") else t("Microfone", "Microphone")
-                Meter(audioLabel, state.peakDb, Rek.Green, if (state.muted) t("Mutado", "Muted") else null)
+                if (state.audio != "device") {
+                    LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
+                        { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) })
+                    if (state.aiModel != "Off") Badge(state.aiModel, Rek.Accent)
+                    state.micIssue?.let { issue -> Text(if (issue == "silenced")
+                        t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
+                        else t("Microfone indisponível.", "Microphone unavailable."), color = Rek.Amber, fontSize = 12.sp) }
+                }
+                if (state.audio != "mic") {
+                    LiveChannel(t("Jogo / mídia", "Game / media"), state.gamePeakDb, state.gameGain, state.gameMuted, t,
+                        { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) })
+                }
+                Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
+                    if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
                 Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
                     RekLiveService.setGain(it)
                 }
@@ -97,10 +110,18 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
                 enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
             Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
             SectionTitle(t("Fonte de áudio", "Audio source"))
-            Segmented(listOf("mic" to t("Microfone", "Microphone"), "device" to t("Interno", "Internal")), audio, !busy && !recording) { audio = it }
+            Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
+                "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
+            if (audio != "device") {
+                SectionTitle(t("Redução de ruído (IA)", "Noise reduction (AI)"))
+                Segmented(listOf("Off" to t("Desligada", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"),
+                    model, !busy && !recording) { model = it }
+                Text(t("Ganho, AGC e gate vêm dos ajustes do microfone.", "Gain, AGC and gate come from microphone settings."),
+                    color = Rek.Sub, fontSize = 12.sp)
+            }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
-            Text(t("Beta: ganho e mute na fonte ativa; mixer multifaixa, câmera e cenas ainda em desenvolvimento.",
-                "Beta: gain and mute for the active source; multitrack mixer, camera and scenes are still in development."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Beta: voz e mídia permitida pelo Android. Call separada via Shizuku, faixas locais independentes, câmera e cenas ainda não disponíveis.",
+                "Beta: voice and Android-permitted media. Separate Shizuku call, local isolated tracks, camera and scenes are not available yet."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
@@ -121,10 +142,23 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, t: (String, S
                 if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted.")) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy)
+                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model)
                 key = ""
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })
+    }
+}
+
+@Composable
+private fun LiveChannel(label: String, peak: Float?, gain: Float, muted: Boolean,
+    t: (String, String) -> String, onGain: (Float) -> Unit, onMute: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)
+        .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Meter(label, if (muted) null else peak, Rek.Green, if (muted) t("Mutado", "Muted") else null)
+        Level(t("Volume", "Volume"), (gain * 100).toInt().toString() + "%", gain, 0f..1.5f, onChange = onGain)
+        ActionButton(if (muted) t("Ativar canal", "Unmute channel") else t("Mutar canal", "Mute channel"),
+            Modifier.fillMaxWidth(), primary = muted, onClick = onMute)
     }
 }
