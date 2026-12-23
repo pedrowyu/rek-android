@@ -56,6 +56,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (state.phase == "live") {
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
+                LiveScenePanel(state, true, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
                 if (state.audio != "device") {
                     LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
@@ -145,8 +146,9 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     color = Rek.Sub, fontSize = 12.sp)
             }
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
-            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Câmera, cenas e faixas locais independentes ainda não disponíveis.",
-                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Camera, scenes and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
+            LiveScenePanel(state, !busy && !recording, t)
+            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Facecam, transições animadas e faixas locais independentes ainda não disponíveis.",
+                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Facecam, animated transitions and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")

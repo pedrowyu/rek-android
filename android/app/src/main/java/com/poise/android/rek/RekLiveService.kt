@@ -13,6 +13,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import com.pedro.library.generic.GenericStream
+import com.pedro.library.view.GlInterface
 import com.pedro.library.util.sources.video.ScreenSource
 import com.pedro.library.base.recording.RecordController
 import java.util.concurrent.Executors
@@ -39,7 +40,9 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val gameMuted: Boolean = false, val voicePeakDb: Float? = null, val gamePeakDb: Float? = null,
     val micIssue: String? = null, val aiModel: String = "Off", val clipping: Boolean = false,
     val advanced: Boolean = false, val splitCall: Boolean = false, val callGain: Float = .65f,
-    val callMuted: Boolean = false, val callPeakDb: Float? = null) {
+    val callMuted: Boolean = false, val callPeakDb: Float? = null,
+    val scene: String = LiveSceneKind.GAMEPLAY.name, val sceneWidth: Int = 0, val sceneHeight: Int = 0,
+    val scenePending: Boolean = false, val sceneIssue: Boolean = false) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -49,6 +52,7 @@ class RekLiveService : Service() {
     companion object {
         const val START = "com.rek.live.START"
         const val STOP = "com.rek.live.STOP"
+        const val SCENE = "com.rek.live.SCENE"
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
@@ -84,12 +88,19 @@ class RekLiveService : Service() {
     private var advancedProjection: MediaProjection? = null
     private var acquiredShell: IRekShell? = null
     private var acquiredProcessor: LiveVoiceProcessor? = null
+    @Volatile private var sceneFilter: LiveSceneFilter? = null
+    private var sceneSerial = 0L
     private val pt get() = Locale.getDefault().language == "pt"
     private fun t(a: String, b: String) = if (pt) a else b
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == SCENE) {
+            if (!sessionStarted) stopSelf()
+            else if (!finishing && state.value.phase == "live") applyScene(intent)
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP) {
             finish(null)
             return START_NOT_STICKY
@@ -217,6 +228,7 @@ class RekLiveService : Service() {
                         check(generic.prepareVideo(w, h, rate * 1_000_000, 30))
                         check(generic.prepareAudio(48000, true, 128_000))
                         if (finishing || generation != id) return@execute
+                        installSceneFilter(generic.getGlInterface(), w, h)
                         state.update { it.copy(phase = "connecting", splitCall = layout.split) }
                         generic.startStream(dest.publishUrl())
                         if (copy && !finishing) {
@@ -293,6 +305,7 @@ class RekLiveService : Service() {
                     return pcmBuffer
                 }
             })
+            installSceneFilter(display.getGlInterface(), w, h)
             state.update { it.copy(phase = "connecting") }
             display.startStream(dest.publishUrl())
             if (copy) {
@@ -330,10 +343,56 @@ class RekLiveService : Service() {
 
     private fun refresh() = getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
 
+    private fun installSceneFilter(gl: GlInterface, width: Int, height: Int) {
+        val filter = LiveSceneFilter()
+        sceneFilter = filter
+        // Both normal and Shizuku video paths use the same single overlay on GL.
+        gl.setFilter(filter)
+        gl.setForceRender(true, 5)
+        state.update { it.copy(sceneWidth = width, sceneHeight = height) }
+    }
+
+    private fun applyScene(intent: Intent) {
+        val current = state.value
+        val filter = sceneFilter ?: return
+        if (current.sceneWidth <= 0 || current.sceneHeight <= 0 || current.scenePending) return
+        val spec = LiveSceneSpec(
+            LiveSceneKind.from(intent.getStringExtra("scene")),
+            intent.getStringExtra("sceneTitle").orEmpty(),
+            intent.getStringExtra("sceneSubtitle").orEmpty(),
+            intent.getBooleanExtra("sceneTop", false),
+            intent.getBooleanExtra("sceneFrame", false),
+            intent.getStringExtra("sceneAccent") ?: "red"
+        ).sanitized()
+        val id = generation
+        val serial = ++sceneSerial
+        try {
+            val (w, h) = LiveSceneRenderer.textureSize(current.sceneWidth, current.sceneHeight)
+            val bitmap = LiveSceneRenderer.render(spec, w, h)
+            state.update { it.copy(scenePending = true, sceneIssue = false) }
+            val accepted = filter.submit(bitmap) {
+                handler.post {
+                    if (!finishing && generation == id && sceneSerial == serial) {
+                        // Indicates the GL upload, not confirmation of what the remote player sees.
+                        state.update { it.copy(scene = spec.kind.name, scenePending = false, sceneIssue = false) }
+                    }
+                }
+            }
+            if (!accepted) state.update { it.copy(scenePending = false, sceneIssue = true) }
+            else handler.postDelayed({
+                if (!finishing && generation == id && sceneSerial == serial && state.value.scenePending)
+                    state.update { it.copy(scenePending = false, sceneIssue = true) }
+            }, 3500)
+        } catch (_: Exception) {
+            state.update { it.copy(scenePending = false, sceneIssue = true) }
+        }
+    }
+
     private fun finish(error: String?) {
         if (finishing) return
         finishing = true
         generation++
+        sceneFilter?.closePending()
         val s = state.value
         state.value = s.copy(phase = "stopping")
         if (advanced) {
@@ -341,6 +400,8 @@ class RekLiveService : Service() {
             advancedExecutor.execute {
                 val generic = advancedStream
                 advancedStream = null
+                sceneFilter?.closePending()
+                sceneFilter = null
                 runCatching { if (generic?.isRecording == true) generic.stopRecord() }
                 runCatching { generic?.release() }
                 runCatching { advancedProjection?.stop() }
@@ -362,6 +423,7 @@ class RekLiveService : Service() {
         }
         val display = stream
         stream = null
+        sceneFilter = null
         runCatching { if (display?.isRecording() == true) display.stopRecord() }
         runCatching { display?.stopStream() }
         voiceInput?.stop()
