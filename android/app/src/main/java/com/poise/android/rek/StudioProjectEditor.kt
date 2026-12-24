@@ -80,7 +80,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
         val l = when(source) {
             StudioSource.TEXT -> StudioLayer(source=source,name=t("Texto","Text"),value=t("Seu texto","Your text"))
             StudioSource.QR -> StudioLayer(source=source,name=t("Código QR","QR code"),rect=StudioRect(.65f,.55f,.3f,.4f))
-            StudioSource.MEDIA -> return
+            StudioSource.MEDIA, StudioSource.AVATAR3D -> return
             StudioSource.FRAME -> StudioLayer(source=source,name=source.label(t),value="#D32F42",rect=StudioRect(0f,0f,1f,1f))
             StudioSource.BACKGROUND -> StudioLayer(source=source,name=source.label(t),value="#101012",rect=StudioRect(0f,0f,1f,1f))
             else -> StudioLayer(source=source,name=source.label(t),rect=StudioRect(.68f,.60f,.3f,.38f))
@@ -88,16 +88,19 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
         changeScene(id) { it.copy(layers=it.layers+l,unified=it.unified || source.externalKind!=null) }
         selected=l.id; panel="properties"
     }
+    var pickingModel by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val isModel = pickingModel
+        pickingModel = false
         val target = pendingScene
         if (uri == null || target == null) { importing=false; pendingScene=null }
         else scope.launch {
             try {
-                val imported = withContext(Dispatchers.IO) { StudioMediaImport.import(context.applicationContext,uri) }
+                val imported = withContext(Dispatchers.IO) { if(isModel) StudioModelImport.import(context.applicationContext,uri) else StudioMediaImport.import(context.applicationContext,uri) }
                 changeScene(target) { it.copy(layers=it.layers+imported) }
                 selected=imported.id; panel="properties"; error=null
             } catch(e: CancellationException) { throw e }
-            catch (_: Exception) { error=t("Mídia incompatível ou muito grande. Use foto, GIF ou vídeo local.","Unsupported or oversized media. Choose a local photo, GIF or video.") }
+            catch (_: Exception) { error=if(isModel) t("Modelo incompatível. Use GLB, VRM ou glTF 2.0 autocontido, até 48 MB.","Unsupported model. Use a self-contained GLB, VRM or glTF 2.0 file, up to 48 MB.") else t("Mídia incompatível ou muito grande. Use foto, GIF ou vídeo local.","Unsupported or oversized media. Choose a local photo, GIF or video.") }
             finally { importing=false; pendingScene=null }
         }
     }
@@ -109,6 +112,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
         value=null
         if(scene != null) {
             try {
+                if(scene.layers.any { it.source==StudioSource.AVATAR3D }) delay(200)
                 withContext(Dispatchers.IO) {
                     StudioMediaRenderer(context.applicationContext,scene,RekLiveService::drawStudioSource,preview=true).use { renderer ->
                         val start=SystemClock.elapsedRealtime()
@@ -121,7 +125,8 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                     }
                 }
             } catch(e: CancellationException) { throw e }
-            catch(_: Exception) { value=null }
+            catch(_: Exception) { value=null; error=t("Não foi possível renderizar a prévia desta cena.","Could not render this scene preview.") }
+            catch(_: LinkageError) { value=null; error=t("Motor gráfico 3D indisponível neste aparelho.","3D graphics engine unavailable on this device.") }
         }
     }
     val currentScene by rememberUpdatedState(scene)
@@ -195,6 +200,10 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         }
                         ActionButton(t("+ Texto","+ Text"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.TEXT) }
                         ActionButton(t("+ Código QR","+ QR code"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.QR) }
+                        ActionButton(t("+ Avatar 3D · VRM / GLB / glTF","+ 3D avatar · VRM / GLB / glTF"),Modifier.fillMaxWidth(),enabled=editable) {
+                            pendingScene=ensureScene(); importing=true; pickingModel=true
+                            try { picker.launch(arrayOf("*/*")) } catch(_:Exception){ importing=false; pendingScene=null; pickingModel=false }
+                        }
                         Text(t("GIFs e vídeos em loop. Vídeos com áudio usam o mixer quando a cena é aplicada. A importação depende do codec do aparelho.","GIFs and videos loop. Video audio enters the mixer when the scene is applied. Import depends on device codec support."),color=Rek.Sub,fontSize=12.sp)
                         for(source in listOf(StudioSource.CAMERA,StudioSource.AVATAR2D,StudioSource.WEB,StudioSource.REMOTE,StudioSource.FRAME,StudioSource.BACKGROUND)) {
                             if (status.offline && source==StudioSource.REMOTE) continue
@@ -243,6 +252,15 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         Toggle(t("Visível","Visible"),null,layer.visible,editable) { v -> changeLayer{it.copy(visible=v)} }
                         Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
                         Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
+                        if(layer.source==StudioSource.AVATAR3D) {
+                            SectionTitle(t("Modelo 3D","3D model"))
+                            Level(t("Rotação horizontal","Horizontal rotation"),"${layer.modelYaw.toInt()}°",layer.modelYaw,-180f..180f,
+                                enabled=editable&&!layer.locked) { v -> changeLayer { it.copy(modelYaw=v) } }
+                            Toggle(t("Animação do modelo","Model animation"),t("Repete a primeira animação disponível no arquivo.","Loops the first animation available in the file."),
+                                layer.modelAnimate,editable&&!layer.locked) { v -> changeLayer { it.copy(modelAnimate=v) } }
+                            Text(t("Motor 3D experimental. Modelos VRM usam a geometria glTF; rastreamento facial, expressões VRM, física e MToon ainda não implementados.",
+                                "Experimental 3D engine. VRM models use glTF geometry; facial tracking, VRM expressions, physics and MToon are not implemented yet."),color=Rek.Sub,fontSize=12.sp)
+                        }
                         if(layer.mediaKind==StudioMediaKind.VIDEO) {
                             SectionTitle(t("Áudio da mídia","Media audio"))
                             Toggle(t("Silenciar vídeo","Mute video"),null,layer.audioMuted,editable&&!layer.locked) { v -> changeLayer{it.copy(audioMuted=v)} }

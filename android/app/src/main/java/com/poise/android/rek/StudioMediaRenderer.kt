@@ -76,7 +76,9 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
     private val gifs = mutableMapOf<String,Movie>()
     private val videos = mutableMapOf<String,MediaMetadataRetriever>()
     private val qrs = mutableMapOf<String,Bitmap>()
-    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
+    private var avatarRenderer: StudioAvatar3DRenderer? = null
+    private val staticModels = mutableMapOf<String,Bitmap>()
+    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.AVATAR3D && it.modelAnimate || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
 
     private fun qr(value: String): Bitmap? {
         if (value.isBlank()) return null
@@ -127,6 +129,16 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                 val rect = RectF(r.x*width,r.y*height,(r.x+r.w)*width,(r.y+r.h)*height)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255) }
                 when (layer.source) {
+                    StudioSource.AVATAR3D -> {
+                        val renderer = avatarRenderer ?: StudioAvatar3DRenderer(context).also { avatarRenderer=it }
+                        val image = if(layer.modelAnimate) renderer.render(layer,elapsed) else
+                            staticModels.getOrPut(layer.id) { renderer.render(layer,0L) }
+                        try {
+                            val s=min(rect.width()/image.width,rect.height()/image.height)
+                            val w=image.width*s; val h=image.height*s
+                            canvas.drawBitmap(image,null,RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2),paint)
+                        } finally { if(layer.modelAnimate) image.recycle() }
+                    }
                     StudioSource.CAMERA, StudioSource.AVATAR2D, StudioSource.WEB, StudioSource.REMOTE -> {
                         val ready = sourceFrame(layer.source,canvas,rect,paint.alpha)
                         if (!ready && preview) {
@@ -180,6 +192,8 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
         } catch(e: Exception) { bitmap.recycle(); throw e }
     }
     override fun close() {
+        avatarRenderer?.close(); avatarRenderer=null
+        staticModels.values.forEach { it.recycle() }; staticModels.clear()
         photos.values.forEach { it.recycle() }; qrs.values.forEach { it.recycle() }
         videos.values.forEach { runCatching { it.release() } }
         photos.clear(); qrs.clear(); videos.clear(); gifs.clear()

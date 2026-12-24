@@ -12,7 +12,7 @@ internal fun studioId(): String = UUID.randomUUID().toString()
 internal fun validStudioId(value: String): Boolean = value.matches(Regex("[a-f0-9-]{36}")) && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
 internal enum class StudioSource {
-    TEXT, MEDIA, QR, CAMERA, AVATAR2D, WEB, REMOTE, FRAME, BACKGROUND;
+    TEXT, MEDIA, QR, CAMERA, AVATAR2D, WEB, REMOTE, FRAME, BACKGROUND, AVATAR3D;
     val externalKind: LiveEditorSource? get() = when(this) {
         CAMERA -> LiveEditorSource.CAMERA
         AVATAR2D -> LiveEditorSource.AVATAR
@@ -26,6 +26,7 @@ internal enum class StudioSource {
         QR -> t("Código QR","QR code")
         CAMERA -> "Facecam"
         AVATAR2D -> t("Avatar 2D / PNGTuber","2D avatar / PNGTuber")
+        AVATAR3D -> "Avatar 3D"
         WEB -> "Web"
         REMOTE -> t("Câmera remota","Remote camera")
         FRAME -> t("Moldura","Frame")
@@ -53,7 +54,8 @@ internal data class StudioLayer(val id: String = studioId(), val source: StudioS
     val name: String, val value: String = "", val mediaKind: StudioMediaKind? = null,
     val rect: StudioRect = StudioRect(), val opacity: Float = 100f,
     val visible: Boolean = true, val locked: Boolean = false,
-    val audioGain: Float = 1f, val audioMuted: Boolean = false)
+    val audioGain: Float = 1f, val audioMuted: Boolean = false,
+    val modelYaw: Float = 0f, val modelAnimate: Boolean = true)
 
 internal data class StudioScene(val id: String = studioId(), val name: String,
     val layers: List<StudioLayer> = emptyList(), val unified: Boolean = true) {
@@ -91,7 +93,8 @@ internal object StudioProjects {
                         StudioRect(r.getDouble(0).toFloat(),r.getDouble(1).toFloat(),r.getDouble(2).toFloat(),r.getDouble(3).toFloat()).sanitized(),
                         l.optDouble("opacity",100.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,100f) else 100f },
                         l.optBoolean("visible",true),l.optBoolean("locked",false),
-                        l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false))
+                        l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false),
+                        l.optDouble("modelYaw",0.0).toFloat().let { if(it.isFinite()) it.coerceIn(-180f,180f) else 0f },l.optBoolean("modelAnimate",true))
                 },scene.optBoolean("unified",false))
         }
     }
@@ -105,7 +108,8 @@ internal object StudioProjects {
                     .put("value",l.value).put("mediaKind",l.mediaKind?.name ?: "")
                     .put("rect",JSONArray().put(r.x.toDouble()).put(r.y.toDouble()).put(r.w.toDouble()).put(r.h.toDouble()))
                     .put("opacity",l.opacity.toDouble()).put("visible",l.visible).put("locked",l.locked)
-                    .put("audioGain",l.audioGain.toDouble()).put("audioMuted",l.audioMuted))
+                    .put("audioGain",l.audioGain.toDouble()).put("audioMuted",l.audioMuted)
+                    .put("modelYaw",l.modelYaw.toDouble()).put("modelAnimate",l.modelAnimate))
             }
             array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls).put("unified",scene.unified))
         }
@@ -115,6 +119,10 @@ internal object StudioProjects {
             out.write(array.toString().toByteArray(Charsets.UTF_8))
             f.finishWrite(out)
         } catch (e: Exception) { f.failWrite(out); throw e }
+    }
+    fun modelAsset(context: Context,id: String): File {
+        require(validStudioId(id))
+        return File(File(context.noBackupFilesDir,"studio-models").also { it.mkdirs() },id+".model")
     }
     fun asset(context: Context, id: String, kind: StudioMediaKind): File {
         require(validStudioId(id))

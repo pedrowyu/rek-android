@@ -1,0 +1,191 @@
+package com.poise.android.rek
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import com.google.android.filament.Camera
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.LightManager
+import com.google.android.filament.Renderer
+import com.google.android.filament.SwapChainFlags
+import com.google.android.filament.Texture
+import com.google.android.filament.View
+import com.google.android.filament.Viewport
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.Gltfio
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Beta offscreen GPU renderer. The Filament engine has one owner thread even
+ * when Compose preview coroutines move between IO threads. One engine per scene
+ * renderer, multiple models share it; no camera or network access is needed.
+ * VRM is loaded through its glTF 2.0 mesh/skin/material representation only.
+ */
+internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseable {
+    private val thread=HandlerThread("REK 3D render").apply { start() }
+    private val handler=Handler(thread.looper)
+    @Volatile private var closed=false
+    private var gpu: Gpu?=null
+
+    fun render(layer: StudioLayer,elapsed: Long): Bitmap {
+        check(!closed)
+        val task=FutureTask {
+            val renderer=gpu ?: Gpu(context.applicationContext).also { gpu=it }
+            renderer.render(layer,elapsed)
+        }
+        check(handler.post(task))
+        return try { task.get(30,TimeUnit.SECONDS) }
+        catch(e:ExecutionException) { throw IllegalStateException("3D render failed",e.cause) }
+        catch(e:InterruptedException) { task.cancel(false); throw e }
+    }
+    @Synchronized override fun close() {
+        if(closed)return
+        closed=true
+        handler.post {
+            try { gpu?.close(); gpu=null } finally { thread.quitSafely() }
+        }
+    }
+
+    private class Gpu(private val context: Context): AutoCloseable {
+        companion object { private const val SIZE=320; private const val MODEL_BUDGET=96L*1024*1024 }
+        private val cleanup=mutableListOf<()->Unit>()
+        private fun <T> own(value:T, release:(T)->Unit):T { cleanup.add { release(value) }; return value }
+        private val assets=linkedMapOf<String,FilamentAsset>()
+        private var bytesUsed=0L
+        private val entities: EntityManager
+        private val engine: Engine
+        private val swap: com.google.android.filament.SwapChain
+        private val renderer: Renderer
+        private val scene: com.google.android.filament.Scene
+        private val view: View
+        private val camera: Camera
+        private val loader: AssetLoader
+        private var active: FilamentAsset?=null
+
+        init {
+            try {
+                Gltfio.init()
+                entities=EntityManager.get()
+                engine=own(Engine.create(Engine.Backend.OPENGL)) { it.destroy() }
+                swap=own(engine.createSwapChain(SIZE,SIZE,SwapChainFlags.CONFIG_TRANSPARENT or SwapChainFlags.CONFIG_READABLE)) { engine.destroySwapChain(it) }
+                renderer=own(engine.createRenderer()) { engine.destroyRenderer(it) }
+                scene=own(engine.createScene()) { engine.destroyScene(it) }
+                view=own(engine.createView()) { engine.destroyView(it) }
+                val cameraId=own(entities.create()) { entities.destroy(it) }
+                camera=own(engine.createCamera(cameraId)) { engine.destroyCameraComponent(cameraId) }
+                view.setScene(scene)
+                view.setCamera(camera)
+                view.setViewport(Viewport(0,0,SIZE,SIZE))
+                view.setBlendMode(View.BlendMode.TRANSLUCENT)
+                view.setPostProcessingEnabled(false)
+                renderer.setClearOptions(Renderer.ClearOptions().apply { clear=true; clearColor=floatArrayOf(0f,0f,0f,0f) })
+                camera.setExposure(16f,1f/125f,100f)
+                val materials=own(UbershaderProvider(engine)) { it.destroyMaterials(); it.destroy() }
+                loader=own(AssetLoader(engine,materials,entities)) { it.destroy() }
+                fun light(x:Float,y:Float,z:Float,intensity:Float) {
+                    val id=own(entities.create()) { entities.destroy(it) }
+                    LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                        .direction(x,y,z).intensity(intensity).color(1f,1f,1f).castShadows(false).build(engine,id)
+                    cleanup.add { scene.removeEntity(id); engine.destroyEntity(id) }
+                    scene.addEntity(id)
+                }
+                light(-.4f,-.7f,-1f,100000f)
+                light(.7f,-.15f,.6f,35000f)
+                light(.7f,-.3f,-.5f,25000f)
+            } catch(e:Throwable) {
+                releaseOwned()
+                throw e
+            }
+        }
+
+        private fun load(id:String):FilamentAsset {
+            assets[id]?.let { return it }
+            val file=StudioProjects.modelAsset(context,id)
+            require(bytesUsed+file.length()<=MODEL_BUDGET) { "Model memory budget exceeded" }
+            val bytes=StudioModelImport.read(file)
+            val buffer=ByteBuffer.allocateDirect(bytes.size)
+            buffer.put(bytes).flip()
+            val asset=checkNotNull(loader.createAsset(buffer)) { "Unsupported glTF asset" }
+            try {
+                // No resource paths can reach the filesystem or network. Embedded
+                // URI data is handled by gltfio; unresolved resources are rejected.
+                require(asset.resourceUris.all { it.startsWith("data:") }) { "External resource" }
+                val resources=ResourceLoader(engine,true)
+                try { resources.loadResources(asset) } finally { resources.destroy() }
+                asset.releaseSourceData()
+                require(asset.renderableEntities.isNotEmpty())
+                assets[id]=asset
+                bytesUsed+=bytes.size
+                return asset
+            } catch(e:Throwable) { loader.destroyAsset(asset); throw e }
+        }
+
+        fun render(layer:StudioLayer,elapsed:Long):Bitmap {
+            val asset=load(layer.value)
+            if(active!==asset) {
+                active?.let { scene.removeEntities(it.entities) }
+                scene.addEntities(asset.entities)
+                active=asset
+            }
+            val animator=asset.instance.animator
+            if(animator.animationCount>0) {
+                val duration=animator.getAnimationDuration(0)
+                val seconds=if(layer.modelAnimate && duration>0f) (elapsed/1000f)%duration else 0f
+                animator.applyAnimation(0,seconds)
+            }
+            animator.updateBoneMatrices()
+            val center=asset.boundingBox.center
+            val half=asset.boundingBox.halfExtent
+            require(center.all { it.isFinite() } && half.all { it.isFinite() })
+            val radius=maxOf(half[0],half[1],half[2],.0001f).toDouble()
+            val angle=Math.toRadians(layer.modelYaw.toDouble())
+            val distance=radius*4.5
+            camera.setProjection(Camera.Projection.ORTHO,-radius*1.65,radius*1.65,-radius*1.65,radius*1.65,radius*.02,radius*12)
+            camera.lookAt(center[0]+sin(angle)*distance,center[1].toDouble(),center[2]+cos(angle)*distance,
+                center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),0.0,1.0,0.0)
+            val pixels=ByteBuffer.allocateDirect(SIZE*SIZE*4)
+            val ready=CountDownLatch(1)
+            val descriptor=Texture.PixelBufferDescriptor(pixels,Texture.Format.RGBA,Texture.Type.UBYTE,1,0,0,0,
+                Handler(Looper.getMainLooper()),Runnable { ready.countDown() })
+            // The offscreen frame has no presentation-vsync dependency.
+            renderer.beginFrame(swap,System.nanoTime())
+            try { renderer.render(view); renderer.readPixels(0,0,SIZE,SIZE,descriptor) } finally { renderer.endFrame() }
+            engine.flushAndWait()
+            check(ready.await(3,TimeUnit.SECONDS)) { "GPU readback timed out" }
+            val argb=IntArray(SIZE*SIZE)
+            pixels.rewind()
+            for(i in argb.indices) {
+                val r=pixels.get().toInt() and 255; val g=pixels.get().toInt() and 255
+                val b=pixels.get().toInt() and 255; val a=pixels.get().toInt() and 255
+                // Filament translucent composition is premultiplied; Android's
+                // IntArray constructor expects straight ARGB.
+                fun straight(v:Int)=if(a==0) 0 else (v*255/a).coerceAtMost(255)
+                argb[i]=Color.argb(a,straight(r),straight(g),straight(b))
+            }
+            return Bitmap.createBitmap(argb,SIZE,SIZE,Bitmap.Config.ARGB_8888)
+        }
+        private fun releaseOwned() {
+            cleanup.asReversed().forEach { release -> runCatching { release() } }
+            cleanup.clear()
+        }
+        override fun close() {
+            active?.let { runCatching { scene.removeEntities(it.entities) } }
+            assets.values.forEach { runCatching { loader.destroyAsset(it) } }
+            assets.clear(); active=null
+            runCatching { engine.flushAndWait() }
+            releaseOwned()
+        }
+    }
+}

@@ -158,6 +158,10 @@ dependencies {
     // Pinned RootEncoder version compatible with Kotlin 1.9 and compileSdk 34.
     implementation("com.github.pedroSG94.RootEncoder:library:2.4.5")
 
+    // Local glTF / GLB rendering; native GPU lifecycle is isolated from the classic recorder.
+    implementation("com.google.android.filament:filament-android:1.56.0")
+    implementation("com.google.android.filament:gltfio-android:1.56.0")
+
     // Offline QR generation and scan; existing Android camera permission.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
