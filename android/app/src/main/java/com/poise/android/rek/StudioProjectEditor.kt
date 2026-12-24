@@ -47,14 +47,14 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     var sceneId by remember { mutableStateOf(status.studioSceneId ?: scenes.firstOrNull()?.id) }
     var selected by remember { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf(if (scenes.isEmpty()) "scenes" else "") }
-    var studioTransition by remember { mutableStateOf(LiveTransition.CUT) }
-    var studioDuration by remember { mutableStateOf(400f) }
     var error by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var pendingScene by remember { mutableStateOf<String?>(null) }
     var deleteScene by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val scene = scenes.firstOrNull { it.id == sceneId }
+    val studioTransition=scene?.transition ?: LiveTransition.CUT
+    val studioDuration=(scene?.transitionDuration ?: 400).toFloat()
     val layer = scene?.layers?.firstOrNull { it.id == selected }
     var stingerRevision by remember { mutableIntStateOf(0) }
     var webRevision by remember { mutableIntStateOf(0) }
@@ -203,7 +203,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         if(scene!=null) {
                             OutlinedTextField(scene.name,{v -> changeScene(scene.id){it.copy(name=v.take(80))}},label={Text(t("Nome da cena","Scene name"))},enabled=editable,singleLine=true,modifier=Modifier.fillMaxWidth())
                             SectionTitle(t("Transição ao aplicar","Transition on apply"))
-                            SelectBox(LiveTransition.values().map { it to if(it==LiveTransition.CUT)t("Corte","Cut") else it.name.replace('_',' ') },studioTransition,editable&&!status.scenePending){studioTransition=it}
+                            SelectBox(LiveTransition.values().map { it to if(it==LiveTransition.CUT)t("Corte","Cut") else it.name.replace('_',' ') },studioTransition,editable&&!status.scenePending){value->changeScene(scene.id){it.copy(transition=value)}}
                             if(studioTransition==LiveTransition.STINGER){
                                 Text(if(stingerReady)t("Stinger pronto","Stinger ready") else t("Importe um vídeo Stinger","Import a stinger video"),color=Rek.Sub,fontSize=12.sp)
                                 ActionButton(t("Importar vídeo Stinger","Import stinger video"),Modifier.fillMaxWidth(),enabled=editable&&!status.scenePending){
@@ -211,10 +211,10 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                     try{stingerPicker.launch(arrayOf("video/*"))}catch(_:Exception){importing=false;pendingScene=null}
                                 }
                                 if(stingerReady)ActionButton(t("Remover Stinger","Remove stinger"),Modifier.fillMaxWidth(),enabled=editable&&!status.scenePending){
-                                    LiveStingerAssets.studioRemove(context,scene.id);stingerRevision++
+                                    LiveStingerAssets.studioRemove(context,scene.id);stingerRevision++;changeScene(scene.id){it.copy(transition=LiveTransition.CUT)}
                                 }
                                 Text(t("Vídeo de tela cheia, sem áudio ou transparência, 0,3–3 s e até 20 MB.","Full-screen video, no audio or transparency, 0.3–3 s and up to 20 MB."),color=Rek.Sub,fontSize=12.sp)
-                            }else if(studioTransition!=LiveTransition.CUT)Level(t("Duração","Duration"),"${studioDuration.toInt()} ms",studioDuration,200f..1200f,enabled=editable&&!status.scenePending){studioDuration=it}
+                            }else if(studioTransition!=LiveTransition.CUT)Level(t("Duração","Duration"),"${studioDuration.toInt()} ms",studioDuration,200f..1200f,enabled=editable&&!status.scenePending){value->changeScene(scene.id){it.copy(transitionDuration=value.toInt())}}
                             ActionButton(t("Duplicar cena","Duplicate scene"),Modifier.fillMaxWidth(),enabled=editable) {
                                 val duplicate=scene.duplicate().copy(name=scene.name+" "+t("(cópia)","(copy)"))
                                 scenes=scenes+duplicate; sceneId=duplicate.id; selected=null
