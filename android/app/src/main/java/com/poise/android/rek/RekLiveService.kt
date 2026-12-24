@@ -114,6 +114,7 @@ class RekLiveService : Service() {
     private var acquiredProcessor: LiveVoiceProcessor? = null
     private val studioLock = Any()
     @Volatile private var studioWorker: Thread? = null
+    @Volatile private var studioAudio: StudioAudioBank? = null
     @Volatile private var sceneFilter: LiveSceneFilter? = null
     @Volatile private var sceneGl: GlInterface? = null
     private var sceneSerial = 0L
@@ -476,7 +477,7 @@ class RekLiveService : Service() {
                         }, { voice,game,call,cfg ->
                             isolated?.offerShell(voice,game,call,cfg.muted || cfg.voiceMuted,
                                 cfg.muted || cfg.gameMuted,cfg.muted || cfg.callMuted)
-                        })
+                        }, { count -> studioAudio?.samples(count) })
                         advancedAudio = sourceAudio
                         // The audio source now owns the shared shell and model.
                         acquiredShell = null
@@ -565,13 +566,13 @@ class RekLiveService : Service() {
                         val voice = checkNotNull(processor).direct(pcmBuffer)
                         isolated?.offerMic(voice,pcmBuffer.size/2,settings.muted || settings.voiceMuted)
                         LiveAudioMix.mono(pcmBuffer, voice,
-                            settings.voiceGain, settings.voiceMuted, settings.gain, settings.muted)
+                            settings.voiceGain, settings.voiceMuted, settings.gain, settings.muted, studioAudio?.samples(pcmBuffer.size/2))
                     } else {
                         val voice = if (audio == "mix") ring.take(pcmBuffer.size / 4) else null
                         isolated?.offerPlayback(voice,pcmBuffer,settings.muted || settings.voiceMuted,
                             settings.muted || settings.gameMuted)
                         LiveAudioMix.mix(pcmBuffer, voice, settings.voiceGain, settings.voiceMuted,
-                            settings.gameGain, settings.gameMuted, settings.gain, settings.muted)
+                            settings.gameGain, settings.gameMuted, settings.gain, settings.muted, studioAudio?.samples(pcmBuffer.size/4))
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastMeter >= 100) {
@@ -894,6 +895,7 @@ class RekLiveService : Service() {
         synchronized(studioLock) {
             studioWorker?.interrupt()
             studioWorker = null
+            studioAudio = null
         }
     }
 
@@ -919,12 +921,13 @@ class RekLiveService : Service() {
             try {
                 val scene = StudioProjects.load(this).firstOrNull { it.id==sceneId } ?: error("Scene missing")
                 StudioMediaRenderer(this,scene).use { renderer ->
-                    val started=android.os.SystemClock.elapsedRealtime()
+                    val tracks=StudioAudioDecode.prepare(this,scene)
+                    var started=android.os.SystemClock.elapsedRealtime()
                     val latch=java.util.concurrent.CountDownLatch(1)
                     var first=true
                     do {
                         if (studioWorker !== Thread.currentThread()) break
-                        val frame=renderer.render(w,h,android.os.SystemClock.elapsedRealtime()-started)
+                        val frame=renderer.render(w,h,if (first) 0L else android.os.SystemClock.elapsedRealtime()-started)
                         val firstFrame=first
                         val accepted=synchronized(studioLock) {
                             if (studioWorker!==Thread.currentThread()) { frame.recycle(); false }
@@ -945,6 +948,13 @@ class RekLiveService : Service() {
                             break
                         }
                         if (first && !latch.await(5,java.util.concurrent.TimeUnit.SECONDS)) { failed(); break }
+                        if (first) synchronized(studioLock) {
+                            if (studioWorker===Thread.currentThread()) {
+                                val now=android.os.SystemClock.elapsedRealtimeNanos()
+                                started=now/1_000_000L
+                                studioAudio=StudioAudioBank(tracks,now)
+                            }
+                        }
                         first=false
                         if (!renderer.animated) break
                         Thread.sleep(125L)
@@ -953,7 +963,7 @@ class RekLiveService : Service() {
             } catch (_: InterruptedException) {
                 // Scene switch / stream stop.
             } catch (_: Exception) {
-                if (studioWorker===Thread.currentThread()) failed()
+                if (studioWorker===Thread.currentThread()) { studioAudio=null; failed() }
             } finally {
                 synchronized(studioLock) { if (studioWorker===Thread.currentThread()) studioWorker=null }
             }

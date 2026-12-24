@@ -32,7 +32,8 @@ internal data class StudioRect(val x: Float = .2f, val y: Float = .2f, val w: Fl
 internal data class StudioLayer(val id: String = studioId(), val source: StudioSource,
     val name: String, val value: String = "", val mediaKind: StudioMediaKind? = null,
     val rect: StudioRect = StudioRect(), val opacity: Float = 100f,
-    val visible: Boolean = true, val locked: Boolean = false)
+    val visible: Boolean = true, val locked: Boolean = false,
+    val audioGain: Float = 1f, val audioMuted: Boolean = false)
 
 internal data class StudioScene(val id: String = studioId(), val name: String,
     val layers: List<StudioLayer> = emptyList()) {
@@ -69,7 +70,8 @@ internal object StudioProjects {
                         l.getString("name"),l.optString("value"),l.optString("mediaKind").takeIf { it.isNotEmpty() }?.let { StudioMediaKind.valueOf(it) },
                         StudioRect(r.getDouble(0).toFloat(),r.getDouble(1).toFloat(),r.getDouble(2).toFloat(),r.getDouble(3).toFloat()).sanitized(),
                         l.optDouble("opacity",100.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,100f) else 100f },
-                        l.optBoolean("visible",true),l.optBoolean("locked",false))
+                        l.optBoolean("visible",true),l.optBoolean("locked",false),
+                        l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false))
                 })
         }
     }
@@ -82,7 +84,8 @@ internal object StudioProjects {
                 ls.put(JSONObject().put("id",l.id).put("source",l.source.name).put("name",l.name)
                     .put("value",l.value).put("mediaKind",l.mediaKind?.name ?: "")
                     .put("rect",JSONArray().put(r.x.toDouble()).put(r.y.toDouble()).put(r.w.toDouble()).put(r.h.toDouble()))
-                    .put("opacity",l.opacity.toDouble()).put("visible",l.visible).put("locked",l.locked))
+                    .put("opacity",l.opacity.toDouble()).put("visible",l.visible).put("locked",l.locked)
+                    .put("audioGain",l.audioGain.toDouble()).put("audioMuted",l.audioMuted))
             }
             array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls))
         }

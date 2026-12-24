@@ -35,3 +35,6 @@ Recording now offers Classic (existing MicService unchanged) and Studio (the exi
 - Kick OAuth and authorized stream key, metadata/chat.
 - TikTok official live publishing eligibility/approval; manual RTMPS fallback for authorized accounts.
 - Facebook/Instagram evaluation. Never commit secrets or keys. Manual RTMP/RTMPS remains available and free.
+
+## Video-source audio (first integrated implementation)
+Video layers have their own persisted mute and gain. Applying a custom scene decodes local audio on its preparation worker into a bounded immutable PCM bank, sharing duplicate asset data; both standard (mic/normal playback) and Shizuku PCM mixers add media before master gain/mute/clipping. The first visible frame arms the shared scene clock, loops use video duration. No playback monitor or dedicated isolated media WAV is provided. Initial version downmixes to mono and uses a 24 million sample decode budget, with decoder/format/clock/sync/device tests needed. Scene apply can take time; no unlimited decoded RAM. Existing saved videos default to enabled audio. Physical codec compatibility and A/V sync remain release gates.

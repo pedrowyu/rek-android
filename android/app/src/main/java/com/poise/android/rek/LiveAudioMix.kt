@@ -38,7 +38,7 @@ internal object LiveAudioMix {
         data[index + 1] = (x shr 8).toByte()
     }
     fun mix(data: ByteArray, voice: FloatArray?, voiceGain: Float, voiceMuted: Boolean,
-            gameGain: Float, gameMuted: Boolean, masterGain: Float, masterMuted: Boolean): LiveMixLevels {
+            gameGain: Float, gameMuted: Boolean, masterGain: Float, masterMuted: Boolean, media: FloatArray? = null): LiveMixLevels {
         val vg = gain(voiceGain, voiceMuted)
         val gg = gain(gameGain, gameMuted)
         val mg = gain(masterGain, masterMuted)
@@ -50,7 +50,7 @@ internal object LiveAudioMix {
                 val pos = i * 4 + channel * 2
                 val game = pcmAt(data, pos) * gg
                 gp = maxOf(gp, abs(game))
-                val mix = (v + game) * mg
+                val mix = (v + game + (media?.getOrNull(i)?.takeIf { it.isFinite() } ?: 0f)) * mg
                 clip = clip || abs(mix) >= 1f
                 mp = maxOf(mp, abs(mix).coerceAtMost(1f))
                 write(data, pos, mix)
@@ -59,13 +59,13 @@ internal object LiveAudioMix {
         return LiveMixLevels(if (voice != null) db(vp) else null, db(gp), db(mp), clip)
     }
     fun mono(data: ByteArray, voice: FloatArray, voiceGain: Float, voiceMuted: Boolean,
-             masterGain: Float, masterMuted: Boolean): LiveMixLevels {
+             masterGain: Float, masterMuted: Boolean, media: FloatArray? = null): LiveMixLevels {
         val vg = gain(voiceGain, voiceMuted); val mg = gain(masterGain, masterMuted)
         var vp = 0f; var mp = 0f; var clip = false
         for (i in 0 until data.size / 2) {
             val v = (voice.getOrNull(i) ?: 0f).let { if (it.isFinite()) it else 0f } * vg
             vp = maxOf(vp, abs(v))
-            val mix = v * mg
+            val mix = (v + (media?.getOrNull(i)?.takeIf { it.isFinite() } ?: 0f)) * mg
             clip = clip || abs(mix) >= 1f
             mp = maxOf(mp, abs(mix).coerceAtMost(1f))
             write(data, i * 2, mix)

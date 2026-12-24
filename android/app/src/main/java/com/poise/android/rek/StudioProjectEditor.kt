@@ -190,7 +190,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         }
                         ActionButton(t("+ Texto","+ Text"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.TEXT) }
                         ActionButton(t("+ Código QR","+ QR code"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.QR) }
-                        Text(t("GIFs e vídeos em loop visual, sem áudio próprio. A importação pode depender do codec do aparelho.","GIFs and videos loop visually, without their own audio. Import depends on device codec support."),color=Rek.Sub,fontSize=12.sp)
+                        Text(t("GIFs e vídeos em loop. Vídeos com áudio usam o mixer quando a cena é aplicada. A importação depende do codec do aparelho.","GIFs and videos loop. Video audio enters the mixer when the scene is applied. Import depends on device codec support."),color=Rek.Sub,fontSize=12.sp)
                         ActionButton(t("Facecam, Web e avatares 2D","Facecam, Web and 2D avatars"),Modifier.fillMaxWidth(),enabled=!importing) { if(persist()) onLegacy() }
                     }
                     "layers" -> {
@@ -215,6 +215,15 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         Toggle(t("Visível","Visible"),null,layer.visible,editable) { v -> changeLayer{it.copy(visible=v)} }
                         Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
                         Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
+                        if(layer.mediaKind==StudioMediaKind.VIDEO) {
+                            SectionTitle(t("Áudio da mídia","Media audio"))
+                            Toggle(t("Silenciar vídeo","Mute video"),null,layer.audioMuted,editable&&!layer.locked) { v -> changeLayer{it.copy(audioMuted=v)} }
+                            Level(t("Volume do vídeo","Video volume"),"${(layer.audioGain*100).toInt()}%",layer.audioGain,0f..1.5f,
+                                enabled=editable&&!layer.locked&&!layer.audioMuted) { v -> changeLayer{it.copy(audioGain=v)} }
+                            Text(t("O áudio é mixado na saída master. Salve e aplique a cena para ouvir na saída gravada/transmitida.",
+                                "Audio is mixed into the master output. Save and apply the scene to hear it in the recording/broadcast."),
+                                color=Rek.Sub,fontSize=12.sp)
+                        }
                         Text(t("Toque para selecionar; arraste e use dois dedos para redimensionar na prévia.","Tap to select; drag and pinch to resize in the preview."),color=Rek.Sub,fontSize=12.sp)
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             ActionButton("↑",Modifier.weight(1f),enabled=editable&&!layer.locked) { changeScene(sceneId){it.move(layer.id,1)} }
