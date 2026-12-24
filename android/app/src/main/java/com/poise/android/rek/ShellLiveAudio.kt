@@ -39,7 +39,7 @@ internal object ShellLiveMix {
     private fun db(peak: Float) = if (peak > 0f) AudioMath.db(peak) else null
     fun mix(out: ByteArray, voice: FloatArray?, game: FloatArray?, call: FloatArray?,
         voiceGain: Float, voiceMute: Boolean, gameGain: Float, gameMute: Boolean,
-        callGain: Float, callMute: Boolean, masterGain: Float, masterMute: Boolean, media: FloatArray? = null): ShellMixLevels {
+        callGain: Float, callMute: Boolean, masterGain: Float, masterMute: Boolean, media: FloatArray? = null, mediaStereo: Boolean = false): ShellMixLevels {
         val vg = gain(voiceGain, voiceMute)
         val gg = gain(gameGain, gameMute)
         val cg = gain(callGain, callMute)
@@ -51,11 +51,11 @@ internal object ShellLiveMix {
             val g = sample(game, i) * gg
             val c = sample(call, i) * cg
             vp = maxOf(vp, abs(v)); gp = maxOf(gp, abs(g)); cp = maxOf(cp, abs(c))
-            val mixed = (v + g + c + sample(media,i)) * mg
-            clip = clip || abs(mixed) >= 1f
-            mp = maxOf(mp, abs(mixed).coerceAtMost(1f))
-            val pcm = (mixed.coerceIn(-1f, 32767f / 32768f) * 32768f).roundToInt()
             for (channel in 0..1) {
+                val mixed = (v + g + c + sample(media,if(mediaStereo)i*2+channel else i)) * mg
+                clip = clip || abs(mixed) >= 1f
+                mp = maxOf(mp, abs(mixed).coerceAtMost(1f))
+                val pcm = (mixed.coerceIn(-1f, 32767f / 32768f) * 32768f).roundToInt()
                 val pos = i * 4 + channel * 2
                 out[pos] = pcm.toByte(); out[pos + 1] = (pcm shr 8).toByte()
             }
@@ -71,7 +71,7 @@ internal class ShellLiveAudio(private val shell: IRekShell, val layout: ShellLiv
     private val processor: LiveVoiceProcessor?, private val settings: () -> LiveStatus,
     private val onLevels: (ShellMixLevels) -> Unit, private val onFailure: () -> Unit,
     private val onTracks: (FloatArray?,FloatArray?,FloatArray?,LiveStatus) -> Unit = { _,_,_,_ -> },
-    private val media: (Int) -> FloatArray? = { null }) : AudioSource() {
+    private val media: (Int) -> FloatArray? = { null }, private val mediaStereo: Boolean = false) : AudioSource() {
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val released = CountDownLatch(1)
@@ -142,7 +142,7 @@ internal class ShellLiveAudio(private val shell: IRekShell, val layout: ShellLiv
                     onTracks(voice,game,call,cfg)
                     val levels = ShellLiveMix.mix(out,voice,game,call,
                         cfg.voiceGain, cfg.voiceMuted, cfg.gameGain, cfg.gameMuted, cfg.callGain, cfg.callMuted,
-                        cfg.gain, cfg.muted, media(480))
+                        cfg.gain, cfg.muted, media(480),mediaStereo)
                     if (!running.get()) break
                     // 10 ms of real PCM per frame. Never send a burst to catch up after a stall.
                     getMicrophoneData.inputPCMData(Frame(out, 0, out.size, System.nanoTime() / 1000))
