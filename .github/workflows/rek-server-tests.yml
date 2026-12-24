@@ -1,0 +1,30 @@
+name: REK server tests
+on:
+  push:
+    paths:
+      - 'tools/kick-chat-relay/**'
+      - 'tools/rek-auth/**'
+      - '.github/workflows/rek-server-tests.yml'
+  pull_request:
+    paths:
+      - 'tools/kick-chat-relay/**'
+      - 'tools/rek-auth/**'
+      - '.github/workflows/rek-server-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check server syntax
+        run: |
+          node --check tools/rek-auth/server.mjs
+          node --check tools/kick-chat-relay/server.mjs
+      - name: Run Kick relay integration tests
+        run: node --test tools/kick-chat-relay/server.test.mjs
