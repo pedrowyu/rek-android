@@ -78,6 +78,20 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
         value = assetKey to image
     }
     val artwork = loaded?.takeIf { it.first == assetKey }?.second
+    var stingerRevision by remember { mutableIntStateOf(0) }
+    val stingerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val kind = importKind
+        if (uri == null || kind == null) { importing = false; importKind = null }
+        else scope.launch {
+            try {
+                withContext(Dispatchers.IO) { LiveStingerAssets.importVideo(context.applicationContext,kind,uri) }
+                stingerRevision++
+                importFailed = false
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { importFailed = true }
+            finally { importing = false; importKind = null }
+        }
+    }
     val editorEnabled = enabled && !importing
     var transition by remember(draft.kind) {
         mutableStateOf(LiveTransition.from(prefs.getString(draft.kind.name + "_transition", "CUT")))
@@ -85,6 +99,8 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
     var duration by remember(draft.kind) {
         mutableIntStateOf(prefs.getInt(draft.kind.name + "_duration", 400).coerceIn(200, 1500))
     }
+    val stingerReady = remember(draft.kind,stingerRevision) { LiveStingerAssets.exists(context,draft.kind) }
+    val transitionReady = transition != LiveTransition.STINGER || stingerReady
     fun saveTransition() {
         prefs.edit().putString(draft.kind.name + "_transition", transition.name)
             .putInt(draft.kind.name + "_duration", duration).apply()
@@ -157,16 +173,32 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
         }
         SectionTitle(t("Transição", "Transition"))
         SelectBox(LiveTransition.values().map { it to it.label(pt) }, transition, enabled) { transition = it }
-        if (transition != LiveTransition.CUT) {
+        if (transition == LiveTransition.STINGER) {
+            Text(if (stingerReady) t("Clipe importado para esta cena.","Clip imported for this scene.")
+                else t("Importe um vídeo de 0,3 a 3 segundos antes da live.","Import a 0.3–3 second video before going live."),
+                color = if (stingerReady) Rek.Green else Rek.Sub,fontSize = 12.sp)
+            ActionButton(if (importing) t("Importando…","Importing…") else t("Importar vídeo Stinger","Import stinger video"),
+                Modifier.fillMaxWidth(),enabled = editorEnabled && !status.busy) {
+                importKind = draft.kind; importing = true; importFailed = false
+                stingerPicker.launch("video/*")
+            }
+            if (stingerReady && !status.busy) ActionButton(t("Remover Stinger","Remove stinger"),Modifier.fillMaxWidth(),
+                enabled = editorEnabled) { LiveStingerAssets.remove(context,draft.kind); stingerRevision++ }
+            if (importFailed) Text(t("Não foi possível importar o vídeo. Use MP4/WebM compatível, até 20 MB.",
+                "Could not import video. Use a compatible MP4/WebM, up to 20 MB."),color = Rek.Amber,fontSize = 12.sp)
+            Text(t("Stinger de tela cheia, sem áudio ou transparência; duração original. Prepare-o antes da live.",
+                "Fullscreen stinger, no audio or transparency; original duration. Prepare before going live."),
+                color = Rek.Sub,fontSize = 12.sp)
+        } else if (transition != LiveTransition.CUT) {
             Level(t("Duração", "Duration"), duration.toString() + " ms", duration.toFloat(), 200f..1500f,
                 enabled = enabled, steps = 12) { duration = it.toInt() }
         }
         var saved by remember(draft, transition, duration) { mutableStateOf(false) }
         ActionButton(if (saved) t("Cena salva", "Scene saved") else t("Salvar cena", "Save scene"),
-            Modifier.fillMaxWidth(), enabled = editorEnabled && (!draft.imageEnabled || artwork != null)) { save(draft); saveTransition(); saved = true }
+            Modifier.fillMaxWidth(), enabled = editorEnabled && transitionReady && (!draft.imageEnabled || artwork != null)) { save(draft); saveTransition(); saved = true }
         if (status.phase == "live") {
             ActionButton(if (status.scenePending) t("Aplicando…", "Applying…") else t("Aplicar na transmissão", "Apply to broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = editorEnabled && !status.scenePending && (!draft.imageEnabled || artwork != null)) {
+                Modifier.fillMaxWidth(), primary = true, enabled = editorEnabled && transitionReady && !status.scenePending && (!draft.imageEnabled || artwork != null)) {
                 val scene = draft.sanitized()
                 save(scene)
                 saveTransition()

@@ -887,37 +887,67 @@ class RekLiveService : Service() {
             intent.getFloatExtra("sceneImageSize", 40f), intent.getFloatExtra("sceneImageOpacity", 100f)
         ).sanitized()
         val transition = LiveTransition.from(intent.getStringExtra("sceneTransition"))
-        val duration = transition.duration(intent.getIntExtra("sceneDuration", 400))
+        val requestedDuration = transition.duration(intent.getIntExtra("sceneDuration", 400))
         val id = generation
         val serial = ++sceneSerial
-        try {
-            val (w, h) = LiveSceneRenderer.textureSize(current.sceneWidth, current.sceneHeight)
-            val image = if (spec.imageEnabled) checkNotNull(LiveSceneAssets.load(this, spec.kind)) else null
-            val bitmap = try { LiveSceneRenderer.render(spec, w, h, image) } finally { image?.recycle() }
-            state.update { it.copy(scenePending = true, sceneIssue = false) }
-            if (duration > 0) sceneGl?.setForceRender(true, 20)
-            val accepted = filter.submit(bitmap, transition, duration) {
-                handler.post {
-                    if (!finishing && generation == id && sceneSerial == serial) {
-                        sceneGl?.setForceRender(true, 5)
-                        // Indicates GL composition, not remote playback confirmation.
-                        state.update { it.copy(scene = spec.kind.name, scenePending = false, sceneIssue = false) }
+        val (w,h) = LiveSceneRenderer.textureSize(current.sceneWidth,current.sceneHeight)
+        state.update { it.copy(scenePending = true,sceneIssue = false) }
+
+        fun failScene() {
+            if (!finishing && generation == id && sceneSerial == serial) {
+                sceneGl?.setForceRender(true,5)
+                state.update { it.copy(scenePending = false,sceneIssue = true) }
+            }
+        }
+        fun submit(bitmap: android.graphics.Bitmap,clip: LiveStingerClip?) {
+            if (finishing || generation != id || sceneSerial != serial || !state.value.scenePending) {
+                bitmap.recycle(); clip?.close(); return
+            }
+            val duration = clip?.durationMs ?: requestedDuration
+            try {
+                if (duration > 0) sceneGl?.setForceRender(true,20)
+                val accepted = filter.submit(bitmap,transition,duration,clip) {
+                    handler.post {
+                        if (!finishing && generation == id && sceneSerial == serial) {
+                            sceneGl?.setForceRender(true,5)
+                            state.update { it.copy(scene = spec.kind.name,scenePending = false,sceneIssue = false) }
+                        }
                     }
                 }
+                if (!accepted) failScene()
+                else handler.postDelayed({
+                    if (state.value.scenePending) failScene()
+                },3500L+duration)
+            } catch (_: Exception) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                clip?.close()
+                failScene()
             }
-            if (!accepted) {
-                sceneGl?.setForceRender(true, 5)
-                state.update { it.copy(scenePending = false, sceneIssue = true) }
-            } else handler.postDelayed({
-                if (!finishing && generation == id && sceneSerial == serial && state.value.scenePending) {
-                    sceneGl?.setForceRender(true, 5)
-                    state.update { it.copy(scenePending = false, sceneIssue = true) }
-                }
-            }, 3500L + duration)
-        } catch (_: Exception) {
-            sceneGl?.setForceRender(true, 5)
-            state.update { it.copy(scenePending = false, sceneIssue = true) }
         }
+        fun render(): android.graphics.Bitmap {
+            val image = if (spec.imageEnabled) checkNotNull(LiveSceneAssets.load(this,spec.kind)) else null
+            return try { LiveSceneRenderer.render(spec,w,h,image) } finally { image?.recycle() }
+        }
+        if (transition == LiveTransition.STINGER) {
+            // Decode only the bounded preprocessed frames, away from capture and GL threads.
+            Thread({
+                var clip: LiveStingerClip? = null
+                var bitmap: android.graphics.Bitmap? = null
+                try {
+                    val loaded = LiveStingerAssets.load(this,spec.kind,w,h)
+                    clip = loaded
+                    val rendered = render()
+                    bitmap = rendered
+                    if (!handler.post { submit(rendered,loaded) }) {
+                        rendered.recycle(); loaded.close()
+                    }
+                } catch (_: Exception) {
+                    bitmap?.recycle(); clip?.close()
+                    handler.post { failScene() }
+                }
+            },"REK stinger preparation").start()
+            handler.postDelayed({ if (state.value.scenePending) failScene() },15000L)
+        } else try { submit(render(),null) } catch (_: Exception) { failScene() }
     }
 
     private fun finish(error: String?) {

@@ -179,14 +179,19 @@ internal object LiveSceneRenderer {
 
 /** Transition choice belongs to the destination scene; duration is bounded. */
 internal enum class LiveTransition {
-    CUT, FADE, SWIPE, DIP;
+    CUT, FADE, SWIPE, DIP, STINGER;
     fun label(pt: Boolean) = when (this) {
         CUT -> if (pt) "Corte" else "Cut"
         FADE -> "Fade"
         SWIPE -> "Swipe"
         DIP -> if (pt) "Fade ao preto" else "Fade to black"
+        STINGER -> if (pt) "Stinger personalizado" else "Custom stinger"
     }
-    fun duration(ms: Int): Int = if (this == CUT) 0 else ms.coerceIn(200, 1500)
+    fun duration(ms: Int): Int = when(this) {
+        CUT -> 0
+        STINGER -> ms.coerceIn(300,3000)
+        else -> ms.coerceIn(200,1500)
+    }
     companion object {
         fun from(value: String?) = values().firstOrNull { it.name == value } ?: CUT
     }
@@ -196,10 +201,14 @@ internal enum class LiveTransition {
  * premultiplied alpha. Blend each full composition (gameplay + artwork), then
  * interpolate between them. No repeated bitmap allocations during an animation. */
 internal class LiveSceneFilter : BaseFilterRender() {
-    private data class Change(val bitmap: Bitmap, val transition: LiveTransition, val duration: Int, val applied: () -> Unit)
+    private data class Change(val bitmap: Bitmap, val transition: LiveTransition, val duration: Int,
+        val stinger: LiveStingerClip?,val applied: () -> Unit)
     private var pending: Change? = null
     private var closed = false
-    private val textures = IntArray(2)
+    private val textures = IntArray(3)
+    private var activeStinger: LiveStingerClip? = null
+    private var lastStingerFrame = -1
+    private var stingerUniform = -1
     private var program = 0
     private var oldIndex = 0
     private var newIndex = 0
@@ -222,10 +231,14 @@ internal class LiveSceneFilter : BaseFilterRender() {
         squareVertex.put(vertices).position(0)
     }
 
-    @Synchronized fun submit(bitmap: Bitmap, transition: LiveTransition, durationMs: Int, applied: () -> Unit): Boolean {
-        if (closed) { bitmap.recycle(); return false }
+    @Synchronized fun submit(bitmap: Bitmap, transition: LiveTransition, durationMs: Int,
+        stinger: LiveStingerClip? = null,applied: () -> Unit): Boolean {
+        if (closed || (transition == LiveTransition.STINGER && stinger == null)) {
+            bitmap.recycle(); stinger?.close(); return false
+        }
         pending?.bitmap?.recycle()
-        pending = Change(bitmap, transition, transition.duration(durationMs), applied)
+        pending?.stinger?.close()
+        pending = Change(bitmap, transition, transition.duration(durationMs), stinger,applied)
         return true
     }
 
@@ -241,6 +254,7 @@ internal class LiveSceneFilter : BaseFilterRender() {
             uniform sampler2D uBase;
             uniform sampler2D uOld;
             uniform sampler2D uNew;
+            uniform sampler2D uStinger;
             uniform float uProgress;
             uniform int uMode;
             varying vec2 vUv;
@@ -257,6 +271,7 @@ internal class LiveSceneFilter : BaseFilterRender() {
                 if (uMode == 1) result = mix(a, b, p);
                 else if (uMode == 2) result = mix(a, b, step(vUv.x, p));
                 else if (uMode == 3) result = p < 0.5 ? a * (1.0 - 2.0 * p) : b * (2.0 * p - 1.0);
+                else if (uMode == 4) result = texture2D(uStinger,artUv).rgb;
                 gl_FragColor = vec4(result, 1.0);
             }
         """.trimIndent()
@@ -269,7 +284,8 @@ internal class LiveSceneFilter : BaseFilterRender() {
         next = GLES20.glGetUniformLocation(program, "uNew")
         progressUniform = GLES20.glGetUniformLocation(program, "uProgress")
         modeUniform = GLES20.glGetUniformLocation(program, "uMode")
-        GLES20.glGenTextures(2, textures, 0)
+        stingerUniform = GLES20.glGetUniformLocation(program,"uStinger")
+        GLES20.glGenTextures(textures.size, textures, 0)
         val blank = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
         try { textures.indices.forEach { upload(it, blank) } } finally { blank.recycle() }
     }
@@ -291,12 +307,24 @@ internal class LiveSceneFilter : BaseFilterRender() {
             oldIndex = newIndex
             newIndex = 1 - oldIndex
             try { upload(newIndex, change.bitmap) } finally { change.bitmap.recycle() }
+            activeStinger?.close()
+            activeStinger = change.stinger
+            lastStingerFrame = -1
             mode = change.transition
             duration = change.duration
             started = SystemClock.elapsedRealtime()
             applied = change.applied
         }
         val progress = if (duration == 0) 1f else ((SystemClock.elapsedRealtime() - started).toFloat() / duration).coerceIn(0f, 1f)
+        activeStinger?.let { clip ->
+            if (progress < 1f) {
+                val index = LiveStingerTiming.index(progress,clip.frames.size)
+                if (index != lastStingerFrame) {
+                    upload(2,clip.frames[index])
+                    lastStingerFrame = index
+                }
+            }
+        }
         GLES20.glUseProgram(program)
         squareVertex.position(0)
         GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 16, squareVertex)
@@ -313,9 +341,13 @@ internal class LiveSceneFilter : BaseFilterRender() {
         GLES20.glUniform1i(next, 1)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[newIndex])
+        GLES20.glUniform1i(stingerUniform,2)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,textures[2])
         GLES20.glUniform1f(progressUniform, progress)
         GLES20.glUniform1i(modeUniform, if (progress >= 1f) 0 else mode.ordinal)
         if (progress >= 1f) {
+            activeStinger?.close(); activeStinger = null
             afterDraw = applied
             applied = null
             duration = 0
@@ -331,6 +363,8 @@ internal class LiveSceneFilter : BaseFilterRender() {
     @Synchronized fun closePending() {
         closed = true
         pending?.bitmap?.recycle()
+        pending?.stinger?.close()
+        activeStinger?.close(); activeStinger = null
         pending = null
         applied = null
         afterDraw = null
@@ -338,7 +372,7 @@ internal class LiveSceneFilter : BaseFilterRender() {
 
     @Synchronized override fun release() {
         closePending()
-        GLES20.glDeleteTextures(2, textures, 0)
+        GLES20.glDeleteTextures(textures.size, textures, 0)
         GLES20.glDeleteProgram(program)
         program = 0
     }
