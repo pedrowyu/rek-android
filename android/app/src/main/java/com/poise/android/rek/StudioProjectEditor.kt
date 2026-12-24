@@ -56,6 +56,9 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     val scope = rememberCoroutineScope()
     val scene = scenes.firstOrNull { it.id == sceneId }
     val layer = scene?.layers?.firstOrNull { it.id == selected }
+    var stingerRevision by remember { mutableIntStateOf(0) }
+    val stingerReady=remember(sceneId,stingerRevision){sceneId?.let{LiveStingerAssets.studioExists(context,it)}?:false}
+    val transitionReady=studioTransition!=LiveTransition.STINGER||stingerReady
     val navigationEnabled = !importing && !sourceImporting
     val editable = enabled && initial.isSuccess && navigationEnabled
     fun ensureScene(): String {
@@ -105,6 +108,18 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             } catch(e: CancellationException) { throw e }
             catch (_: Exception) { error=if(isModel) t("Modelo incompatível. Use GLB, VRM ou glTF 2.0 autocontido, até 48 MB.","Unsupported model. Use a self-contained GLB, VRM or glTF 2.0 file, up to 48 MB.") else t("Mídia incompatível ou muito grande. Use foto, GIF ou vídeo local.","Unsupported or oversized media. Choose a local photo, GIF or video.") }
             finally { importing=false; pendingScene=null }
+        }
+    }
+    val stingerPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target=pendingScene
+        if(uri==null||target==null){importing=false;pendingScene=null}
+        else scope.launch {
+            try {
+                withContext(Dispatchers.IO){LiveStingerAssets.importStudioVideo(context.applicationContext,target,uri)}
+                stingerRevision++;error=null
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){error=t("Stinger incompatível. Use vídeo de 0,3 a 3 segundos e até 20 MB.","Unsupported stinger. Use a 0.3 to 3 second video up to 20 MB.")}
+            finally{importing=false;pendingScene=null}
         }
     }
     val rawW = status.sceneWidth.takeIf { it > 0 } ?: 1280
@@ -187,9 +202,18 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         if(scene!=null) {
                             OutlinedTextField(scene.name,{v -> changeScene(scene.id){it.copy(name=v.take(80))}},label={Text(t("Nome da cena","Scene name"))},enabled=editable,singleLine=true,modifier=Modifier.fillMaxWidth())
                             SectionTitle(t("Transição ao aplicar","Transition on apply"))
-                            SelectBox(LiveTransition.values().filter { it != LiveTransition.STINGER }.map { it to if(it==LiveTransition.CUT)t("Corte","Cut") else it.name.replace('_',' ') },studioTransition,editable&&!status.scenePending){studioTransition=it}
-                            if(studioTransition!=LiveTransition.CUT) Level(t("Duração","Duration"),"${studioDuration.toInt()} ms",studioDuration,200f..1200f,enabled=editable&&!status.scenePending){studioDuration=it}
-                            Text(t("Vale para a próxima aplicação desta cena. Stinger personalizado ainda não disponível.","Applies to the next scene switch. Custom stinger is not available yet."),color=Rek.Sub,fontSize=12.sp)
+                            SelectBox(LiveTransition.values().map { it to if(it==LiveTransition.CUT)t("Corte","Cut") else it.name.replace('_',' ') },studioTransition,editable&&!status.scenePending){studioTransition=it}
+                            if(studioTransition==LiveTransition.STINGER){
+                                Text(if(stingerReady)t("Stinger pronto","Stinger ready") else t("Importe um vídeo Stinger","Import a stinger video"),color=Rek.Sub,fontSize=12.sp)
+                                ActionButton(t("Importar vídeo Stinger","Import stinger video"),Modifier.fillMaxWidth(),enabled=editable&&!status.scenePending){
+                                    pendingScene=scene.id;importing=true
+                                    try{stingerPicker.launch(arrayOf("video/*"))}catch(_:Exception){importing=false;pendingScene=null}
+                                }
+                                if(stingerReady)ActionButton(t("Remover Stinger","Remove stinger"),Modifier.fillMaxWidth(),enabled=editable&&!status.scenePending){
+                                    LiveStingerAssets.studioRemove(context,scene.id);stingerRevision++
+                                }
+                                Text(t("Vídeo de tela cheia, sem áudio ou transparência, 0,3–3 s e até 20 MB.","Full-screen video, no audio or transparency, 0.3–3 s and up to 20 MB."),color=Rek.Sub,fontSize=12.sp)
+                            }else if(studioTransition!=LiveTransition.CUT)Level(t("Duração","Duration"),"${studioDuration.toInt()} ms",studioDuration,200f..1200f,enabled=editable&&!status.scenePending){studioDuration=it}
                             ActionButton(t("Duplicar cena","Duplicate scene"),Modifier.fillMaxWidth(),enabled=editable) {
                                 val duplicate=scene.duplicate().copy(name=scene.name+" "+t("(cópia)","(copy)"))
                                 scenes=scenes+duplicate; sceneId=duplicate.id; selected=null
@@ -351,7 +375,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 }
             }
             error?.let { Text(it,color=Rek.Amber,fontSize=12.sp,modifier=Modifier.padding(8.dp)) }
-            if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else if (status.offline) t("Aplicar cena na gravação","Apply scene to recording") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending) {
+            if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else if (status.offline) t("Aplicar cena na gravação","Apply scene to recording") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending&&transitionReady) {
                 if(persist()) context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.STUDIO_SCENE).putExtra("studioSceneId",scene.id).putExtra("sceneTransition",studioTransition.name).putExtra("sceneDuration",studioDuration.toInt()))
             }
             if(status.sceneIssue) Text(t("Não foi possível renderizar a cena.","Scene rendering failed."),color=Rek.Amber,fontSize=12.sp)
