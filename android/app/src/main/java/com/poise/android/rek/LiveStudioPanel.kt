@@ -24,37 +24,83 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false)
 
+/** In-memory workspace: switching tabs must not discard an in-progress live setup.
+ * Stream credentials stay in memory only; audio defaults are saved separately by RekActivity.
+ */
+internal class LiveStudioDraft(initialModel: String = "Off") {
+    val profile = mutableStateOf(LiveProfile.CUSTOM)
+    val endpoint = mutableStateOf("")
+    val key = mutableStateOf("")
+    val audio = mutableStateOf("mix")
+    val model = mutableStateOf(initialModel.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off")
+    val shellRequested = mutableStateOf(false)
+    val resolution = mutableIntStateOf(720)
+    val bitrate = mutableIntStateOf(4)
+    val localCopy = mutableStateOf(false)
+    val isolatedTracks = mutableStateOf(false)
+    val avatarEnabled = mutableStateOf(false)
+    val avatarConfig = mutableStateOf(LiveAvatarConfig())
+    val avatarAssetsReady = mutableStateOf(false)
+    val avatarImporting = mutableStateOf(false)
+    val remotePeer = mutableStateOf<String?>(null)
+    val remotePlacement = mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f))
+    val programPeer = mutableStateOf<String?>(null)
+    val chatEnabled = mutableStateOf(false)
+    val chatPlatform = mutableStateOf("youtube")
+    val twitchLogin = mutableStateOf("")
+    val remoteControls = mutableStateOf(false)
+    val chatVideo = mutableStateOf("")
+    val chatKey = mutableStateOf("")
+    val cameraEnabled = mutableStateOf(false)
+    val cameraConfig = mutableStateOf(LiveCameraConfig())
+    val browserEnabled = mutableStateOf(false)
+    val browserUrl = mutableStateOf("")
+    val browserPlacement = mutableStateOf(LiveLayerPlacement())
+    val micPriority = mutableStateOf("SOLO")
+    val micSource = mutableStateOf("MIC")
+    val micGain = mutableStateOf(12f)
+    val micAgc = mutableStateOf(true)
+    val micGate = mutableStateOf("STANDARD")
+    val micDenoise = mutableStateOf(100f)
+    val voiceMix = mutableStateOf(1f)
+    val callMix = mutableStateOf(.65f)
+    val gameMix = mutableStateOf(.65f)
+    val masterMix = mutableStateOf(1f)
+}
+
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
-    onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), onStop: () -> Unit) {
+    onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), draft: LiveStudioDraft? = null, onStop: () -> Unit) {
+    val localDraft = remember { LiveStudioDraft(initialModel) }
+    val activeDraft = draft ?: localDraft
     val state by RekLiveService.state.collectAsState()
-    var profile by remember { mutableStateOf(LiveProfile.CUSTOM) }
-    var endpoint by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    var audio by remember { mutableStateOf("mix") }
-    var model by remember { mutableStateOf(initialModel.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off") }
+    var profile by activeDraft.profile
+    var endpoint by activeDraft.endpoint
+    var key by activeDraft.key
+    var audio by activeDraft.audio
+    var model by activeDraft.model
     val shellStatus by ShizukuBridge.status.collectAsState()
-    var shellRequested by remember { mutableStateOf(false) }
+    var shellRequested by activeDraft.shellRequested
     val shellSelected = shellRequested && audio != "mic" && Build.VERSION.SDK_INT >= 34
     val shellReady = !shellSelected || shellStatus == ShizukuBridge.Status.READY
-    var resolution by remember { mutableIntStateOf(720) }
-    var bitrate by remember { mutableIntStateOf(4) }
-    var localCopy by remember { mutableStateOf(false) }
-    var isolatedTracks by remember { mutableStateOf(false) }
-    var avatarEnabled by remember { mutableStateOf(false) }
-    var avatarConfig by remember { mutableStateOf(LiveAvatarConfig()) }
-    var avatarAssetsReady by remember { mutableStateOf(false) }
-    var avatarImporting by remember { mutableStateOf(false) }
+    var resolution by activeDraft.resolution
+    var bitrate by activeDraft.bitrate
+    var localCopy by activeDraft.localCopy
+    var isolatedTracks by activeDraft.isolatedTracks
+    var avatarEnabled by activeDraft.avatarEnabled
+    var avatarConfig by activeDraft.avatarConfig
+    var avatarAssetsReady by activeDraft.avatarAssetsReady
+    var avatarImporting by activeDraft.avatarImporting
     val avatarReady = !avatarImporting && (!avatarEnabled || avatarAssetsReady)
-    var remotePeer by remember { mutableStateOf<String?>(null) }
-    var remotePlacement by remember { mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f)) }
-    var programPeer by remember { mutableStateOf<String?>(null) }
-    var chatEnabled by remember { mutableStateOf(false) }
-    var chatPlatform by remember { mutableStateOf("youtube") }
-    var twitchLogin by remember { mutableStateOf("") }
-    var remoteControls by remember { mutableStateOf(false) }
-    var chatVideo by remember { mutableStateOf("") }
-    var chatKey by remember { mutableStateOf("") }
+    var remotePeer by activeDraft.remotePeer
+    var remotePlacement by activeDraft.remotePlacement
+    var programPeer by activeDraft.programPeer
+    var chatEnabled by activeDraft.chatEnabled
+    var chatPlatform by activeDraft.chatPlatform
+    var twitchLogin by activeDraft.twitchLogin
+    var remoteControls by activeDraft.remoteControls
+    var chatVideo by activeDraft.chatVideo
+    var chatKey by activeDraft.chatKey
     val chatConfig: LiveChatConfig? = if (chatEnabled && programPeer != null) {
         if (chatPlatform == "twitch") TwitchChatConfig.parse(chatVideo,twitchLogin,chatKey)
         else YouTubeChatConfig.parse(chatVideo,chatKey)
@@ -62,11 +108,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     val chatReady = !chatEnabled || chatConfig != null
     val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
         (programPeer == null || remotePeers.any { it.id == programPeer })
-    var cameraEnabled by remember { mutableStateOf(false) }
-    var cameraConfig by remember { mutableStateOf(LiveCameraConfig()) }
-    var browserEnabled by remember { mutableStateOf(false) }
-    var browserUrl by remember { mutableStateOf("") }
-    var browserPlacement by remember { mutableStateOf(LiveLayerPlacement()) }
+    var cameraEnabled by activeDraft.cameraEnabled
+    var cameraConfig by activeDraft.cameraConfig
+    var browserEnabled by activeDraft.browserEnabled
+    var browserUrl by activeDraft.browserUrl
+    var browserPlacement by activeDraft.browserPlacement
     val browserConfig = remember(browserEnabled, browserUrl, browserPlacement) {
         if (browserEnabled) LiveBrowserConfig.parse(browserUrl, browserPlacement.x, browserPlacement.y,
             browserPlacement.size, browserPlacement.keyGreen, browserPlacement.opacity) else null
@@ -182,13 +228,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         ActionButton(t("Autorizar Shizuku", "Authorize Shizuku"), Modifier.fillMaxWidth()) { ShizukuBridge.requestPermission() }
                 }
             }
-            if (audio != "device") {
-                SectionTitle(t("Redução de ruído (IA)", "Noise reduction (AI)"))
-                Segmented(listOf("Off" to t("Desligada", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"),
-                    model, !busy && !recording) { model = it }
-                Text(t("Ganho, AGC e gate vêm dos ajustes do microfone.", "Gain, AGC and gate come from microphone settings."),
-                    color = Rek.Sub, fontSize = 12.sp)
-            }
+            LiveAudioSetup(activeDraft, audio, shellSelected, !busy && !recording, t)
             Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
             Toggle(t("Salvar faixas independentes","Save isolated tracks"),
                 t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
@@ -298,5 +338,39 @@ private fun LiveChannel(label: String, peak: Float?, gain: Float, muted: Boolean
         Level(t("Volume", "Volume"), (gain * 100).toInt().toString() + "%", gain, 0f..1.5f, onChange = onGain)
         ActionButton(if (muted) t("Ativar canal", "Unmute channel") else t("Mutar canal", "Mute channel"),
             Modifier.fillMaxWidth(), primary = muted, onClick = onMute)
+    }
+}
+
+/** Only controls supported by the real live audio pipeline. No recording service mutations. */
+@Composable
+private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, enabled: Boolean, t: (String,String) -> String) {
+    fun pct(v: Float) = "${(v * 100).toInt()}%"
+    if (audio != "device") {
+        Drawer("live-mic", t("Microfone da live", "Live microphone"), d.micPriority.value + " · " + d.model.value) {
+            SectionTitle(t("Prioridade do microfone", "Microphone priority"))
+            Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), d.micPriority.value, enabled) { d.micPriority.value = it }
+            Text(t("Solo prioriza sua voz; Call prioriza o microfone da chamada quando a rota permite.",
+                "Solo prioritizes your voice; Call prioritizes the call microphone where supported."), color = Rek.Sub, fontSize = 12.sp)
+            SectionTitle(t("Fonte do microfone", "Microphone source"))
+            SelectBox(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão","Default"), "VOICE_RECOGNITION" to "VR",
+                "UNPROCESSED" to "RAW", "CAMCORDER" to "CAM", "VOICE_COMMUNICATION" to "CALL"), d.micSource.value, enabled) { d.micSource.value = it }
+            Level(t("Sensibilidade do mic","Mic sensitivity"), "+${d.micGain.value.toInt()} dB", d.micGain.value, 0f..30f, enabled) { d.micGain.value = it }
+            Toggle(t("Ganho automático", "Automatic gain"), t("Equilibra a intensidade da fala.", "Balances speech levels."), d.micAgc.value, enabled) { d.micAgc.value = it }
+            SectionTitle(t("Redução de ruído (IA)", "Noise reduction (AI)"))
+            Segmented(listOf("Off" to t("Desligada", "Off"), "DF3" to "DeepFilter", "GTCRN" to "GTCRN"), d.model.value, enabled) { d.model.value = it }
+            if (d.model.value != "Off") Level(t("Força da redução","Reduction strength"), pct(d.micDenoise.value / 100f), d.micDenoise.value, 0f..100f, enabled) { d.micDenoise.value = it }
+            SectionTitle(t("Gate de ruído","Noise gate"))
+            Segmented(listOf("OFF" to t("Desligado","Off"), "LIGHT" to t("Leve","Light"), "STANDARD" to t("Padrão","Standard"), "STRONG" to t("Forte","Strong")), d.micGate.value, enabled) { d.micGate.value = it }
+        }
+    }
+    Drawer("live-volumes", t("Volumes da live","Live volumes"), t("Mixer independente da gravação","Independent recording and live mixers")) {
+        if (audio != "device") Level(t("Sua voz","Your voice"), pct(d.voiceMix.value), d.voiceMix.value, 0f..1.5f, enabled) { d.voiceMix.value = it }
+        if (audio != "mic") {
+            Level(t("Jogo / mídia","Game / media"), pct(d.gameMix.value), d.gameMix.value, 0f..1.5f, enabled) { d.gameMix.value = it }
+            if (shell) Level(t("Call (quando separada)","Call (when split)"), pct(d.callMix.value), d.callMix.value, 0f..1.5f, enabled) { d.callMix.value = it }
+        }
+        Level(t("Volume geral da live","Live master volume"), pct(d.masterMix.value), d.masterMix.value, 0f..1.5f, enabled) { d.masterMix.value = it }
+        Text(t("Esses valores são usados ao iniciar a live. O mixer da gravação permanece separado.",
+            "These values are used at broadcast start. Recording mixer settings remain separate."), color = Rek.Sub, fontSize = 12.sp)
     }
 }
