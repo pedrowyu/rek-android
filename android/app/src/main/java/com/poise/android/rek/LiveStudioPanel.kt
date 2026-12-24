@@ -2,6 +2,9 @@ package com.poise.android.rek
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -217,7 +220,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 if (state.localCopy && !offline) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
                 when (page) {
                     "overview" -> {
-                        LiveCanvasPreview(canvasSize, t, state.scene)
+                        LiveCanvasPreview(canvasSize, t, state.scene, active = true)
                         LiveWorkspaceMenu(t, true, false, onPage, offline)
                     }
                     "scenes", "sources", "layers" -> Unit
@@ -334,7 +337,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     SectionTitle(t("Fonte de áudio", "Audio source"))
                     Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
                         "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
-                    if (audio != "mic") {
+                    if (audio == "none") Text(t("O áudio está desativado na gravação clássica. Escolha uma fonte de áudio para iniciar o Studio.","Audio is disabled in Classic. Choose an audio source to start Studio."),color=Rek.Amber,fontSize=12.sp)
+                    if (audio != "mic" && audio != "none") {
                         Toggle(t("Incluir áudio de calls (Shizuku)", "Include call audio (Shizuku)"),
                             t("Android 14+. Capture só com autorização dos participantes. A separação depende do dispositivo.",
                                 "Android 14+. Capture only with participants' consent. Separation depends on the device."),
@@ -346,7 +350,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                                 ActionButton(t("Autorizar Shizuku", "Authorize Shizuku"), Modifier.fillMaxWidth()) { ShizukuBridge.requestPermission() }
                         }
                     }
-                    LiveAudioSetup(activeDraft, audio, shellSelected, !busy && !recording, t)
+                    if(audio != "none") LiveAudioSetup(activeDraft, audio, shellSelected, !busy && !recording, t, offline)
                     Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado.",
                         "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel."), color = Rek.Sub, fontSize = 12.sp)
                 }
@@ -390,14 +394,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
             if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else if (offline) t("Iniciar gravação Studio","Start Studio recording") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
+                Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && audio != "none" && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
         }
     }
     if (editorOpen && (!state.busy || state.phase == "live")) {
         LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
             initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent, onChatSetup = { onPage("chat") })
     }
-    if (confirm && (offline || dest != null) && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
+    if (confirm && (offline || dest != null) && audio != "none" && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text((if (offline) t("Sua tela e áudio serão gravados em MP4 no aparelho, sem conexão RTMP","Your screen and audio will be recorded to local MP4, without RTMP") else t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest?.host.orEmpty()) +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
@@ -465,10 +469,10 @@ private fun LiveChannel(label: String, peak: Float?, gain: Float, muted: Boolean
 
 /** Only controls supported by the real live audio pipeline. No recording service mutations. */
 @Composable
-private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, enabled: Boolean, t: (String,String) -> String) {
+private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, enabled: Boolean, t: (String,String) -> String, offline: Boolean = false) {
     fun pct(v: Float) = "${(v * 100).toInt()}%"
     if (audio != "device") {
-        Drawer("live-mic", t("Microfone da live", "Live microphone"), d.micPriority.value + " · " + d.model.value) {
+        Drawer("live-mic", if(offline) t("Microfone da gravação","Recording microphone") else t("Microfone da live", "Live microphone"), d.micPriority.value + " · " + d.model.value) {
             SectionTitle(t("Prioridade do microfone", "Microphone priority"))
             Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), d.micPriority.value, enabled) { d.micPriority.value = it }
             Text(t("Solo: rota normal. Call: solicita o microfone interno em rotas compatíveis para preservar a call. O Android pode recusar o compartilhamento.",
@@ -487,7 +491,7 @@ private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, en
             Segmented(listOf("OFF" to t("Desligado","Off"), "LIGHT" to t("Leve","Light"), "STANDARD" to t("Padrão","Standard"), "STRONG" to t("Forte","Strong")), d.micGate.value, enabled) { d.micGate.value = it }
         }
     }
-    Drawer("live-volumes", t("Volumes da live","Live volumes"), t("Independentes da gravação","Independent from recording")) {
+    Drawer("live-volumes", if(offline) t("Volumes da gravação","Recording volumes") else t("Volumes da live","Live volumes"), if(offline) t("Compartilhados com a gravação clássica","Shared with Classic recording") else t("Independentes da gravação","Independent from recording")) {
         if (audio != "mic") LiveVolumeModeSelector(d.controlMode.value, enabled, t) { d.controlMode.value = it }
         if (audio == "mic" || d.controlMode.value != "BASIC") {
         if (audio != "device") Level(t("Sua voz","Your voice"), pct(d.voiceMix.value), d.voiceMix.value, 0f..1.5f, enabled) { d.voiceMix.value = it }
@@ -495,9 +499,9 @@ private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, en
             Level(t("Jogo / mídia","Game / media"), pct(d.gameMix.value), d.gameMix.value, 0f..1.5f, enabled) { d.gameMix.value = it }
             if (shell) Level(t("Call (quando separada)","Call (when split)"), pct(d.callMix.value), d.callMix.value, 0f..1.5f, enabled) { d.callMix.value = it }
         }
-        Level(t("Volume geral da live","Live master volume"), pct(d.masterMix.value), d.masterMix.value, 0f..1.5f, enabled) { d.masterMix.value = it }
+        Level(if(offline) t("Volume geral da gravação","Recording master volume") else t("Volume geral da live","Live master volume"), pct(d.masterMix.value), d.masterMix.value, 0f..1.5f, enabled) { d.masterMix.value = it }
         }
-        Text(t("Esses valores são usados ao iniciar a live. O mixer da gravação permanece separado.",
+        Text(if(offline) t("Os ajustes de áudio valem para os dois modos de gravação.","Audio settings apply to both recording modes.") else t("Esses valores são usados ao iniciar a live. O mixer da gravação permanece separado.",
             "These values are used at broadcast start. Recording mixer settings remain separate."), color = Rek.Sub, fontSize = 12.sp)
     }
 }
@@ -518,22 +522,29 @@ private fun LiveVolumeModeSelector(mode: String, enabled: Boolean, t: (String,St
         "Without a separate call track, game and call follow media together."), color = Rek.Sub, fontSize = 12.sp)
 }
 
-/** Overview is a framing diagram, not a camera preview or an active screen capture. */
+/** Show real program frames during a consented capture; idle is a framing guide. */
 @Composable
-private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String, scene: String? = null) {
+private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String, scene: String? = null, active: Boolean = false) {
+    val frame by StudioProgramPreview.state.collectAsState()
+    DisposableEffect(active) {
+        if(active) StudioProgramPreview.subscribe()
+        onDispose { if(active) StudioProgramPreview.unsubscribe() }
+    }
+    val image = frame.takeIf { active }
     val ratio = size.first.toFloat() / size.second.coerceAtLeast(1)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.widthIn(max = if (ratio < 1f) 176.dp else 520.dp).fillMaxWidth().aspectRatio(ratio)
             .clip(RoundedCornerShape(14.dp)).background(Rek.Black)
             .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if(image != null) Image(image.asImageBitmap(),contentDescription=t("Saída ao vivo","Live program output"),modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(if (scene == null) t("Captura de tela","Screen capture") else LiveSceneKind.from(scene).label(t("pt","en") == "pt"),
                     fontWeight = FontWeight.Bold, color = Rek.Text, fontSize = 15.sp, textAlign = TextAlign.Center)
                 Text(if (ratio < 1f) "9:16 / " + size.first + " × " + size.second else size.first.toString() + " × " + size.second,
                     color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
-        Text(t("Guia de enquadramento · sem imagem ao vivo","Framing guide · not live video"), color = Rek.Sub, fontSize = 11.sp)
+        Text(if(image != null) t("Saída ao vivo · pode aparecer na própria captura","Live program · may appear in the capture") else if(active) t("Aguardando imagem da captura…","Waiting for capture frames…") else t("Inicie a captura para ver a imagem ao vivo","Start capture to see live video"), color = Rek.Sub, fontSize = 11.sp)
     }
 }
 
