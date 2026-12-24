@@ -26,5 +26,5 @@ jobs:
         run: |
           node --check tools/rek-auth/server.mjs
           node --check tools/kick-chat-relay/server.mjs
-      - name: Run Kick relay integration tests
-        run: node --test tools/kick-chat-relay/server.test.mjs
+      - name: Run OAuth and Kick integration tests
+        run: node --test tools/rek-auth/server.test.mjs tools/kick-chat-relay/server.test.mjs
