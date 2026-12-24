@@ -233,7 +233,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             camera.setProjection(Camera.Projection.ORTHO,-extent,extent,-extent,extent,radius*.02,radius*12)
             // Screen-space MToon outline width is a fraction of frame height;
             // the outline vertex shader reads the ortho height from here.
-            view.setMaterialGlobal(0,(extent*2).toFloat(),0f,0f,0f)
+            view.setMaterialGlobal(0,floatArrayOf((extent*2).toFloat(),0f,0f,0f))
             // Camera orbit relative to face displacement, not skeletal or expression tracking.
             camera.lookAt(center[0]+sin(angle)*cos(pitch)*distance,center[1]+sin(pitch)*distance,center[2]+cos(angle)*cos(pitch)*distance,
                 center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),sin(roll),cos(roll),0.0)

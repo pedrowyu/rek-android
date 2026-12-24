@@ -177,7 +177,7 @@ Alto/incerto — conferir primeiro se o Actions quebrar:
   `maskThreshold`, `flipUV`, `require`, `build(engine)` como job-system provider.
   (Evitei `variantFilter`/`useLegacyMorphing`: podem ser mais novos que 1.56.)
 - `Texture.Builder` (`width/height/levels/sampler/format/build`),
-  `Texture.InternalFormat.{SRGB8_ALPHA8,RGBA8}`, `Texture.Sampler.SAMPLER_2D`,
+  `Texture.InternalFormat.{SRGB8_A8,RGBA8}`, `Texture.Sampler.SAMPLER_2D`,
   `PixelBufferDescriptor(buffer, Format.RGBA, Type.UBYTE)` de 3 args,
   `setImage`, `generateMipmaps`.
 - `TextureSampler(min, mag, wrapS, wrapT, wrapR)` e enums
@@ -185,7 +185,7 @@ Alto/incerto — conferir primeiro se o Actions quebrar:
 - `MaterialInstance.setParameter` overloads float3/float4 e
   `(String, Texture, TextureSampler)`.
 - `Engine.destroyMaterial/destroyMaterialInstance/destroyTexture`.
-- `View.setMaterialGlobal(0, x, y, z, w)`.
+- `View.setMaterialGlobal(0, floatArrayOf(x, y, z, w))`.
 
 Shader (filamat valida na compilação do material, em runtime):
 - Assinatura exata de `surfaceShading` e acesso a `materialParams.*` dentro

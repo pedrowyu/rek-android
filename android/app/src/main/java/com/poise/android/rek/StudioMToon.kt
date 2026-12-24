@@ -651,7 +651,7 @@ internal class StudioMToonTextures(
             val filamentTexture = Texture.Builder()
                 .width(width).height(height).levels(levels)
                 .sampler(Texture.Sampler.SAMPLER_2D)
-                .format(if (srgb) Texture.InternalFormat.SRGB8_ALPHA8 else Texture.InternalFormat.RGBA8)
+                .format(if (srgb) Texture.InternalFormat.SRGB8_A8 else Texture.InternalFormat.RGBA8)
                 .build(engine)
             // Rows are uploaded top-first and the material uses flipUV(false),
             // so glTF UV (0,0) = top-left of the image, as authored.
