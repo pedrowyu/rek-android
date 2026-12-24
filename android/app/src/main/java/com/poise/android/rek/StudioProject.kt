@@ -60,7 +60,8 @@ internal data class StudioLayer(val id: String = studioId(), val source: StudioS
     val modelTracking: Boolean = false, val modelMotionStrength: Float = .7f, val chatLines: Int = 5, val chatStyle: StudioChatStyle = StudioChatStyle(), val vrm: StudioVrmSettings = StudioVrmSettings())
 
 internal data class StudioScene(val id: String = studioId(), val name: String,
-    val layers: List<StudioLayer> = emptyList(), val unified: Boolean = true) {
+    val layers: List<StudioLayer> = emptyList(), val unified: Boolean = true,
+    val transition: LiveTransition = LiveTransition.CUT, val transitionDuration: Int = 400) {
     // Bottom to top, as rendered; the UI lists in reverse.
     fun move(id: String, delta: Int): StudioScene {
         val from = layers.indexOfFirst { it.id == id }
@@ -73,7 +74,9 @@ internal data class StudioScene(val id: String = studioId(), val name: String,
     }
     fun update(id: String, change: (StudioLayer) -> StudioLayer) =
         copy(layers = layers.map { if (it.id == id) change(it) else it })
-    fun duplicate() = copy(id = studioId(),layers = layers.map { it.copy(id = studioId()) })
+    fun duplicate() = copy(id = studioId(),layers = layers.map { it.copy(id = studioId()) },
+        // Stingers are private per-scene assets; duplicates start with a cut until imported.
+        transition=if(transition==LiveTransition.STINGER)LiveTransition.CUT else transition)
     fun hit(x: Float,y: Float) = layers.asReversed().firstOrNull { it.visible && it.rect.contains(x,y) }
 }
 
@@ -98,7 +101,8 @@ internal object StudioProjects {
                         l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false),
                         l.optDouble("modelYaw",0.0).toFloat().let { if(it.isFinite()) it.coerceIn(-180f,180f) else 0f },l.optBoolean("modelAnimate",true),l.optBoolean("modelTracking",false),
                         l.optDouble("modelMotionStrength",.7).toFloat().let { if(it.isFinite()) it.coerceIn(0f,1f) else .7f },l.optInt("chatLines",5).coerceIn(1,12),StudioChatStyle.read(l.optJSONObject("chatStyle")),StudioVrmSettings.read(l.optJSONObject("vrm")))
-                },scene.optBoolean("unified",false))
+                },scene.optBoolean("unified",false),LiveTransition.from(scene.optString("transition","CUT")),
+                scene.optInt("transitionDuration",400).coerceIn(200,1200))
         }
     }
     @Synchronized fun save(context: Context, scenes: List<StudioScene>) {
@@ -115,7 +119,8 @@ internal object StudioProjects {
                     .put("modelYaw",l.modelYaw.toDouble()).put("modelAnimate",l.modelAnimate)
                     .put("modelTracking",l.modelTracking).put("modelMotionStrength",l.modelMotionStrength.toDouble()).put("chatLines",l.chatLines).put("chatStyle",l.chatStyle.json()).put("vrm",l.vrm.json()))
             }
-            array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls).put("unified",scene.unified))
+            array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls).put("unified",scene.unified)
+                .put("transition",scene.transition.name).put("transitionDuration",scene.transitionDuration.coerceIn(200,1200)))
         }
         val f = storage(context)
         val out = f.startWrite()
