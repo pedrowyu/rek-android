@@ -56,7 +56,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
     val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off",
-    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null, val offline: Boolean = false) {
+    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null, val offline: Boolean = false, val studioTracking: Boolean = false) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -79,6 +79,8 @@ class RekLiveService : Service() {
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
         @Volatile private var studioSourceLayers: Map<StudioSource,LiveVisualLayer> = emptyMap()
+        @Volatile private var studioFaceTracker: LiveFaceMotion? = null
+        internal fun studioMotion(): AvatarMotion = studioFaceTracker?.current(SystemClock.elapsedRealtime()) ?: AvatarMotion()
         internal fun drawStudioSource(source: StudioSource, canvas: android.graphics.Canvas, rect: android.graphics.RectF, alpha: Int): Boolean =
             studioSourceLayers[source]?.drawStudioFrame(canvas,rect,alpha) ?: false
         internal fun setControlMode(value: String) { state.update { if (it.busy && it.audio != "mic") it.copy(controlMode = LiveVolumeControl.mode(value)) else it } }
@@ -318,6 +320,7 @@ class RekLiveService : Service() {
             checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val cameraAllowed = cameraRequested && cameraPermission
         avatarCameraAllowed = trackingRequested && cameraPermission
+        val track3DAllowed = intent.getBooleanExtra("track3D",false) && cameraPermission && !cameraRequested && !trackingRequested
         @Suppress("DEPRECATION")
         val rotation = when (getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
             Surface.ROTATION_90 -> 90
@@ -378,7 +381,7 @@ class RekLiveService : Service() {
             cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
             cameraPlacement = cameraConfig?.placement ?: LiveLayerPlacement(x = 100f, y = 100f, size = 28f),
             cameraFront = cameraConfig?.front ?: true, cameraMirror = cameraConfig?.mirror ?: true,
-            avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig,
+            avatarStatus = if (avatarEnabled) "waiting" else "off", avatarConfig = avatarConfig, studioTracking = track3DAllowed,
             avatarTracking = if (avatarCameraAllowed) "searching" else if (trackingRequested) "unavailable" else "off",
             remoteStatus = if (remoteRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
             remoteName = remoteLease?.cameraPeer?.name,remotePlacement = remotePlacement,
@@ -390,7 +393,7 @@ class RekLiveService : Service() {
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
             val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                 (if (audio != "device") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-                (if (cameraAllowed || avatarCameraAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+                (if (cameraAllowed || avatarCameraAllowed || track3DAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
             startForeground(NOTIFICATION, notification(), type)
             val id = ++generation
             val checker = object : ConnectChecker {
@@ -407,6 +410,14 @@ class RekLiveService : Service() {
                     if (browserConfig != null) startBrowser()
                     if (cameraConfig != null) startCamera()
                     if (avatarEnabled) startAvatar()
+                    if (track3DAllowed && studioFaceTracker == null) {
+                        try {
+                            studioFaceTracker = LiveFaceMotion(this@RekLiveService,avatarCameraRotation).also { it.start() }
+                        } catch(_: Exception) {
+                            studioFaceTracker?.close(); studioFaceTracker=null
+                            state.update { it.copy(studioTracking=false) }
+                        }
+                    }
                     if (remoteCameraRequested && remoteLease != null && state.value.remoteStatus == "waiting") startRemote()
                     if (programRequested && remoteLease != null && state.value.programStatus == "waiting") {
                         remoteLease?.host?.setProgramEnabled(true)
@@ -1067,6 +1078,7 @@ class RekLiveService : Service() {
         finishing = true
         stopStudioScene()
         studioSourceLayers = emptyMap()
+        studioFaceTracker?.close(); studioFaceTracker=null
         generation++
         stopChat("off")
         programFilter?.stopPreview()

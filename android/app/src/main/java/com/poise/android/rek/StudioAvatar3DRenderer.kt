@@ -8,6 +8,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
+import com.google.android.filament.Filament
 import com.google.android.filament.EntityManager
 import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
@@ -39,11 +40,11 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
     @Volatile private var closed=false
     private var gpu: Gpu?=null
 
-    fun render(layer: StudioLayer,elapsed: Long): Bitmap {
+    fun render(layer: StudioLayer,elapsed: Long,motion: AvatarMotion = AvatarMotion()): Bitmap {
         check(!closed)
         val task=FutureTask {
             val renderer=gpu ?: Gpu(context.applicationContext).also { gpu=it }
-            renderer.render(layer,elapsed)
+            renderer.render(layer,elapsed,motion)
         }
         check(handler.post(task))
         return try { task.get(30,TimeUnit.SECONDS) }
@@ -76,6 +77,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
 
         init {
             try {
+                Filament.init()
                 Gltfio.init()
                 entities=EntityManager.get()
                 engine=own(Engine.create(Engine.Backend.OPENGL)) { it.destroy() }
@@ -132,7 +134,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             } catch(e:Throwable) { loader.destroyAsset(asset); throw e }
         }
 
-        fun render(layer:StudioLayer,elapsed:Long):Bitmap {
+        fun render(layer:StudioLayer,elapsed:Long,motion:AvatarMotion):Bitmap {
             val asset=load(layer.value)
             if(active!==asset) {
                 active?.let { scene.removeEntities(it.entities) }
@@ -150,17 +152,22 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             val half=asset.boundingBox.halfExtent
             require(center.all { it.isFinite() } && half.all { it.isFinite() })
             val radius=maxOf(half[0],half[1],half[2],.0001f).toDouble()
-            val angle=Math.toRadians(layer.modelYaw.toDouble())
+            val pose=StudioModelMotion.from(layer,motion)
+            val angle=Math.toRadians(pose.yaw.toDouble())
+            val pitch=Math.toRadians(pose.pitch.toDouble())
+            val roll=Math.toRadians(pose.roll.toDouble())
             val distance=radius*4.5
-            camera.setProjection(Camera.Projection.ORTHO,-radius*1.65,radius*1.65,-radius*1.65,radius*1.65,radius*.02,radius*12)
-            camera.lookAt(center[0]+sin(angle)*distance,center[1].toDouble(),center[2]+cos(angle)*distance,
-                center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),0.0,1.0,0.0)
+            val extent=radius*1.65/pose.zoom
+            camera.setProjection(Camera.Projection.ORTHO,-extent,extent,-extent,extent,radius*.02,radius*12)
+            // Camera orbit relative to face displacement, not skeletal or expression tracking.
+            camera.lookAt(center[0]+sin(angle)*cos(pitch)*distance,center[1]+sin(pitch)*distance,center[2]+cos(angle)*cos(pitch)*distance,
+                center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),sin(roll),cos(roll),0.0)
             val pixels=ByteBuffer.allocateDirect(SIZE*SIZE*4)
             val ready=CountDownLatch(1)
             val descriptor=Texture.PixelBufferDescriptor(pixels,Texture.Format.RGBA,Texture.Type.UBYTE,1,0,0,0,
                 Handler(Looper.getMainLooper()),Runnable { ready.countDown() })
             // The offscreen frame has no presentation-vsync dependency.
-            renderer.beginFrame(swap,System.nanoTime())
+            check(renderer.beginFrame(swap,System.nanoTime())) { "GPU frame unavailable" }
             try { renderer.render(view); renderer.readPixels(0,0,SIZE,SIZE,descriptor) } finally { renderer.endFrame() }
             engine.flushAndWait()
             check(ready.await(3,TimeUnit.SECONDS)) { "GPU readback timed out" }

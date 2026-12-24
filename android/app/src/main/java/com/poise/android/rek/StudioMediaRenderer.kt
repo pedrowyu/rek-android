@@ -78,7 +78,7 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
     private val qrs = mutableMapOf<String,Bitmap>()
     private var avatarRenderer: StudioAvatar3DRenderer? = null
     private val staticModels = mutableMapOf<String,Bitmap>()
-    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.AVATAR3D && it.modelAnimate || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
+    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.AVATAR3D && (it.modelAnimate || it.modelTracking) || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
 
     private fun qr(value: String): Bitmap? {
         if (value.isBlank()) return null
@@ -131,13 +131,14 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                 when (layer.source) {
                     StudioSource.AVATAR3D -> {
                         val renderer = avatarRenderer ?: StudioAvatar3DRenderer(context).also { avatarRenderer=it }
-                        val image = if(layer.modelAnimate) renderer.render(layer,elapsed) else
+                        val dynamic = layer.modelAnimate || layer.modelTracking
+                        val image = if(dynamic) renderer.render(layer,elapsed,RekLiveService.studioMotion()) else
                             staticModels.getOrPut(layer.id) { renderer.render(layer,0L) }
                         try {
                             val s=min(rect.width()/image.width,rect.height()/image.height)
                             val w=image.width*s; val h=image.height*s
                             canvas.drawBitmap(image,null,RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2),paint)
-                        } finally { if(layer.modelAnimate) image.recycle() }
+                        } finally { if(dynamic) image.recycle() }
                     }
                     StudioSource.CAMERA, StudioSource.AVATAR2D, StudioSource.WEB, StudioSource.REMOTE -> {
                         val ready = sourceFrame(layer.source,canvas,rect,paint.alpha)

@@ -258,8 +258,18 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                 enabled=editable&&!layer.locked) { v -> changeLayer { it.copy(modelYaw=v) } }
                             Toggle(t("Animação do modelo","Model animation"),t("Repete a primeira animação disponível no arquivo.","Loops the first animation available in the file."),
                                 layer.modelAnimate,editable&&!layer.locked) { v -> changeLayer { it.copy(modelAnimate=v) } }
-                            Text(t("Motor 3D experimental. Modelos VRM usam a geometria glTF; rastreamento facial, expressões VRM, física e MToon ainda não implementados.",
-                                "Experimental 3D engine. VRM models use glTF geometry; facial tracking, VRM expressions, physics and MToon are not implemented yet."),color=Rek.Sub,fontSize=12.sp)
+                            Toggle(t("Movimento pelo rosto","Face-driven motion"),
+                                t("Usa a câmera frontal local para mover o enquadramento do avatar; requer autorização no início da sessão.",
+                                    "Uses the local front camera to move avatar framing; requires authorization at session start."),
+                                layer.modelTracking,editable&&!layer.locked) { v -> changeLayer { it.copy(modelTracking=v) } }
+                            if(layer.modelTracking) {
+                                Level(t("Força do movimento","Motion strength"),"${(layer.modelMotionStrength*100).toInt()}%",layer.modelMotionStrength,0f..1f,
+                                    enabled=editable&&!layer.locked) { v -> changeLayer { it.copy(modelMotionStrength=v) } }
+                                if(status.busy && !status.studioTracking) Text(t("Rastreamento não autorizado nesta sessão. Salve e reinicie a captura sem Facecam/rastreamento 2D.",
+                                    "Tracking not authorized in this session. Save and restart capture without Facecam/2D tracking."),color=Rek.Amber,fontSize=12.sp)
+                            }
+                            Text(t("3D experimental: movimento global, não expressões faciais ou pose de esqueleto. VRM usa a geometria glTF; física e MToon não implementados.",
+                                "Experimental 3D: whole-model motion, not facial expressions or skeletal pose. VRM uses glTF geometry; physics and MToon not implemented."),color=Rek.Sub,fontSize=12.sp)
                         }
                         if(layer.mediaKind==StudioMediaKind.VIDEO) {
                             SectionTitle(t("Áudio da mídia","Media audio"))

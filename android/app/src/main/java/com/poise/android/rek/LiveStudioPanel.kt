@@ -28,7 +28,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO", val offline: Boolean = false)
+    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO", val offline: Boolean = false, val track3D: Boolean = false)
 
 /** In-memory workspace: switching tabs must not discard an in-progress live setup.
  * Stream credentials stay in memory only; audio defaults are saved separately by RekActivity.
@@ -143,6 +143,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         else VideoResolution.liveDimensions(displaySize.first, displaySize.second, resolution, format)
     val editorStatus = if (state.busy) state else state.copy(sceneWidth = canvasSize.first, sceneHeight = canvasSize.second, offline = offline)
     val editable = !busy && !recording
+    val modelTrackingRequested = remember(context,page,busy) {
+        runCatching { StudioProjects.load(context).any { scene ->
+            scene.layers.any { it.visible && it.source==StudioSource.AVATAR3D && it.modelTracking }
+        } }.getOrDefault(false)
+    }
+    val track3D = modelTrackingRequested && !cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30
     val externalLayers = buildSet {
         if (if (state.busy) state.avatarStatus != "off" else avatarEnabled) add(LiveEditorSource.AVATAR)
         if (if (state.busy) state.cameraStatus != "off" else cameraEnabled) add(LiveEditorSource.CAMERA)
@@ -400,6 +406,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " The avatar will also appear in the video.") else "") +
                 (if (avatarEnabled && avatarConfig.tracking) t(" A câmera frontal será usada para rastreamento local; apenas o avatar será composto.",
                     " The front camera is used for local tracking; only the avatar is composited.") else "") +
+                (if(track3D) t(" A câmera frontal será usada durante a sessão para movimento 3D local. As imagens do rastreador não são gravadas nem enviadas.",
+                    " The front camera will be used during the session for local 3D motion. Tracking images are not recorded or transmitted.")
+                    else if(modelTrackingRequested) t(" O movimento 3D por câmera está indisponível nesta configuração (Facecam, rastreamento 2D ou versão do Android).",
+                    " Camera-driven 3D motion is unavailable with this setup (Facecam, 2D tracking or Android version).") else "") +
                 (if (cameraEnabled && Build.VERSION.SDK_INT >= 30) t(" A imagem da câmera escolhida também será transmitida.",
                     " The selected camera video will also be broadcast.") else "") +
                 (if (remotePeer != null) t(" O vídeo autorizado do Companion também será transmitido.",
@@ -421,7 +431,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(if (offline) "" else endpoint, if (offline) "" else key, audio, resolution, bitrate, offline || localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks,format,offline)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks,format,offline,track3D)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
