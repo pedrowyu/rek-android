@@ -67,6 +67,7 @@ import kotlin.concurrent.thread
 
 class RekActivity : ComponentActivity() {
     private val updater by lazy { RekUpdater(this) }
+    private val liveDraft = LiveStudioDraft()
     private var accessibilityEnabled by mutableStateOf(false)
     private var accessibilityConsent by mutableStateOf(false)
     private var screen by mutableStateOf(true)
@@ -125,10 +126,10 @@ class RekActivity : ComponentActivity() {
                     .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
                     .putExtra("remoteSize",request.remotePlacement.size).putExtra("remoteOpacity",request.remotePlacement.opacity)
                     .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
-                    .putExtra("model", request.model).putExtra("micSource", source).putExtra("micGain", gain)
-                    .putExtra("agc", agc).putExtra("gate", gateMode).putExtra("denoiseIntensity", denoiseIntensity)
-                    .putExtra("voiceMix", voiceMix).putExtra("gameMix", gameMix).putExtra("masterMix", masterMix)
-                    .putExtra("shizuku", request.shizuku).putExtra("micPriority", micPriority).putExtra("callMix", callMix)
+                    .putExtra("model", request.model).putExtra("micSource", liveDraft.micSource.value).putExtra("micGain", liveDraft.micGain.value)
+                    .putExtra("agc", liveDraft.micAgc.value).putExtra("gate", liveDraft.micGate.value).putExtra("denoiseIntensity", liveDraft.micDenoise.value)
+                    .putExtra("voiceMix", liveDraft.voiceMix.value).putExtra("gameMix", liveDraft.gameMix.value).putExtra("masterMix", liveDraft.masterMix.value)
+                    .putExtra("shizuku", request.shizuku).putExtra("micPriority", liveDraft.micPriority.value).putExtra("callMix", liveDraft.callMix.value)
                     .putExtra("avatar", request.avatar != null)
                     .putExtra("avatarX", request.avatar?.placement?.x ?: 0f).putExtra("avatarY", request.avatar?.placement?.y ?: 100f)
                     .putExtra("avatarSize", request.avatar?.placement?.size ?: 28f).putExtra("avatarOpacity", request.avatar?.placement?.opacity ?: 100f)
@@ -214,13 +215,35 @@ class RekActivity : ComponentActivity() {
         monitorVolume = runCatching { p.getFloat("monitorVolume", 0.5f) }.getOrDefault(0.5f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f }
         autoGallery = p.getBoolean("autoGallery", true)
         useShizuku = p.getBoolean("shizuku", false)
+        liveDraft.micPriority.value = runCatching { p.getString("live.micPriority", "SOLO") ?: "SOLO" }.getOrDefault("SOLO")
+        liveDraft.micSource.value = runCatching { p.getString("live.micSource", "MIC") ?: "MIC" }.getOrDefault("MIC")
+        liveDraft.micGain.value = runCatching { p.getFloat("live.micGain", 12f) }.getOrDefault(12f)
+        liveDraft.micAgc.value = runCatching { p.getBoolean("live.micAgc", true) }.getOrDefault(true)
+        liveDraft.micGate.value = runCatching { p.getString("live.micGate", "STANDARD") ?: "STANDARD" }.getOrDefault("STANDARD")
+        liveDraft.micDenoise.value = runCatching { p.getFloat("live.micDenoise", 100f) }.getOrDefault(100f)
+        liveDraft.voiceMix.value = runCatching { p.getFloat("live.voiceMix", 1f) }.getOrDefault(1f)
+        liveDraft.callMix.value = runCatching { p.getFloat("live.callMix", .65f) }.getOrDefault(.65f)
+        liveDraft.gameMix.value = runCatching { p.getFloat("live.gameMix", .65f) }.getOrDefault(.65f)
+        liveDraft.masterMix.value = runCatching { p.getFloat("live.masterMix", 1f) }.getOrDefault(1f)
+        liveDraft.model.value = runCatching { p.getString("live.model", "Off") ?: "Off" }.getOrDefault("Off")
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
             .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putString("controlMode", controlMode).putBoolean("echoReduce", echoReduce).putBoolean("micNoFx", micNoFx).putString("micPriority", micPriority)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model).putString("gateMode", gateMode).putFloat("denoiseIntensity", denoiseIntensity).putBoolean("monitorEnabled", monitorEnabled).putFloat("monitorVolume", monitorVolume)
-            .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).apply()
+            .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku)
+            .putString("live.micPriority", liveDraft.micPriority.value)
+            .putString("live.micSource", liveDraft.micSource.value)
+            .putFloat("live.micGain", liveDraft.micGain.value)
+            .putBoolean("live.micAgc", liveDraft.micAgc.value)
+            .putString("live.micGate", liveDraft.micGate.value)
+            .putFloat("live.micDenoise", liveDraft.micDenoise.value)
+            .putFloat("live.voiceMix", liveDraft.voiceMix.value)
+            .putFloat("live.callMix", liveDraft.callMix.value)
+            .putFloat("live.gameMix", liveDraft.gameMix.value)
+            .putFloat("live.masterMix", liveDraft.masterMix.value)
+            .putString("live.model", liveDraft.model.value).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -244,42 +267,57 @@ class RekActivity : ComponentActivity() {
                             .padding(horizontal = 18.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             when (tab) {
                                 0 -> {
-                                    PageHeading(t("Captura", "Capture"), t("Pronto para o próximo momento.", "Ready for the next moment."))
-                                    if (live.busy) {
-                                        Text(t("Transmissão em andamento", "Broadcast in progress"), color = Rek.Accent, fontSize = 16.sp)
-                                        ActionButton(t("Abrir Studio", "Open Studio"), Modifier.fillMaxWidth(), primary = true) { tab = 4 }
-                                    } else Hero(s)
-                                    if (s.active && !s.finalizing) {
-                                        LiveCard(s)
-                                    } else if (!s.finalizing && !live.busy) {
-                                        Result(s)
-                                        SourcesCard()
-                                        SectionTitle(t("Acesso rápido", "Quick access"))
+                                    PageHeading(t("Início", "Home"), t("O que vamos criar hoje?", "What will we create today?"))
+                                    if (live.busy || pendingLive != null) {
+                                        ActionButton(t("Abrir live", "Open live"), Modifier.fillMaxWidth(), primary = true) { tab = 4 }
+                                    } else if (s.active || s.finalizing) {
+                                        Hero(s)
+                                        ActionButton(t("Abrir gravação", "Open recording"), Modifier.fillMaxWidth()) { tab = 5 }
+                                    } else {
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            StudioShortcut(t("Mixer", "Mixer"), t("Voz e jogo", "Voice & game"), 4, Modifier.weight(1f)) { tab = 4 }
-                                            StudioShortcut(t("Galeria", "Gallery"), t("Seus vídeos", "Your videos"), 1, Modifier.weight(1f)) { tab = 1 }
+                                            StudioShortcut(t("Gravar tela", "Record screen"), t("Abrir gravação", "Open recording"), 5, Modifier.weight(1f)) { tab = 5 }
+                                            StudioShortcut(t("Transmitir", "Broadcast"), t("Abrir Live Studio", "Open Live Studio"), 4, Modifier.weight(1f)) { tab = 4 }
                                         }
-                                        CallReadyCard { tab = 2 }
+                                        Result(s)
+                                    }
+                                    StudioShortcut(t("Galeria", "Gallery"), t("Minhas gravações", "My recordings"), 1, Modifier.fillMaxWidth()) { tab = 1 }
+                                }
+                                1 -> {
+                                    TextButton(onClick = { tab = 0 }) { Text(t("‹ Voltar ao início", "‹ Back to home"), color = Rek.Accent) }
+                                    GalleryTab(s)
+                                }
+                                5 -> {
+                                    PageHeading(t("Gravação", "Recording"), t("Configure e grave sua tela.", "Set up and record your screen."))
+                                    if (live.busy || pendingLive != null) {
+                                        Text(t("Encerre a live antes de gravar.", "End the broadcast before recording."), color = Rek.Amber)
+                                        ActionButton(t("Abrir live", "Open live"), Modifier.fillMaxWidth()) { tab = 4 }
+                                    } else {
+                                        Hero(s)
+                                        if (s.active && !s.finalizing) LiveCard(s)
+                                        else if (!s.finalizing) {
+                                            SourcesCard()
+                                            Result(s)
+                                            CallReadyCard { tab = 5 }
+                                        }
+                                        if (!s.finalizing) {
+                                            SectionTitle(t("Configurações da gravação", "Recording settings"))
+                                            VideoDrawer(s)
+                                            CallDrawer(s)
+                                            MixDrawer(s)
+                                            VoiceDrawer(s)
+                                            SaveDrawer(s)
+                                        }
                                     }
                                 }
-                                1 -> GalleryTab(s)
-                                4 -> StudioTab(s) { tab = 0 }
+                                4 -> StudioTab(s)
                                 2 -> {
-                                    PageHeading(t("Ajustes", "Settings"), t("Seu REK, do seu jeito.", "Make REK yours."))
-                                    SectionTitle(t("Captura", "Capture"))
-                                    VideoDrawer(s)
-                                    CallDrawer(s)
-                                    SectionTitle(t("Áudio e voz", "Audio and voice"))
-                                    MixDrawer(s)
-                                    VoiceDrawer(s)
-                                    SectionTitle(t("Arquivos e aplicativo", "Files and app"))
-                                    SaveDrawer(s)
+                                    PageHeading(t("Opções", "Options"), t("Seu REK, do seu jeito.", "Make REK yours."))
                                     RekUpdatePanel(updater, s.active || s.finalizing || live.busy || pendingLive != null, ::t)
                                     StudioShortcut(t("Diagnóstico", "Diagnostics"), t("Permissões, rotas e relatório", "Permissions, routing and report"), 3, Modifier.fillMaxWidth()) { tab = 3 }
                                     Text("REK " + versionName(), color = Rek.Sub, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
                                 }
                                 else -> {
-                                    TextButton(onClick = { tab = 2 }) { Text(t("‹ Voltar aos ajustes", "‹ Back to settings"), color = Rek.Accent) }
+                                    TextButton(onClick = { tab = 2 }) { Text(t("‹ Voltar às opções", "‹ Back to options"), color = Rek.Accent) }
                                     PageHeading(t("Diagnóstico", "Diagnostics"), t("Informações técnicas da sessão.", "Technical session information."))
                                     DiagnosticTab(s)
                                 }
@@ -297,8 +335,8 @@ class RekActivity : ComponentActivity() {
         Column(Modifier.fillMaxWidth().background(Rek.Black).navigationBarsPadding()) {
             HorizontalDividerCompat()
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0 to t("Gravar", "Record"), 4 to "Studio", 1 to t("Galeria", "Gallery"), 2 to t("Ajustes", "Settings")).forEach { (i, label) ->
-                    val selected = tab == i || tab == 3 && i == 2
+                listOf(0 to t("Início", "Home"), 5 to t("Gravação", "Recording"), 4 to "Live", 2 to t("Opções", "Options")).forEach { (i, label) ->
+                    val selected = tab == i || tab == 3 && i == 2 || tab == 1 && i == 0
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
                         .background(if (selected) Rek.Primary.copy(alpha = .13f) else Color.Transparent)
                         .selectable(selected, role = Role.Tab) { onTab(i) }
@@ -333,33 +371,16 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun StudioTab(s: ProbeState, openCapture: () -> Unit) {
-        PageHeading("Studio", t("Controle o som da sua produção.", "Control the sound of your production."))
+    @Composable private fun StudioTab(s: ProbeState) {
+        PageHeading("Live Studio", t("Configure sua transmissão.", "Set up your broadcast."))
         val live by RekLiveService.state.collectAsState()
-        if (s.active && !s.finalizing) {
-            LiveCard(s)
-        } else if (!live.busy && pendingLive == null) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
-                .border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WorkspaceIcon(4, Rek.Primary)
-                    Text(t("Mixer de áudio", "Audio mixer"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Badge(t("Em espera", "Standby"), Rek.Sub)
-                }
-                Text(t("Ajuste os canais antes de gravar. Os medidores reais aparecem durante a captura.",
-                    "Set your channels before recording. Live meters appear during capture."), color = Rek.Sub, fontSize = 13.sp)
-                ActionButton(t("Abrir captura", "Open capture"), Modifier.fillMaxWidth(), primary = true, enabled = !s.finalizing) { openCapture() }
-            }
-            MixDrawer(s, initiallyOpen = true)
-            VoiceDrawer(s)
-        }
         CompanionPanel(companionWorkspace, !s.active && !s.finalizing && !live.busy && pendingLive == null, ::t)
         val remoteHost = companionWorkspace.host
         val remotePeers = if (remoteHost != null) {
             val companionState by remoteHost.state.collectAsState()
             companionState.peers.filter { it.status == "connected" }
         } else emptyList()
-        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, model, ::t, ::beginLive, remotePeers) {
+        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, liveDraft.model.value, ::t, ::beginLive, remotePeers, draft = liveDraft) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
     }
@@ -382,6 +403,14 @@ class RekActivity : ComponentActivity() {
             val sw = d * .08f
             when (kind) {
                 0 -> {
+                    val house = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(d*.08f,d*.44f); lineTo(d*.5f,d*.08f); lineTo(d*.92f,d*.44f)
+                        lineTo(d*.79f,d*.44f); lineTo(d*.79f,d*.9f); lineTo(d*.21f,d*.9f)
+                        lineTo(d*.21f,d*.44f); close()
+                    }
+                    drawPath(house,tint,style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                }
+                5 -> {
                     drawCircle(tint, d * .42f, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
                     drawCircle(tint, d * .23f)
                 }
@@ -1030,6 +1059,7 @@ class RekActivity : ComponentActivity() {
             lease.remoteControls = request.remoteControls
             pendingCompanionToken = CompanionLiveHandoff.offer(lease)
         } else companionWorkspace.close()
+        saveSettings()
         pendingLive = request
         val missing = buildList {
             if ((request.camera != null || request.avatar?.tracking == true) &&
