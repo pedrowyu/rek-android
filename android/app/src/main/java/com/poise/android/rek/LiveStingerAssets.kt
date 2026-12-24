@@ -38,10 +38,18 @@ internal object LiveStingerAssets {
     private const val MAGIC = 0x524B5331
     private fun asset(context: Context,kind: LiveSceneKind) = AtomicFile(
         File(File(context.noBackupFilesDir,"live_stingers").apply { mkdirs() },kind.name+".frames"))
+    private fun studioAsset(context: Context,sceneId: String):AtomicFile {
+        require(validStudioId(sceneId))
+        return AtomicFile(File(File(context.noBackupFilesDir,"studio_stingers").apply { mkdirs() },sceneId+".frames"))
+    }
     fun exists(context: Context,kind: LiveSceneKind) = asset(context,kind).baseFile.isFile
     fun remove(context: Context,kind: LiveSceneKind) = asset(context,kind).delete()
+    fun studioExists(context: Context,sceneId:String)=studioAsset(context,sceneId).baseFile.isFile
+    fun studioRemove(context: Context,sceneId:String)=studioAsset(context,sceneId).delete()
+    fun importStudioVideo(context: Context,sceneId:String,uri:Uri)=importTo(context,studioAsset(context,sceneId),uri)
+    fun importVideo(context: Context,kind: LiveSceneKind,uri: Uri)=importTo(context,asset(context,kind),uri)
 
-    fun importVideo(context: Context,kind: LiveSceneKind,uri: Uri) {
+    private fun importTo(context: Context,file:AtomicFile,uri: Uri) {
         require(uri.scheme == "content")
         val temp = File.createTempFile("rek_stinger_",".video",context.cacheDir)
         try {
@@ -66,12 +74,12 @@ internal object LiveStingerAssets {
                 val factor = minOf(1f,480f/maxOf(width,height))
                 val w = (width*factor).toInt().coerceAtLeast(2)
                 val h = (height*factor).toInt().coerceAtLeast(2)
-                val file = asset(context,kind)
                 val output = file.startWrite()
                 try {
                     val data = DataOutputStream(output)
                     data.writeInt(MAGIC); data.writeInt(duration); data.writeInt(n)
                     repeat(n) { i ->
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
                         val timeUs = (duration.toLong()*1000*i/n).coerceAtMost(duration.toLong()*1000-1)
                         val bitmap = checkNotNull(r.getScaledFrameAtTime(timeUs,MediaMetadataRetriever.OPTION_CLOSEST,w,h))
                         try {
@@ -88,18 +96,21 @@ internal object LiveStingerAssets {
             } finally { r.release() }
         } finally { temp.delete() }
     }
-    fun load(context: Context,kind: LiveSceneKind,targetW: Int,targetH: Int): LiveStingerClip {
+    fun load(context: Context,kind: LiveSceneKind,targetW: Int,targetH: Int)=loadFrom(asset(context,kind),targetW,targetH)
+    fun loadStudio(context: Context,sceneId:String,targetW:Int,targetH:Int)=loadFrom(studioAsset(context,sceneId),targetW,targetH)
+    private fun loadFrom(file:AtomicFile,targetW: Int,targetH: Int): LiveStingerClip {
         val frames = ArrayList<Bitmap>()
         try {
             val scale = minOf(1f,480f/maxOf(targetW,targetH))
             val w = (targetW*scale).toInt().coerceAtLeast(2)
             val h = (targetH*scale).toInt().coerceAtLeast(2)
-            DataInputStream(asset(context,kind).openRead()).use { data ->
+            DataInputStream(file.openRead()).use { data ->
                 require(data.readInt() == MAGIC)
                 val duration = data.readInt()
                 val n = data.readInt()
                 require(n == LiveStingerTiming.frameCount(duration))
                 repeat(n) {
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
                     val length = data.readInt(); require(length in 1..MAX_FRAME)
                     val bytes = ByteArray(length); data.readFully(bytes)
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
