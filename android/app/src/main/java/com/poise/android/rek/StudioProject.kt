@@ -57,7 +57,7 @@ internal data class StudioLayer(val id: String = studioId(), val source: StudioS
     val visible: Boolean = true, val locked: Boolean = false,
     val audioGain: Float = 1f, val audioMuted: Boolean = false,
     val modelYaw: Float = 0f, val modelAnimate: Boolean = true,
-    val modelTracking: Boolean = false, val modelMotionStrength: Float = .7f, val chatLines: Int = 5)
+    val modelTracking: Boolean = false, val modelMotionStrength: Float = .7f, val chatLines: Int = 5, val chatStyle: StudioChatStyle = StudioChatStyle())
 
 internal data class StudioScene(val id: String = studioId(), val name: String,
     val layers: List<StudioLayer> = emptyList(), val unified: Boolean = true) {
@@ -97,7 +97,7 @@ internal object StudioProjects {
                         l.optBoolean("visible",true),l.optBoolean("locked",false),
                         l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false),
                         l.optDouble("modelYaw",0.0).toFloat().let { if(it.isFinite()) it.coerceIn(-180f,180f) else 0f },l.optBoolean("modelAnimate",true),l.optBoolean("modelTracking",false),
-                        l.optDouble("modelMotionStrength",.7).toFloat().let { if(it.isFinite()) it.coerceIn(0f,1f) else .7f },l.optInt("chatLines",5).coerceIn(1,12))
+                        l.optDouble("modelMotionStrength",.7).toFloat().let { if(it.isFinite()) it.coerceIn(0f,1f) else .7f },l.optInt("chatLines",5).coerceIn(1,12),StudioChatStyle.read(l.optJSONObject("chatStyle")))
                 },scene.optBoolean("unified",false))
         }
     }
@@ -113,7 +113,7 @@ internal object StudioProjects {
                     .put("opacity",l.opacity.toDouble()).put("visible",l.visible).put("locked",l.locked)
                     .put("audioGain",l.audioGain.toDouble()).put("audioMuted",l.audioMuted)
                     .put("modelYaw",l.modelYaw.toDouble()).put("modelAnimate",l.modelAnimate)
-                    .put("modelTracking",l.modelTracking).put("modelMotionStrength",l.modelMotionStrength.toDouble()).put("chatLines",l.chatLines))
+                    .put("modelTracking",l.modelTracking).put("modelMotionStrength",l.modelMotionStrength.toDouble()).put("chatLines",l.chatLines).put("chatStyle",l.chatStyle.json()))
             }
             array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls).put("unified",scene.unified))
         }

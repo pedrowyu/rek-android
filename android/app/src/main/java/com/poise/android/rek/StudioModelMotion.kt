@@ -7,6 +7,7 @@ internal data class StudioModelMotion(val yaw: Float,val pitch: Float,val roll: 
         fun from(layer:StudioLayer,motion:AvatarMotion):StudioModelMotion {
             fun finite(x:Float,fallback:Float=0f)=if(x.isFinite()) x else fallback
             val amount=if(layer.modelTracking && motion.at>0L) finite(layer.modelMotionStrength).coerceIn(0f,1f) else 0f
+            if(amount==0f) return StudioModelMotion(finite(layer.modelYaw).coerceIn(-180f,180f),0f,0f,1f)
             return StudioModelMotion(
                 finite(layer.modelYaw).coerceIn(-180f,180f)+finite(motion.x).coerceIn(-.22f,.22f)*95f*amount,
                 finite(motion.y).coerceIn(-.22f,.22f)*70f*amount,

@@ -1,6 +1,6 @@
 package com.poise.android.rek
 
-internal data class CompanionChatMessage(val author: String,val text: String)
+internal data class CompanionChatMessage(val author: String,val text: String,val id: String = "",val platform: String = "")
 internal data class CompanionChatSnapshot(val status: String,val messages: List<CompanionChatMessage> = emptyList()) {
     companion object {
         val STATUSES = setOf("off","waiting","active","ended","quota","error")
@@ -39,7 +39,7 @@ internal class CompanionChatHistory {
         if (id.isBlank() || id.length > 256 || id in items) return
         val safe = clean(text,500)
         if (safe.isBlank()) return
-        items[id] = Item(channel.take(256),CompanionChatMessage(clean(author,80),safe))
+        items[id] = Item(channel.take(256),CompanionChatMessage(clean(author,80),safe,id))
         while (items.size > 30) items.remove(items.keys.first())
     }
     fun clear() { items.clear() }

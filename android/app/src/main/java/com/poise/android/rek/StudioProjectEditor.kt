@@ -255,6 +255,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
                         Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
                         if(layer.source==StudioSource.CHAT) {
+                            StudioChatStylePanel(layer.chatStyle,editable&&!layer.locked,t) { style -> changeLayer { it.copy(chatStyle=style) } }
                             Level(t("Mensagens visíveis","Visible messages"),layer.chatLines.toString(),layer.chatLines.toFloat(),1f..12f,enabled=editable&&!layer.locked,steps=10) { v -> changeLayer { it.copy(chatLines=v.toInt().coerceIn(1,12)) } }
                             Text(t("Chat público da plataforma. Sem conexão, a camada fica transparente na saída. Mensagens não são salvas no projeto.","Public platform chat. Without a connection, the layer is transparent in the output. Messages are not saved in the project."),color=Rek.Sub,fontSize=12.sp)
                             if(!status.offline&&!status.busy) ActionButton(t("Configurar chat","Configure chat"),Modifier.fillMaxWidth(),enabled=navigationEnabled) { if(persist()) onChatSetup() }
