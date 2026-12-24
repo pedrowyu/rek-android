@@ -13,11 +13,34 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Local program frames exist only while a visible Studio screen subscribes.
+ * A generation token prevents a retiring GL worker publishing into a new session. */
+internal object StudioProgramPreview {
+    private val lock=Any()
+    private val frames=MutableStateFlow<Bitmap?>(null)
+    val state=frames.asStateFlow()
+    private var subscribers=0
+    private var generation=0L
+    fun attach():Long=synchronized(lock){frames.value=null;++generation}
+    fun subscribe(){synchronized(lock){subscribers++}}
+    fun unsubscribe(){synchronized(lock){subscribers=(subscribers-1).coerceAtLeast(0);if(subscribers==0)frames.value=null}}
+    fun needsFrame(token:Long):Boolean=synchronized(lock){token==generation&&subscribers>0}
+    fun offer(token:Long,frame:Bitmap):Boolean=synchronized(lock){
+        if(token!=generation||subscribers==0)false else {frames.value=frame;true}
+    }
+    fun detach(token:Long){synchronized(lock){if(token==generation){generation++;frames.value=null}}}
+}
 
 /** Final pass-through filter. Read a small render of the preceding, composited
  * texture only on demand; restore the encoder's framebuffer and viewport.
  * One pending CPU encode; no full-size readback, no second screen capture. */
-internal class LiveProgramMonitor(private val host: CompanionHost) : BaseFilterRender() {
+internal class LiveProgramMonitor(host: CompanionHost? = null) : BaseFilterRender() {
+    @Volatile private var companion=host
+    private val localToken=StudioProgramPreview.attach()
+    private fun needsFrame()=StudioProgramPreview.needsFrame(localToken)||companion?.needsProgram()==true
     private val stopped = AtomicBoolean(false)
     private val encoding = AtomicBoolean(false)
     private val worker = HandlerThread("REK program preview").also { it.start() }
@@ -87,7 +110,7 @@ internal class LiveProgramMonitor(private val host: CompanionHost) : BaseFilterR
 
     override fun drawFilter() {
         val now = SystemClock.elapsedRealtime()
-        if (!stopped.get() && !failed && now-lastRead >= 333L && host.needsProgram() && encoding.compareAndSet(false,true)) {
+        if (!stopped.get() && !failed && now-lastRead >= (if(StudioProgramPreview.needsFrame(localToken))200L else 333L) && needsFrame() && encoding.compareAndSet(false,true)) {
             lastRead = now
             val previous = IntArray(1)
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING,previous,0)
@@ -119,7 +142,7 @@ internal class LiveProgramMonitor(private val host: CompanionHost) : BaseFilterR
     private fun encode(bytes: ByteArray,width: Int,height: Int) {
         var bitmap: Bitmap? = null
         try {
-            if (stopped.get() || !host.needsProgram()) return
+            if (stopped.get() || !needsFrame()) return
             val argb = IntArray(width*height)
             for (y in 0 until height) for (x in 0 until width) {
                 val i = ((height-1-y)*width+x)*4
@@ -128,15 +151,23 @@ internal class LiveProgramMonitor(private val host: CompanionHost) : BaseFilterR
             }
             val image = Bitmap.createBitmap(argb,width,height,Bitmap.Config.ARGB_8888)
             bitmap = image
-            val output = ByteArrayOutputStream()
-            if (image.compress(Bitmap.CompressFormat.JPEG,55,output) && !stopped.get()) host.offerProgram(output.toByteArray())
+            val target=companion
+            if(target?.needsProgram()==true && !stopped.get()) {
+                val output=ByteArrayOutputStream()
+                if(image.compress(Bitmap.CompressFormat.JPEG,55,output)&&!stopped.get()&&companion===target)target.offerProgram(output.toByteArray())
+            }
+            // A published bitmap is immutable and owned by Compose/GC, never recycle it.
+            if(!stopped.get()&&StudioProgramPreview.offer(localToken,image))bitmap=null
         } catch (_: Exception) { /* preview failure must not end the stream */ }
         finally { bitmap?.recycle(); encoding.set(false) }
     }
 
+    fun stopCompanion(){val host=companion;companion=null;host?.setProgramEnabled(false)}
+
     fun stopPreview() {
         if (stopped.compareAndSet(false,true)) {
-            host.setProgramEnabled(false)
+            stopCompanion()
+            StudioProgramPreview.detach(localToken)
             handler.removeCallbacksAndMessages(null)
             worker.quitSafely()
         }
