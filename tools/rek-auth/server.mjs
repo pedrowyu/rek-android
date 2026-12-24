@@ -15,7 +15,8 @@ const sessions=new Map(),states=new Map(),starts=new Map();
 const random=()=>randomBytes(32).toString('base64url');
 const callback=p=>origin.origin+'/oauth/callback/'+p;
 const expired=s=>Date.now()>s.deadline;
-function remove(s){sessions.delete(s.handle);starts.delete(s.start);states.delete(s.state);s.access=null}
+function remove(s){sessions.delete(s.handle);starts.delete(s.start);states.delete(s.state);s.access=null;s.status='closed';s.prepared=null}
+const active=s=>sessions.get(s.handle)===s&&!expired(s);
 function sweep(){for(const s of sessions.values())if(expired(s))remove(s)}
 const timer=setInterval(sweep,30000);timer.unref();
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.end(JSON.stringify(data))}
@@ -93,6 +94,7 @@ const server=http.createServer(async(req,res)=>{
    if(provider==='tiktok'||!c?.id||!c?.secret)return json(res,503,{error:'provider not configured'});
    if(sessions.size>=256)return json(res,429,{error:'busy'});
    await body(req);
+   if(sessions.size>=256)return json(res,429,{error:'busy'});
    s={provider,handle:random(),start:random(),state:random(),cookie:random(),verifier:random(),deadline:Date.now()+600000,status:'pending',access:null};
    sessions.set(s.handle,s);starts.set(s.start,s);states.set(s.state,s);
    return json(res,200,{session:s.handle,browser:origin.origin+'/authorize/'+s.start,expiresIn:600});
@@ -120,9 +122,11 @@ const server=http.createServer(async(req,res)=>{
    form[provider==='tiktok'?'client_key':'client_id']=c.id;
    if(c.pkce)form.code_verifier=s.verifier;
    const r=await remote(c.token,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(form)});
-   if(typeof r.access_token!=='string'||!r.access_token)throw Error('token missing');
-   s.access=r.access_token;s.account=(await identify(s)).slice(0,80);
-   s.status='connected';s.deadline=Math.min(s.deadline,Date.now()+Math.max(1,Number(r.expires_in)||600)*1000);
+   if(typeof r.access_token!=='string'||!r.access_token||!active(s))throw Error('token missing or session closed');
+   s.access=r.access_token;
+   const account=(await identify(s)).slice(0,80);
+   if(!active(s)){s.access=null;return page(res,false)}
+   s.account=account;s.status='connected';s.deadline=Math.min(s.deadline,Date.now()+Math.max(1,Number(r.expires_in)||600)*1000);
    return page(res,true);
   }
   const auth=req.headers.authorization||'';
@@ -133,8 +137,14 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/session'&&req.method==='DELETE'){remove(s);return json(res,200,{ok:true})}
   if(p==='/v1/prepare'&&req.method==='POST'){
    if(s.status!=='connected'||s.preparing)return json(res,409,{error:'not ready'});
-   const data=await body(req);s.preparing=true;
-   try{return json(res,200,await prepare(s,data))}finally{s.preparing=false}
+   const data=await body(req);
+   if(!active(s)||s.status!=='connected'||s.preparing)return json(res,409,{error:'not ready'});
+   s.preparing=true;
+   try{
+    const target=await prepare(s,data);
+    if(!active(s))return json(res,401,{error:'expired'});
+    return json(res,200,target);
+   }finally{s.preparing=false}
   }
   return json(res,404,{error:'not found'});
  }catch{
