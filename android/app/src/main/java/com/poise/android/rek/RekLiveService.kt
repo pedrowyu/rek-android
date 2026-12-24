@@ -499,7 +499,7 @@ class RekLiveService : Service() {
                         }, { voice,game,call,cfg ->
                             isolated?.offerShell(voice,game,call,cfg.muted || cfg.voiceMuted,
                                 cfg.muted || cfg.gameMuted,cfg.muted || cfg.callMuted)
-                        }, { count -> studioAudio?.samples(count) })
+                        }, { count -> studioAudio?.stereoSamples(count) }, mediaStereo=true)
                         advancedAudio = sourceAudio
                         // The audio source now owns the shared shell and model.
                         acquiredShell = null
@@ -594,7 +594,7 @@ class RekLiveService : Service() {
                         isolated?.offerPlayback(voice,pcmBuffer,settings.muted || settings.voiceMuted,
                             settings.muted || settings.gameMuted)
                         LiveAudioMix.mix(pcmBuffer, voice, settings.voiceGain, settings.voiceMuted,
-                            settings.gameGain, settings.gameMuted, settings.gain, settings.muted, studioAudio?.samples(pcmBuffer.size/4))
+                            settings.gameGain, settings.gameMuted, settings.gain, settings.muted, studioAudio?.stereoSamples(pcmBuffer.size/4), mediaStereo=true)
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastMeter >= 100) {
