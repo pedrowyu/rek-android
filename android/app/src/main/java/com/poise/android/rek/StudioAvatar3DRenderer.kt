@@ -64,6 +64,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         private val cleanup=mutableListOf<()->Unit>()
         private fun <T> own(value:T, release:(T)->Unit):T { cleanup.add { release(value) }; return value }
         private val assets=linkedMapOf<String,FilamentAsset>()
+        private val faces=mutableMapOf<String,StudioVrmFace>()
         private var bytesUsed=0L
         private val entities: EntityManager
         private val engine: Engine
@@ -117,8 +118,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             val file=StudioProjects.modelAsset(context,id)
             require(bytesUsed+file.length()<=MODEL_BUDGET) { "Model memory budget exceeded" }
             val bytes=StudioModelImport.read(file)
-            val buffer=ByteBuffer.allocateDirect(bytes.size)
-            buffer.put(bytes).flip()
+            val model=StudioVrmModel.prepare(bytes)
+            val buffer=ByteBuffer.allocateDirect(model.bytes.size)
+            buffer.put(model.bytes).flip()
             val asset=checkNotNull(loader.createAsset(buffer)) { "Unsupported glTF asset" }
             try {
                 // No resource paths can reach the filesystem or network. Embedded
@@ -128,6 +130,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 try { resources.loadResources(asset) } finally { resources.destroy() }
                 asset.releaseSourceData()
                 require(asset.renderableEntities.isNotEmpty())
+                faces[id]=StudioVrmFace(engine,asset,model.expressions)
                 assets[id]=asset
                 bytesUsed+=bytes.size
                 return asset
@@ -147,6 +150,10 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 val seconds=if(layer.modelAnimate && duration>0f) (elapsed/1000f)%duration else 0f
                 animator.applyAnimation(0,seconds)
             }
+            val status=RekLiveService.state.value
+            val now=android.os.SystemClock.elapsedRealtime()
+            val voice=if(status.phase=="live"&&!status.voiceMuted&&now-status.voicePeakAt in 0L..400L)status.voicePeakDb else null
+            faces[layer.value]?.apply(layer.vrm,elapsed,voice)
             animator.updateBoneMatrices()
             val center=asset.boundingBox.center
             val half=asset.boundingBox.halfExtent
@@ -190,7 +197,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         override fun close() {
             active?.let { runCatching { scene.removeEntities(it.entities) } }
             assets.values.forEach { runCatching { loader.destroyAsset(it) } }
-            assets.clear(); active=null
+            assets.clear(); faces.clear(); active=null
             runCatching { engine.flushAndWait() }
             releaseOwned()
         }

@@ -276,8 +276,9 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                 if(status.busy && !status.studioTracking) Text(t("Rastreamento não autorizado nesta sessão. Salve e reinicie a captura sem Facecam/rastreamento 2D.",
                                     "Tracking not authorized in this session. Save and restart capture without Facecam/2D tracking."),color=Rek.Amber,fontSize=12.sp)
                             }
-                            Text(t("3D experimental: movimento global, não expressões faciais ou pose de esqueleto. VRM usa a geometria glTF; física e MToon não implementados.",
-                                "Experimental 3D: whole-model motion, not facial expressions or skeletal pose. VRM uses glTF geometry; physics and MToon not implemented."),color=Rek.Sub,fontSize=12.sp)
+                            StudioVrmPanel(layer.vrm,editable&&!layer.locked,t) { value -> changeLayer { it.copy(vrm=value) } }
+                            Text(t("Expressões VRM 0.x/1.0 por morph targets. A boca reage ao nível da voz, não reconhece fonemas. Física Spring Bones e MToon ainda não implementados.",
+                                "VRM 0.x/1.0 morph-target expressions. Mouth responds to voice level, not phoneme recognition. Spring Bones and MToon not implemented yet."),color=Rek.Sub,fontSize=12.sp)
                         }
                         if(layer.mediaKind==StudioMediaKind.VIDEO) {
                             SectionTitle(t("Áudio da mídia","Media audio"))

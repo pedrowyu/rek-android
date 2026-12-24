@@ -1,0 +1,156 @@
+package com.poise.android.rek
+
+import com.google.android.filament.Engine
+import com.google.android.filament.gltfio.FilamentAsset
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+
+internal data class StudioVrmSettings(val expression:String="none",val strength:Float=1f,val blink:Boolean=false,val lips:Boolean=false,val lipStrength:Float=1f){
+    val animated get()=blink||lips
+    fun json()=JSONObject().put("expression",expression).put("strength",strength.toDouble()).put("blink",blink).put("lips",lips).put("lipStrength",lipStrength.toDouble())
+    companion object{
+        val EXPRESSIONS=listOf("none","happy","angry","sad","relaxed","surprised","neutral")
+        fun read(o:JSONObject?):StudioVrmSettings{
+            if(o==null)return StudioVrmSettings()
+            fun strength(k:String)=o.optDouble(k,1.0).toFloat().let{if(it.isFinite())it.coerceIn(0f,1f)else 1f}
+            return StudioVrmSettings(o.optString("expression").takeIf{it in EXPRESSIONS}?:"none",strength("strength"),o.optBoolean("blink"),o.optBoolean("lips"),strength("lipStrength"))
+        }
+    }
+}
+internal data class VrmMorph(val node:Int,val index:Int,val weight:Float)
+internal data class VrmExpression(val binds:List<VrmMorph>,val binary:Boolean=false,val blinkOverride:String="none",val mouthOverride:String="none")
+
+/** Read official 0.x mesh-index and 1.0 node-index morph bindings.
+ * Rename nodes only in the in-memory loader copy, giving exact index-to-entity
+ * mapping even for duplicate or missing original node names. Original files stay intact. */
+internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,VrmExpression>){
+    companion object{
+        private const val MAGIC=0x46546c67
+        private const val JSON=0x4e4f534a
+        fun nodeName(index:Int)="rek_vrm_node_"+index
+        fun prepare(bytes:ByteArray):StudioVrmModel{
+            val doc=StudioModelImport.document(bytes)
+            val ext=doc.optJSONObject("extensions")?:return StudioVrmModel(bytes,emptyMap())
+            val nodes=doc.optJSONArray("nodes")?:return StudioVrmModel(bytes,emptyMap())
+            if(nodes.length()>20000)return StudioVrmModel(bytes,emptyMap())
+            val result=linkedMapOf<String,VrmExpression>()
+            fun weight(v:Double,divisor:Double)=if(v.isFinite())(v/divisor).toFloat().coerceIn(0f,1f)else 0f
+            val one=ext.optJSONObject("VRMC_vrm")?.optJSONObject("expressions")?.optJSONObject("preset")
+            if(one!=null){
+                val keys=one.keys()
+                while(keys.hasNext()){
+                    val key=keys.next();val e=one.optJSONObject(key)?:continue
+                    val binds=e.optJSONArray("morphTargetBinds")?:continue
+                    val values=ArrayList<VrmMorph>()
+                    for(i in 0 until minOf(binds.length(),4096)){
+                        val b=binds.optJSONObject(i)?:continue
+                        val n=b.optInt("node",-1);val index=b.optInt("index",-1)
+                        if(n in 0 until nodes.length()&&index in 0..255)values.add(VrmMorph(n,index,weight(b.optDouble("weight",0.0),1.0)))
+                    }
+                    if(values.isNotEmpty())result[key]=VrmExpression(values,e.optBoolean("isBinary"),e.optString("overrideBlink","none"),e.optString("overrideMouth","none"))
+                }
+            }else{
+                val groups=ext.optJSONObject("VRM")?.optJSONObject("blendShapeMaster")?.optJSONArray("blendShapeGroups")
+                val aliases=mapOf("joy" to "happy","sorrow" to "sad","fun" to "relaxed","a" to "aa","blink_l" to "blinkLeft","blink_r" to "blinkRight")
+                val meshNodes=mutableMapOf<Int,MutableList<Int>>()
+                for(n in 0 until nodes.length()){
+                    val m=nodes.optJSONObject(n)?.optInt("mesh",-1)?:-1
+                    if(m>=0)meshNodes.getOrPut(m){mutableListOf()}.add(n)
+                }
+                if(groups!=null)for(i in 0 until minOf(groups.length(),256)){
+                    val e=groups.optJSONObject(i)?:continue
+                    val preset=e.optString("presetName").lowercase(java.util.Locale.ROOT)
+                    if(preset.isBlank()||preset=="unknown")continue
+                    val binds=e.optJSONArray("binds")?:continue
+                    val values=ArrayList<VrmMorph>()
+                    for(j in 0 until minOf(binds.length(),4096)){
+                        val b=binds.optJSONObject(j)?:continue
+                        val index=b.optInt("index",-1)
+                        if(index !in 0..255)continue
+                        for(n in meshNodes[b.optInt("mesh",-1)].orEmpty()){
+                            if(values.size>=4096)break
+                            values.add(VrmMorph(n,index,weight(b.optDouble("weight",0.0),100.0)))
+                        }
+                    }
+                    if(values.isNotEmpty())result[aliases[preset]?:preset]=VrmExpression(values,e.optBoolean("isBinary"))
+                }
+            }
+            if(result.isEmpty())return StudioVrmModel(bytes,emptyMap())
+            for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
+            val encoded=doc.toString().toByteArray(Charsets.UTF_8)
+            val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val updated=if(bytes.size>=20&&b.getInt(0)==MAGIC){
+                val oldEnd=20+b.getInt(12)
+                val padded=(encoded.size+3)/4*4
+                val total=20+padded+bytes.size-oldEnd
+                require(total<=StudioModelImport.MAX_BYTES+2*1024*1024)
+                val out=ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+                out.putInt(MAGIC).putInt(2).putInt(total).putInt(padded).putInt(JSON).put(encoded)
+                repeat(padded-encoded.size){out.put(32.toByte())}
+                out.put(bytes,oldEnd,bytes.size-oldEnd)
+                out.array()
+            }else encoded
+            return StudioVrmModel(updated,result)
+        }
+    }
+}
+
+/** Procedural amplitude, not phoneme or facial-emotion inference. */
+internal object StudioVrmMotion{
+    fun blink(elapsed:Long):Float{
+        val time=elapsed.coerceAtLeast(0L)%4200L
+        return (1f-abs(time-3900L)/110f).coerceIn(0f,1f)
+    }
+    fun mouth(db:Float?,strength:Float):Float{
+        if(db==null||!db.isFinite())return 0f
+        return ((db+48f)/34f).coerceIn(0f,1f)*strength.coerceIn(0f,1f)
+    }
+    fun weights(expressions:Map<String,VrmExpression>,settings:StudioVrmSettings,elapsed:Long,db:Float?):Map<VrmMorph,Float>{
+        val result=linkedMapOf<VrmMorph,Float>()
+        fun amount(e:VrmExpression,v:Float)=if(e.binary){if(v>.5f)1f else 0f}else v.coerceIn(0f,1f)
+        val manual=expressions[settings.expression]
+        val m=manual?.let{amount(it,settings.strength)}?:0f
+        fun factor(mode:String)=when(mode){"block"->if(m>0f)0f else 1f;"blend"->1f-m;else->1f}
+        fun add(e:VrmExpression?,v:Float,f:Float=1f){
+            if(e==null)return
+            val a=if(e.binary&&f<1f)0f else amount(e,v)*f
+            for(bind in e.binds){
+                val key=bind.copy(weight=1f)
+                result[key]=((result[key]?:0f)+a*bind.weight).coerceIn(0f,1f)
+            }
+        }
+        add(manual,m)
+        if(settings.blink){
+            val f=factor(manual?.blinkOverride?:"none")
+            if(expressions.containsKey("blink"))add(expressions["blink"],blink(elapsed),f)
+            else{add(expressions["blinkLeft"],blink(elapsed),f);add(expressions["blinkRight"],blink(elapsed),f)}
+        }
+        if(settings.lips)add(expressions["aa"],mouth(db,settings.lipStrength),factor(manual?.mouthOverride?:"none"))
+        return result
+    }
+}
+
+/** Only bound morph targets are changed. Other morph indices remain untouched.
+ * Restore controlled indices every frame, including switching duplicated layers. */
+internal class StudioVrmFace(private val engine:Engine,asset:FilamentAsset,private val expressions:Map<String,VrmExpression>){
+    private val targets=mutableMapOf<Pair<Int,Int>,Int>()
+    init{
+        val manager=engine.renderableManager
+        for(b in expressions.values.flatMap{it.binds}.distinctBy{it.node to it.index}){
+            val entity=asset.getFirstEntityByName(StudioVrmModel.nodeName(b.node))
+            if(entity==0)continue
+            val i=manager.getInstance(entity)
+            if(i!=0&&b.index<manager.getMorphTargetCount(i))targets[b.node to b.index]=entity
+        }
+    }
+    fun apply(settings:StudioVrmSettings,elapsed:Long,db:Float?){
+        val values=StudioVrmMotion.weights(expressions,settings,elapsed,db)
+        val manager=engine.renderableManager
+        for((key,entity) in targets){
+            val instance=manager.getInstance(entity)
+            if(instance!=0)manager.setMorphWeights(instance,floatArrayOf(values[VrmMorph(key.first,key.second,1f)]?:0f),key.second)
+        }
+    }
+}

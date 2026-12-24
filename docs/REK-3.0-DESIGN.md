@@ -53,3 +53,6 @@ Chat is now an ordered custom-scene source with selectable visible message count
 
 ### Chat appearance and platform marks
 Six per-layer styles with colors, font size, transparency, author visibility and provider filter. On-video provider identification is a small vector logo only, never a platform-name prefix. Existing layouts default to Classic. Provider aggregation follows in a separate change. Neutral pose signed-zero correction addresses the failed motion test without modifying its assertion.
+
+### VRM morph expressions (beta)
+VRM 0.x blendShapeGroup mesh bindings and VRM 1.0 preset node bindings are mapped to Filament morph targets by deterministic in-memory node names. Per-layer emotion selection, intensity, timed blink and mic-level mouth opening share the live/local compositor. Honors binary presets and manual expression blink/mouth overrides. Does not implement full facial tracking, phoneme analysis, custom/material/texture expression binds or Spring Bones/MToon. Existing model files remain unchanged. Native device validation required.
