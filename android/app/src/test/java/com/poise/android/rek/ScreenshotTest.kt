@@ -42,13 +42,13 @@ class ScreenshotTest {
     @Test fun a_home() = shot("01_home")
 
     @Test fun b_settings() {
-        open("Ajustes", "Settings")
+        open("Gravação")
         open("Calls (Shizuku)", "Volumes")
         shot("02_settings")
     }
 
     @Test fun f_gallery() {
-        open("Galeria", "Gallery")
+        open("Galeria")
         shot("06_gallery")
     }
 
@@ -58,13 +58,13 @@ class ScreenshotTest {
     }
 
     @Test fun e_diagnostics() {
-        open("Ajustes", "Settings")
+        open("Opções")
         compose.onAllNodesWithText("Diagnóstico", substring = true).onFirst().performScrollTo().performClick()
         shot("05_diagnostics")
     }
 
     @Test fun h_studio() {
-        open("Studio")
+        open("Live")
         shot("08_studio")
     }
 
