@@ -24,7 +24,8 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 import kotlin.math.sin
@@ -41,15 +42,27 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
     private var gpu: Gpu?=null
 
     fun render(layer: StudioLayer,elapsed: Long,motion: AvatarMotion = AvatarMotion()): Bitmap {
-        check(!closed)
-        val task=FutureTask {
-            val renderer=gpu ?: Gpu(context.applicationContext).also { gpu=it }
-            renderer.render(layer,elapsed,motion)
+        val task=CompletableFuture<Bitmap>()
+        synchronized(this) {
+            check(!closed)
+            check(handler.post {
+                if (!task.isCancelled) {
+                    try {
+                        val renderer=gpu ?: Gpu(context.applicationContext).also { gpu=it }
+                        val bitmap=renderer.render(layer,elapsed,motion)
+                        // A timeout/interruption cannot leave an unclaimed native bitmap.
+                        if(!task.complete(bitmap)) bitmap.recycle()
+                    } catch(e:Throwable) { task.completeExceptionally(e) }
+                }
+            })
         }
-        check(handler.post(task))
+        fun abandon() {
+            if(!task.cancel(false)) runCatching { task.getNow(null)?.recycle() }
+        }
         return try { task.get(30,TimeUnit.SECONDS) }
         catch(e:ExecutionException) { throw IllegalStateException("3D render failed",e.cause) }
-        catch(e:InterruptedException) { task.cancel(false); throw e }
+        catch(e:InterruptedException) { abandon(); throw e }
+        catch(e:TimeoutException) { abandon(); throw IllegalStateException("3D render timed out",e) }
     }
     @Synchronized override fun close() {
         if(closed)return
@@ -76,6 +89,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         private val camera: Camera
         private val loader: AssetLoader
         private var active: FilamentAsset?=null
+        // Reuse only buffers whose GPU readback has actually completed.
+        private var reusablePixels:ByteBuffer?=null
+        private val argb=IntArray(SIZE*SIZE)
 
         init {
             try {
@@ -136,7 +152,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 assets[id]=asset
                 bytesUsed+=bytes.size
                 return asset
-            } catch(e:Throwable) { loader.destroyAsset(asset); throw e }
+            } catch(e:Throwable) { faces.remove(id); springs.remove(id); loader.destroyAsset(asset); throw e }
         }
 
         fun render(layer:StudioLayer,elapsed:Long,motion:AvatarMotion):Bitmap {
@@ -173,7 +189,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             // Camera orbit relative to face displacement, not skeletal or expression tracking.
             camera.lookAt(center[0]+sin(angle)*cos(pitch)*distance,center[1]+sin(pitch)*distance,center[2]+cos(angle)*cos(pitch)*distance,
                 center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),sin(roll),cos(roll),0.0)
-            val pixels=ByteBuffer.allocateDirect(SIZE*SIZE*4)
+            val pixels=reusablePixels ?: ByteBuffer.allocateDirect(SIZE*SIZE*4)
+            reusablePixels=null
+            pixels.clear()
             val ready=CountDownLatch(1)
             val descriptor=Texture.PixelBufferDescriptor(pixels,Texture.Format.RGBA,Texture.Type.UBYTE,1,0,0,0,
                 Handler(Looper.getMainLooper()),Runnable { ready.countDown() })
@@ -182,7 +200,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             try { renderer.render(view); renderer.readPixels(0,0,SIZE,SIZE,descriptor) } finally { renderer.endFrame() }
             engine.flushAndWait()
             check(ready.await(3,TimeUnit.SECONDS)) { "GPU readback timed out" }
-            val argb=IntArray(SIZE*SIZE)
+            reusablePixels=pixels
             pixels.rewind()
             for(i in argb.indices) {
                 val r=pixels.get().toInt() and 255; val g=pixels.get().toInt() and 255
@@ -201,7 +219,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         override fun close() {
             active?.let { runCatching { scene.removeEntities(it.entities) } }
             assets.values.forEach { runCatching { loader.destroyAsset(it) } }
-            assets.clear(); faces.clear(); springs.clear(); active=null
+            assets.clear(); faces.clear(); springs.clear(); active=null; reusablePixels=null
             runCatching { engine.flushAndWait() }
             releaseOwned()
         }
