@@ -130,6 +130,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("agc", liveDraft.micAgc.value).putExtra("gate", liveDraft.micGate.value).putExtra("denoiseIntensity", liveDraft.micDenoise.value)
                     .putExtra("voiceMix", liveDraft.voiceMix.value).putExtra("gameMix", liveDraft.gameMix.value).putExtra("masterMix", liveDraft.masterMix.value)
                     .putExtra("shizuku", request.shizuku).putExtra("micPriority", liveDraft.micPriority.value).putExtra("callMix", liveDraft.callMix.value)
+                    .putExtra("controlMode", liveDraft.controlMode.value)
                     .putExtra("avatar", request.avatar != null)
                     .putExtra("avatarX", request.avatar?.placement?.x ?: 0f).putExtra("avatarY", request.avatar?.placement?.y ?: 100f)
                     .putExtra("avatarSize", request.avatar?.placement?.size ?: 28f).putExtra("avatarOpacity", request.avatar?.placement?.opacity ?: 100f)
@@ -225,7 +226,15 @@ class RekActivity : ComponentActivity() {
         liveDraft.callMix.value = runCatching { p.getFloat("live.callMix", .65f) }.getOrDefault(.65f)
         liveDraft.gameMix.value = runCatching { p.getFloat("live.gameMix", .65f) }.getOrDefault(.65f)
         liveDraft.masterMix.value = runCatching { p.getFloat("live.masterMix", 1f) }.getOrDefault(1f)
-        liveDraft.model.value = runCatching { p.getString("live.model", "Off") ?: "Off" }.getOrDefault("Off")
+        liveDraft.model.value = runCatching { p.getString("live.model", "Off") ?: "Off" }.getOrDefault("Off").takeIf { it in setOf("Off","DF3","GTCRN") } ?: "Off"
+        liveDraft.controlMode.value = LiveVolumeControl.mode(runCatching { p.getString("live.controlMode", "MIX") }.getOrNull())
+        liveDraft.profile.value = runCatching { LiveProfile.valueOf(p.getString("live.profile", "CUSTOM") ?: "CUSTOM") }.getOrDefault(LiveProfile.CUSTOM)
+        liveDraft.audio.value = runCatching { p.getString("live.audio", "mix") }.getOrNull()?.takeIf { it in setOf("mix","mic","device") } ?: "mix"
+        liveDraft.shellRequested.value = runCatching { p.getBoolean("live.shizuku", false) }.getOrDefault(false)
+        liveDraft.resolution.intValue = runCatching { p.getInt("live.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
+        liveDraft.bitrate.intValue = runCatching { p.getInt("live.bitrate", 4) }.getOrDefault(4).coerceIn(2,liveDraft.profile.value.maxBitrate)
+        liveDraft.localCopy.value = runCatching { p.getBoolean("live.localCopy", false) }.getOrDefault(false)
+        liveDraft.isolatedTracks.value = liveDraft.localCopy.value && runCatching { p.getBoolean("live.isolatedTracks", false) }.getOrDefault(false)
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
@@ -243,7 +252,12 @@ class RekActivity : ComponentActivity() {
             .putFloat("live.callMix", liveDraft.callMix.value)
             .putFloat("live.gameMix", liveDraft.gameMix.value)
             .putFloat("live.masterMix", liveDraft.masterMix.value)
-            .putString("live.model", liveDraft.model.value).apply()
+            .putString("live.model", liveDraft.model.value)
+            .putString("live.controlMode", liveDraft.controlMode.value)
+            .putString("live.profile", liveDraft.profile.value.name).putString("live.audio", liveDraft.audio.value)
+            .putBoolean("live.shizuku", liveDraft.shellRequested.value)
+            .putInt("live.resolution", liveDraft.resolution.intValue).putInt("live.bitrate", liveDraft.bitrate.intValue)
+            .putBoolean("live.localCopy", liveDraft.localCopy.value).putBoolean("live.isolatedTracks", liveDraft.isolatedTracks.value).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -297,7 +311,6 @@ class RekActivity : ComponentActivity() {
                                         else if (!s.finalizing) {
                                             SourcesCard()
                                             Result(s)
-                                            CallReadyCard { tab = 5 }
                                         }
                                         if (!s.finalizing) {
                                             SectionTitle(t("Configurações da gravação", "Recording settings"))

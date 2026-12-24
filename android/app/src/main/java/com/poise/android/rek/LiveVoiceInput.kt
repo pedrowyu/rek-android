@@ -59,14 +59,14 @@ internal class LiveVoiceProcessor(context: Context, model: String, gainDb: Float
 
 /** Independent microphone with bounded FIFO. Never changes call routing. */
 internal class LiveVoiceInput(private val processor: LiveVoiceProcessor, private val source: String,
-    private val ring: LiveVoiceRing, private val report: (String?) -> Unit) {
+    private val ring: LiveVoiceRing, private val preferred: android.media.AudioDeviceInfo? = null, private val report: (String?) -> Unit) {
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
 
     fun start() {
         val mic = MicCapture(processor.sampleRate, processor.frameSize, echoReduce = false, noFx = false)
         try {
-            mic.open(source)
+            mic.open(source, preferred)
             running.set(true)
             worker = Thread({
                 try {

@@ -66,6 +66,7 @@ internal class LiveStudioDraft(initialModel: String = "Off") {
     val callMix = mutableStateOf(.65f)
     val gameMix = mutableStateOf(.65f)
     val masterMix = mutableStateOf(1f)
+    val controlMode = mutableStateOf("MIX")
 }
 
 @Composable
@@ -148,9 +149,13 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveControlRuntimePanel(state,t)
                 LiveAvatarRuntimePanel(state, t)
                 SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
+                if (state.audio != "mic") LiveVolumeModeSelector(state.controlMode, true, t) {
+                    activeDraft.controlMode.value = it; RekLiveService.setControlMode(it)
+                }
+                val basic = state.controlMode == "BASIC"
                 if (state.audio != "device") {
                     LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
-                        { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) })
+                        { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) }, mixerEnabled = !basic)
                     if (state.aiModel != "Off") Badge(state.aiModel, Rek.Accent)
                     state.micIssue?.let { issue -> Text(if (issue == "silenced")
                         t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
@@ -162,15 +167,15 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     val gameLabel = if (state.advanced && !state.splitCall) t("Jogo + mídia + call", "Game + media + call")
                         else t("Jogo / mídia", "Game / media")
                     LiveChannel(gameLabel, state.gamePeakDb, state.gameGain, state.gameMuted, t,
-                        { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) })
+                        { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) }, mixerEnabled = !basic)
                 }
                 if (state.splitCall) {
                     LiveChannel(t("Call", "Call"), state.callPeakDb, state.callGain, state.callMuted, t,
-                        { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) })
+                        { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) }, mixerEnabled = !basic)
                 }
                 Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
                     if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
-                Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
+                if (!basic) Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
                     RekLiveService.setGain(it)
                 }
                 ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
@@ -330,14 +335,16 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
 
 @Composable
 private fun LiveChannel(label: String, peak: Float?, gain: Float, muted: Boolean,
-    t: (String, String) -> String, onGain: (Float) -> Unit, onMute: () -> Unit) {
+    t: (String, String) -> String, onGain: (Float) -> Unit, onMute: () -> Unit, mixerEnabled: Boolean = true) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)
         .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Meter(label, if (muted) null else peak, Rek.Green, if (muted) t("Mutado", "Muted") else null)
-        Level(t("Volume", "Volume"), (gain * 100).toInt().toString() + "%", gain, 0f..1.5f, onChange = onGain)
-        ActionButton(if (muted) t("Ativar canal", "Unmute channel") else t("Mutar canal", "Mute channel"),
-            Modifier.fillMaxWidth(), primary = muted, onClick = onMute)
+        if (mixerEnabled) {
+            Level(t("Volume", "Volume"), (gain * 100).toInt().toString() + "%", gain, 0f..1.5f, onChange = onGain)
+            ActionButton(if (muted) t("Ativar canal", "Unmute channel") else t("Mutar canal", "Mute channel"),
+                Modifier.fillMaxWidth(), primary = muted, onClick = onMute)
+        }
     }
 }
 
@@ -349,8 +356,10 @@ private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, en
         Drawer("live-mic", t("Microfone da live", "Live microphone"), d.micPriority.value + " · " + d.model.value) {
             SectionTitle(t("Prioridade do microfone", "Microphone priority"))
             Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), d.micPriority.value, enabled) { d.micPriority.value = it }
-            Text(t("Solo prioriza sua voz; Call prioriza o microfone da chamada quando a rota permite.",
-                "Solo prioritizes your voice; Call prioritizes the call microphone where supported."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Solo: rota normal. Call: solicita o microfone interno em rotas compatíveis para preservar a call. O Android pode recusar o compartilhamento.",
+                "Solo: normal route. Call: requests the built-in mic on compatible routes to preserve the call. Android may refuse sharing."), color = Rek.Sub, fontSize = 12.sp)
+            if (audio == "mic") Text(t("Na live só de voz, o encoder controla a rota e não permite fixar o dispositivo.",
+                "In voice-only live, the encoder controls routing and cannot pin the input device."), color = Rek.Amber, fontSize = 12.sp)
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             SelectBox(listOf("MIC" to "MIC", "DEFAULT" to t("Padrão","Default"), "VOICE_RECOGNITION" to "VR",
                 "UNPROCESSED" to "RAW", "CAMCORDER" to "CAM", "VOICE_COMMUNICATION" to "CALL"), d.micSource.value, enabled) { d.micSource.value = it }
@@ -363,14 +372,33 @@ private fun LiveAudioSetup(d: LiveStudioDraft, audio: String, shell: Boolean, en
             Segmented(listOf("OFF" to t("Desligado","Off"), "LIGHT" to t("Leve","Light"), "STANDARD" to t("Padrão","Standard"), "STRONG" to t("Forte","Strong")), d.micGate.value, enabled) { d.micGate.value = it }
         }
     }
-    Drawer("live-volumes", t("Volumes da live","Live volumes"), t("Mixer independente da gravação","Independent recording and live mixers")) {
+    Drawer("live-volumes", t("Volumes da live","Live volumes"), t("Independentes da gravação","Independent from recording")) {
+        if (audio != "mic") LiveVolumeModeSelector(d.controlMode.value, enabled, t) { d.controlMode.value = it }
+        if (audio == "mic" || d.controlMode.value != "BASIC") {
         if (audio != "device") Level(t("Sua voz","Your voice"), pct(d.voiceMix.value), d.voiceMix.value, 0f..1.5f, enabled) { d.voiceMix.value = it }
         if (audio != "mic") {
             Level(t("Jogo / mídia","Game / media"), pct(d.gameMix.value), d.gameMix.value, 0f..1.5f, enabled) { d.gameMix.value = it }
             if (shell) Level(t("Call (quando separada)","Call (when split)"), pct(d.callMix.value), d.callMix.value, 0f..1.5f, enabled) { d.callMix.value = it }
         }
         Level(t("Volume geral da live","Live master volume"), pct(d.masterMix.value), d.masterMix.value, 0f..1.5f, enabled) { d.masterMix.value = it }
+        }
         Text(t("Esses valores são usados ao iniciar a live. O mixer da gravação permanece separado.",
             "These values are used at broadcast start. Recording mixer settings remain separate."), color = Rek.Sub, fontSize = 12.sp)
     }
+}
+
+@Composable
+private fun LiveVolumeModeSelector(mode: String, enabled: Boolean, t: (String,String) -> String, onChange: (String) -> Unit) {
+    SectionTitle(t("Controle de volume", "Volume control"))
+    Segmented(listOf("BASIC" to t("Básico","Basic"), "MIX" to "Mixer", "ADVANCED" to t("Avançado","Advanced")), mode, enabled, onChange)
+    Text(when (mode) {
+        "BASIC" -> t("Só os botões do celular ajustam os canais de mídia e call a partir dos volumes salvos. Mixer desativado. Zero silencia.",
+            "Only phone buttons adjust media and call relative to saved levels. Mixer disabled. Zero mutes.")
+        "ADVANCED" -> t("Botões do celular e mixer multiplicam os volumes. O volume ao entrar no modo é a referência.",
+            "Phone buttons and mixer multiply gains. Volume on entering the mode is the reference.")
+        else -> t("Só os controles internos ajustam os ganhos do mixer; os botões do celular não aplicam ganho adicional.",
+            "Only internal controls set mixer gains; phone buttons do not apply additional gain.")
+    }, color = Rek.Sub, fontSize = 12.sp)
+    if (mode != "MIX") Text(t("Sem faixa de call separada, jogo e call seguem a mídia juntos.",
+        "Without a separate call track, game and call follow media together."), color = Rek.Sub, fontSize = 12.sp)
 }

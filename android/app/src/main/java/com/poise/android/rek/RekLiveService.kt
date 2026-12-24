@@ -12,6 +12,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaMetadataRetriever
+import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -54,7 +55,8 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remoteStatus: String = "off", val remoteName: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
-    val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off") {
+    val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off",
+    val controlMode: String = "MIX") {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -75,14 +77,15 @@ class RekLiveService : Service() {
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
-        internal fun setGain(value: Float) { state.update { if (it.busy) it.copy(gain = value.coerceIn(0f, 1.5f)) else it } }
+        internal fun setControlMode(value: String) { state.update { if (it.busy && it.audio != "mic") it.copy(controlMode = LiveVolumeControl.mode(value)) else it } }
+        internal fun setGain(value: Float) { state.update { if (it.busy && it.controlMode != "BASIC") it.copy(gain = value.coerceIn(0f, 1.5f)) else it } }
         internal fun setMuted(muted: Boolean) { state.update { if (it.busy) it.copy(muted = muted, peakDb = if (muted) null else it.peakDb) else it } }
         internal fun setChannelGain(voice: Boolean, value: Float) {
-            state.update { if (!it.busy) it else if (voice) it.copy(voiceGain = value.coerceIn(0f, 1.5f))
+            state.update { if (!it.busy || it.controlMode == "BASIC") it else if (voice) it.copy(voiceGain = value.coerceIn(0f, 1.5f))
                 else it.copy(gameGain = value.coerceIn(0f, 1.5f)) }
         }
         internal fun setCallGain(value: Float) {
-            state.update { if (it.busy && it.splitCall) it.copy(callGain = value.coerceIn(0f, 1.5f)) else it }
+            state.update { if (it.busy && it.splitCall && it.controlMode != "BASIC") it.copy(callGain = value.coerceIn(0f, 1.5f)) else it }
         }
         internal fun setCallMute(muted: Boolean) {
             state.update { if (it.busy && it.splitCall) it.copy(callMuted = muted, callPeakDb = if (muted) null else it.callPeakDb) else it }
@@ -334,6 +337,9 @@ class RekLiveService : Service() {
         val source = intent.getStringExtra("micSource") ?: "MIC"
         advanced = intent.getBooleanExtra("shizuku", false) && audio != "mic"
         val pinnedMic = intent.getStringExtra("micPriority") == "CALL"
+        val controlMode = if (audio == "mic") "MIX" else LiveVolumeControl.mode(intent.getStringExtra("controlMode"))
+        val audioManager = getSystemService(AudioManager::class.java)
+        val phoneVolume = LivePhoneVolume(audioManager)
         val callGain = intent.getFloatExtra("callMix", .65f).coerceIn(0f, 1.5f)
         sessionStarted = true
         val micGain = intent.getFloatExtra("micGain", 12f).coerceIn(0f, 30f)
@@ -353,7 +359,7 @@ class RekLiveService : Service() {
         intent.removeExtra("endpoint")
         state.value = LiveStatus("starting", host = dest.host, audio = audio, gain = master,
             voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
-            advanced = advanced, callGain = callGain,
+            advanced = advanced, callGain = callGain, controlMode = controlMode,
             browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
             browserPlacement = browserConfig?.placement ?: LiveLayerPlacement(),
             cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
@@ -446,7 +452,7 @@ class RekLiveService : Service() {
                         val processor = if (wantVoice) LiveVoiceProcessor(this, model, micGain, agc, gate, strength) else null
                         acquiredProcessor = processor
                         if (wantTracks) openTracks(localId,layout.voice,if (layout.internal) 1 else 0,layout.split)
-                        val sourceAudio = ShellLiveAudio(shell, layout, processor, { state.value }, { levels ->
+                        val sourceAudio = ShellLiveAudio(shell, layout, processor, { phoneVolume.apply(state.value) }, { levels ->
                             state.update { current ->
                                 if (!finishing && generation == id && current.busy) current.copy(
                                     peakDb = if (current.muted) null else levels.master,
@@ -528,7 +534,9 @@ class RekLiveService : Service() {
             val ring = LiveVoiceRing()
             val processor = if (audio == "device") null else LiveVoiceProcessor(this, model, micGain, agc, gate, strength)
             if (audio == "mix") {
-                val input = LiveVoiceInput(checkNotNull(processor), source, ring) { issue ->
+                val preferred = if (pinnedMic) runCatching { audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                    .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC } }.getOrNull() else null
+                val input = LiveVoiceInput(checkNotNull(processor), source, ring, preferred) { issue ->
                     state.update { if (it.busy && it.audio == "mix") it.copy(micIssue = issue) else it }
                 }
                 voiceInput = input
@@ -542,7 +550,7 @@ class RekLiveService : Service() {
             display.setCustomAudioEffect(object : CustomAudioEffect() {
                 private var lastMeter = 0L
                 override fun process(pcmBuffer: ByteArray): ByteArray {
-                    val settings = state.value
+                    val settings = phoneVolume.apply(state.value)
                     val levels = if (audio == "mic") {
                         val voice = checkNotNull(processor).direct(pcmBuffer)
                         isolated?.offerMic(voice,pcmBuffer.size/2,settings.muted || settings.voiceMuted)
