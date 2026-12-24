@@ -28,7 +28,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO")
+    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO", val offline: Boolean = false)
 
 /** In-memory workspace: switching tabs must not discard an in-progress live setup.
  * Stream credentials stay in memory only; audio defaults are saved separately by RekActivity.
@@ -79,7 +79,7 @@ internal class LiveStudioDraft(initialModel: String = "Off") {
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
     onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), draft: LiveStudioDraft? = null,
-    page: String = "overview", onPage: (String) -> Unit = {}, companionContent: @Composable (Boolean) -> Unit = {}, onStop: () -> Unit) {
+    page: String = "overview", onPage: (String) -> Unit = {}, companionContent: @Composable (Boolean) -> Unit = {}, offline: Boolean = false, onStop: () -> Unit) {
     val localDraft = remember { LiveStudioDraft(initialModel) }
     val activeDraft = draft ?: localDraft
     val state by RekLiveService.state.collectAsState()
@@ -141,7 +141,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     }
     val canvasSize = if (state.busy && state.sceneWidth > 0 && state.sceneHeight > 0) state.sceneWidth to state.sceneHeight
         else VideoResolution.liveDimensions(displaySize.first, displaySize.second, resolution, format)
-    val editorStatus = if (state.busy) state else state.copy(sceneWidth = canvasSize.first, sceneHeight = canvasSize.second)
+    val editorStatus = if (state.busy) state else state.copy(sceneWidth = canvasSize.first, sceneHeight = canvasSize.second, offline = offline)
     val editable = !busy && !recording
     val externalLayers = buildSet {
         if (if (state.busy) state.avatarStatus != "off" else avatarEnabled) add(LiveEditorSource.AVATAR)
@@ -181,7 +181,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 LiveEditorSource.REMOTE -> {
                     LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
                         { remotePeer = it },{ remotePlacement = it },t)
-                    if (remotePeers.none { it.cameraAllowed }) ActionButton(t("Abrir Companion","Open Companion"), Modifier.fillMaxWidth(), enabled = editable) { onPage("companion") }
+                    if (!offline && remotePeers.none { it.cameraAllowed }) ActionButton(t("Abrir Companion","Open Companion"), Modifier.fillMaxWidth(), enabled = editable) { onPage("companion") }
                 }
                 else -> Unit
             }
@@ -195,7 +195,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         "audio" -> t("Áudio e mixer","Audio and mixer")
         "companion" -> "Companion"
         "files" -> t("Arquivos","Files")
-        else -> "Live Studio"
+        else -> if (offline) t("Gravação Studio","Studio recording") else "Live Studio"
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
         .border(1.dp, if (state.phase == "live") Rek.Primary else Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
@@ -203,25 +203,25 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (page != "overview") TextButton(onClick = { onPage("overview") }, enabled = !avatarImporting) { Text("‹") }
             Text(pageTitle, color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.weight(1f))
-            if (state.phase == "live") StatusPill("LIVE", Rek.Red) else Badge("BETA", Rek.Accent)
+            if (state.phase == "live") StatusPill(if (offline) "REC" else "LIVE", Rek.Red) else Badge("BETA", Rek.Accent)
         }
         // Keep Companion composed even when its UI is hidden, so changing pages
         // does not close a paired host before the live handoff.
-        companionContent(page == "companion" && !state.busy)
+        if (!offline) companionContent(page == "companion" && !state.busy)
         if (state.busy) {
-            Text(state.host.orEmpty(), color = Rek.Sub, fontSize = 13.sp)
+            Text(if (offline) t("Arquivo MP4 local","Local MP4 file") else state.host.orEmpty(), color = Rek.Sub, fontSize = 13.sp)
             Text(when (state.phase) {
-                "live" -> t("Transmissão conectada", "Broadcast connected")
+                "live" -> if (offline) t("Gravando composição","Recording composition") else t("Transmissão conectada", "Broadcast connected")
                 "stopping" -> t("Encerrando…", "Stopping…")
                 else -> t("Conectando…", "Connecting…")
             }, fontSize = 16.sp, color = Rek.Text)
             if (state.phase == "live") {
-                Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
-                if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
+                if (!offline) Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
+                if (state.localCopy && !offline) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
                 when (page) {
                     "overview" -> {
                         LiveCanvasPreview(canvasSize, t, state.scene)
-                        LiveWorkspaceMenu(t, true, false, onPage)
+                        LiveWorkspaceMenu(t, true, false, onPage, offline)
                     }
                     "scenes", "sources", "layers" -> Unit
                     "companion" -> {
@@ -270,16 +270,16 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         "Set the destination and format before starting the next broadcast."), color = Rek.Sub, fontSize = 12.sp)
                 }
             }
-            ActionButton(t("Encerrar transmissão", "End broadcast"), Modifier.fillMaxWidth(), primary = true,
+            ActionButton(if (offline) t("Encerrar gravação","End recording") else t("Encerrar transmissão", "End broadcast"), Modifier.fillMaxWidth(), primary = true,
                 enabled = state.phase != "stopping", onClick = onStop)
         } else {
             if (recording) Text(t("Encerre a gravação atual antes de transmitir.", "Stop the current recording before streaming."), color = Rek.Amber, fontSize = 13.sp)
             when (page) {
                 "overview" -> {
                     LiveCanvasPreview(canvasSize, t)
-                    Text(profile.label + "  ·  " + resolution + "p  ·  " + bitrate + " Mbps", color = Rek.Sub, fontSize = 13.sp)
-                    if (dest == null) Text(t("Configure o destino para liberar a transmissão.","Configure a destination to enable streaming."), color = Rek.Sub, fontSize = 12.sp)
-                    LiveWorkspaceMenu(t, false, avatarImporting, onPage)
+                    Text((if (offline) "MP4" else profile.label) + "  ·  " + resolution + "p  ·  " + bitrate + " Mbps", color = Rek.Sub, fontSize = 13.sp)
+                    if (!offline && dest == null) Text(t("Configure o destino para liberar a transmissão.","Configure a destination to enable streaming."), color = Rek.Sub, fontSize = 12.sp)
+                    LiveWorkspaceMenu(t, false, avatarImporting, onPage, offline)
                 }
                 "destination" -> {
                     Text(t("Use a URL e a chave de transmissão fornecidas pela plataforma. RTMPS é recomendado.",
@@ -311,7 +311,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }
                 "format" -> {
                     LiveCanvasPreview(canvasSize,t)
-                    SectionTitle(t("Proporção da transmissão","Broadcast aspect ratio"))
+                    SectionTitle(if (offline) t("Proporção da gravação","Recording aspect ratio") else t("Proporção da transmissão","Broadcast aspect ratio"))
                     Segmented(listOf("AUTO" to t("Automática","Auto"), "LANDSCAPE" to "16:9", "PORTRAIT" to "9:16"), format, editable) { format = it }
                     Text(t("Formato de saída do encoder. Para o melhor enquadramento, posicione o celular na orientação escolhida antes de iniciar. O recorte e a escala dependem da captura do Android.",
                         "Encoder output format. For best framing, orient your phone before starting. Capture cropping and scaling depend on Android."), color = Rek.Sub, fontSize = 12.sp)
@@ -344,11 +344,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel."), color = Rek.Sub, fontSize = 12.sp)
                 }
                 "files" -> {
-                    Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
+                    if (!offline) Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
                     Toggle(t("Salvar faixas independentes","Save isolated tracks"),
                         t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
                             "Voice, game/media and call WAVs when available. Pre-fader, respects mutes. Consent required."),
-                        isolatedTracks,localCopy && !busy && !recording) { isolatedTracks = it }
+                        isolatedTracks,(offline || localCopy) && !busy && !recording) { isolatedTracks = it }
                     LiveTracksExportPanel(state,!busy && !recording,t)
                 }
                 "scenes", "sources", "layers" -> Unit
@@ -382,17 +382,17 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     else -> t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
-            if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
+            if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else if (offline) t("Iniciar gravação Studio","Start Studio recording") else t("Iniciar transmissão", "Start broadcast"),
+                Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
         }
     }
     if (editorOpen && (!state.busy || state.phase == "live")) {
         LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
             initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent)
     }
-    if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
-        AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
-            text = { Text(t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest.host +
+    if (confirm && (offline || dest != null) && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
+        AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
+            text = { Text((if (offline) t("Sua tela e áudio serão gravados em MP4 no aparelho, sem conexão RTMP","Your screen and audio will be recorded to local MP4, without RTMP") else t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest?.host.orEmpty()) +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
                 (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
                     " The broadcast includes call audio; confirm that all participants have consented.") else "") +
@@ -406,7 +406,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " Authorized Companion video will also be broadcast.") else "") +
                 (if (programPeer != null) t(" A composição da live, inclusive informações privadas visíveis, será compartilhada com o Companion escolhido.",
                     " The live composition, including any visible private information, will be shared with the selected Companion.") else "") +
-                (if (isolatedTracks && localCopy) t(" As faixas de áudio também serão salvas localmente; confirme o consentimento dos participantes.",
+                (if (isolatedTracks && (offline || localCopy)) t(" As faixas de áudio também serão salvas localmente; confirme o consentimento dos participantes.",
                     " Isolated audio tracks will also be saved locally; confirm participants' consent.") else "") +
                 (if (chatConfig != null) t(" O chat será compartilhado com o Companion do monitor.",
                     " Chat will be shared with the monitor Companion.") else "") +
@@ -416,12 +416,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " Other Companion connections will be closed.") else "") +
                 (if (browserConfig != null) t(" O widget externo também aparecerá no vídeo. Use apenas fontes confiáveis, sem dados privados.",
                     " The external widget will also appear in the video. Use only trusted sources without private data.") else "") +
-                (if (dest.secure) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
+                (if (offline || dest?.secure == true) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
+                val request = LiveRequest(if (offline) "" else endpoint, if (offline) "" else key, audio, resolution, bitrate, offline || localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,localCopy && isolatedTracks,format)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks,format,offline)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
@@ -528,13 +528,13 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
 }
 
 @Composable
-private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit) {
+private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit, offline: Boolean = false) {
     val items = if (live) listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Mixer","Mixer"),
         "companion" to "Companion", "files" to t("Arquivos","Files"))
         else listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
             "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "companion" to "Companion", "files" to t("Arquivos","Files"))
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (pair in items.chunked(2)) {
+        for (pair in items.filterNot { offline && it.first in setOf("destination","companion") }.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((id, label) in pair) {
                     Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)

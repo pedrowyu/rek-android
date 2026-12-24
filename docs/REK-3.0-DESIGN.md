@@ -25,3 +25,13 @@ A single scene editor opens from Live; the right tool rail switches Add source, 
 
 ## Custom scene expansion
 The Studio custom scene workspace uses persistent UUIDs and an ordered layer list without artificial scene/layer-count caps. Text, media (PNG/JPG/WebP photos, GIF, video) and offline ZXing QR share the real canvas renderer. Tap hit-test, drag/pinch, lock, visibility, duplicate, delete, and move-up/down operate on the rendered layer model. Assets are private copies and duplicated layers share assets. GIF/video visual loops are sampled in a bounded worker, silent, with per-file decode/storage safety limits. Full framerate, video-source audio, per-scene camera/Web/2D/3D source instances, arbitrary ordering across existing GL filters, transition parity for custom scenes, asset garbage collection, and local Studio recording require follow-up. Custom scenes can be saved offline and applied explicitly during a live; existing presets and live source controls remain available. The existing recorder is untouched. 3D avatar support requires a real model renderer and lifecycle/tracking testing (e.g., glTF/VRM), not a placeholder source. Build/physical performance validation required before release.
+
+## Studio local recording output
+Recording now offers Classic (existing MicService unchanged) and Studio (the existing compositor/encoder, local MP4 only). Studio uses independent studioRecord.* audio/video settings and the shared scene library. It starts RootEncoder startRecord directly, without startStream, endpoint, key or platform login. Web sources still require network if explicitly enabled; Companion publishing is omitted in this mode. Scenes can be applied during recording, which initially starts with screen capture. No claim of classic recording DSP postproduction parity, pause/resume, physical stability or performance validation yet. CI compile and on-device local MP4 / microphone / playback / Shizuku / scene switching tests are release gates.
+
+## Deferred account integration backlog (after production work)
+- YouTube Google authorization, live creation and binding, metadata/chat.
+- Twitch OAuth and authorized stream key, metadata/chat.
+- Kick OAuth and authorized stream key, metadata/chat.
+- TikTok official live publishing eligibility/approval; manual RTMPS fallback for authorized accounts.
+- Facebook/Instagram evaluation. Never commit secrets or keys. Manual RTMP/RTMPS remains available and free.

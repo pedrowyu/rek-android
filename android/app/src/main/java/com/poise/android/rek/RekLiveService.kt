@@ -56,7 +56,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
     val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off",
-    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null) {
+    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null, val offline: Boolean = false) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -287,10 +287,11 @@ class RekLiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val offline = intent.getBooleanExtra("offline",false)
         val dest = LiveDestination.parse(intent.getStringExtra("endpoint").orEmpty(), intent.getStringExtra("key").orEmpty())
         @Suppress("DEPRECATION")
         val data = intent.getParcelableExtra<Intent>("projection")
-        if (dest == null || data == null) {
+        if ((!offline && dest == null) || data == null) {
             CompanionLiveHandoff.discard(remoteToken)
             state.value = LiveStatus("error", message = "invalid")
             stopSelf()
@@ -356,7 +357,7 @@ class RekLiveService : Service() {
         val voiceGain = intent.getFloatExtra("voiceMix", 1f).coerceIn(0f, 1.5f)
         val gameGain = intent.getFloatExtra("gameMix", .65f).coerceIn(0f, 1.5f)
         val master = intent.getFloatExtra("masterMix", 1f).coerceIn(0f, 1.5f)
-        val copy = intent.getBooleanExtra("copy", false)
+        val copy = offline || intent.getBooleanExtra("copy", false)
         val wantTracks = copy && intent.getBooleanExtra("isolatedTracks",false)
         val localId = System.currentTimeMillis()
         val size = intent.getIntExtra("resolution", 720).takeIf { it in listOf(480, 720, 1080) } ?: 720
@@ -365,7 +366,7 @@ class RekLiveService : Service() {
         // Remove credentials from the retained intent as soon as they are parsed.
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
-        state.value = LiveStatus("starting", host = dest.host, audio = audio, gain = master,
+        state.value = LiveStatus("starting", host = if (offline) null else dest?.host, audio = audio, gain = master, offline = offline,
             voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
             advanced = advanced, callGain = callGain, controlMode = controlMode,
             browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
@@ -492,7 +493,7 @@ class RekLiveService : Service() {
                         advancedStream = generic
                         generic.getStreamClient().setLogs(false)
                         generic.getStreamClient().setReTries(0)
-                        if (dest.secure) generic.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
+                        if (!offline && dest?.secure == true) generic.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
                         @Suppress("DEPRECATION")
                         val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
                         val (w, h) = VideoResolution.liveDimensions(metrics.widthPixels, metrics.heightPixels, size, format)
@@ -501,7 +502,7 @@ class RekLiveService : Service() {
                         if (finishing || generation != id) return@execute
                         installSceneFilter(generic.getGlInterface(), w, h)
                         state.update { it.copy(phase = "connecting", splitCall = layout.split) }
-                        generic.startStream(dest.publishUrl())
+                        if (!offline) generic.startStream(checkNotNull(dest).publishUrl())
                         if (copy && !finishing) {
                             val file = File(RecordingTracksStore.dir(this), localId.toString() + "_rek.mp4")
                             localFile = file
@@ -510,6 +511,7 @@ class RekLiveService : Service() {
                         }
                         handler.post {
                             if (generation == id && !finishing) {
+                                if (offline) checker.onConnectionSuccess()
                                 refresh()
                                 handler.postDelayed({
                                     if (generation == id && state.value.phase == "connecting") finish("timeout")
@@ -528,7 +530,7 @@ class RekLiveService : Service() {
             stream = display
             display.getStreamClient().setLogs(false)
             display.getStreamClient().setReTries(0)
-            if (dest.secure) display.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
+            if (!offline && dest?.secure == true) display.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
             display.setIntentResult(Activity.RESULT_OK, data)
             display.setMediaProjectionCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
@@ -586,7 +588,7 @@ class RekLiveService : Service() {
             })
             installSceneFilter(display.getGlInterface(), w, h)
             state.update { it.copy(phase = "connecting") }
-            display.startStream(dest.publishUrl())
+            if (!offline) display.startStream(checkNotNull(dest).publishUrl())
             if (copy) {
                 val dir = RecordingTracksStore.dir(this)
                 val file = File(dir, localId.toString() + "_rek.mp4")
@@ -594,6 +596,7 @@ class RekLiveService : Service() {
                 display.startRecord(file.absolutePath)
                 state.update { it.copy(localCopy = true) }
             }
+            if (offline) checker.onConnectionSuccess()
             refresh()
             handler.postDelayed({
                 if (generation == id && state.value.phase == "connecting") finish("timeout")
@@ -614,8 +617,8 @@ class RekLiveService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_wave)
-            .setContentTitle("REK Live")
-            .setContentText(if (s.phase == "live") t("Transmitindo ao vivo", "Broadcasting live") else t("Conectando…", "Connecting…"))
+            .setContentTitle(if (s.offline) "REK Studio" else "REK Live")
+            .setContentText(if (s.offline) { if(s.phase=="live") t("Gravando MP4","Recording MP4") else t("Preparando gravação…","Preparing recording…") } else if (s.phase == "live") t("Transmitindo ao vivo", "Broadcasting live") else t("Conectando…", "Connecting…"))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(0, t("Encerrar", "End"), stop).build()
     }
@@ -1108,8 +1111,9 @@ class RekLiveService : Service() {
         avatarLayer = null
         cameraLayer = null
         browserLayer = null
-        runCatching { if (display?.isRecording() == true) display.stopRecord() }
-        runCatching { display?.stopStream() }
+        val wasRecording = display?.isRecording() == true
+        runCatching { if (wasRecording) display?.stopRecord() }
+        if (!s.offline || !wasRecording) runCatching { display?.stopStream() }
         voiceInput?.stop()
         voiceInput = null
         runCatching { directVoice?.close() }

@@ -271,11 +271,11 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 }
             }
             error?.let { Text(it,color=Rek.Amber,fontSize=12.sp,modifier=Modifier.padding(8.dp)) }
-            if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending) {
+            if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else if (status.offline) t("Aplicar cena na gravação","Apply scene to recording") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending) {
                 if(persist()) context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.STUDIO_SCENE).putExtra("studioSceneId",scene.id))
             }
             if(status.sceneIssue) Text(t("Não foi possível renderizar a cena.","Scene rendering failed."),color=Rek.Amber,fontSize=12.sp)
-            if(status.phase!="live") Text(t("Salve e aplique durante a live. A captura inicia em Gameplay.","Save and apply during the live. Capture starts in Gameplay."),color=Rek.Sub,fontSize=11.sp,modifier=Modifier.padding(8.dp))
+            if(status.phase!="live") Text(if (status.offline) t("Salve e aplique durante a gravação. A captura inicia em Gameplay.","Save and apply during recording. Capture starts in Gameplay.") else t("Salve e aplique durante a live. A captura inicia em Gameplay.","Save and apply during the live. Capture starts in Gameplay."),color=Rek.Sub,fontSize=11.sp,modifier=Modifier.padding(8.dp))
         }
     }
     deleteScene?.let { id ->
