@@ -125,7 +125,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("programRequested", request.programPeer != null)
                     .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
                     .putExtra("remoteSize",request.remotePlacement.size).putExtra("remoteOpacity",request.remotePlacement.opacity)
-                    .putExtra("audio", request.audio).putExtra("resolution", request.resolution)
+                    .putExtra("audio", request.audio).putExtra("resolution", request.resolution).putExtra("format", request.format)
                     .putExtra("model", request.model).putExtra("micSource", liveDraft.micSource.value).putExtra("micGain", liveDraft.micGain.value)
                     .putExtra("agc", liveDraft.micAgc.value).putExtra("gate", liveDraft.micGate.value).putExtra("denoiseIntensity", liveDraft.micDenoise.value)
                     .putExtra("voiceMix", liveDraft.voiceMix.value).putExtra("gameMix", liveDraft.gameMix.value).putExtra("masterMix", liveDraft.masterMix.value)
@@ -233,6 +233,7 @@ class RekActivity : ComponentActivity() {
         liveDraft.shellRequested.value = runCatching { p.getBoolean("live.shizuku", false) }.getOrDefault(false)
         liveDraft.resolution.intValue = runCatching { p.getInt("live.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
         liveDraft.bitrate.intValue = runCatching { p.getInt("live.bitrate", 4) }.getOrDefault(4).coerceIn(2,liveDraft.profile.value.maxBitrate)
+        liveDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("live.format", "AUTO") }.getOrNull())
         liveDraft.localCopy.value = runCatching { p.getBoolean("live.localCopy", false) }.getOrDefault(false)
         liveDraft.isolatedTracks.value = liveDraft.localCopy.value && runCatching { p.getBoolean("live.isolatedTracks", false) }.getOrDefault(false)
     }
@@ -257,6 +258,7 @@ class RekActivity : ComponentActivity() {
             .putString("live.profile", liveDraft.profile.value.name).putString("live.audio", liveDraft.audio.value)
             .putBoolean("live.shizuku", liveDraft.shellRequested.value)
             .putInt("live.resolution", liveDraft.resolution.intValue).putInt("live.bitrate", liveDraft.bitrate.intValue)
+            .putString("live.format", liveDraft.format.value)
             .putBoolean("live.localCopy", liveDraft.localCopy.value).putBoolean("live.isolatedTracks", liveDraft.isolatedTracks.value).apply()
     }
 
@@ -277,7 +279,8 @@ class RekActivity : ComponentActivity() {
                     topBar = { Column { Header(s, live); HorizontalDividerCompat() } },
                     bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
                     key(tab) {
-                        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())
+                        val pageScroll = rememberScrollState()
+                        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(pageScroll)
                             .padding(horizontal = 18.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             when (tab) {
                                 0 -> {
@@ -322,7 +325,7 @@ class RekActivity : ComponentActivity() {
                                         }
                                     }
                                 }
-                                4 -> StudioTab(s)
+                                4 -> StudioTab(s, pageScroll)
                                 2 -> {
                                     PageHeading(t("Opções", "Options"), t("Seu REK, do seu jeito.", "Make REK yours."))
                                     RekUpdatePanel(updater, s.active || s.finalizing || live.busy || pendingLive != null, ::t)
@@ -384,16 +387,20 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun StudioTab(s: ProbeState) {
-        PageHeading("Live Studio", t("Configure sua transmissão.", "Set up your broadcast."))
+    @Composable private fun StudioTab(s: ProbeState, scroll: androidx.compose.foundation.ScrollState) {
         val live by RekLiveService.state.collectAsState()
-        CompanionPanel(companionWorkspace, !s.active && !s.finalizing && !live.busy && pendingLive == null, ::t)
+        var page by rememberSaveable { mutableStateOf("overview") }
+        LaunchedEffect(page) { scroll.scrollTo(0) }
+        androidx.activity.compose.BackHandler(page != "overview" && !liveDraft.avatarImporting.value) { page = "overview" }
         val remoteHost = companionWorkspace.host
         val remotePeers = if (remoteHost != null) {
             val companionState by remoteHost.state.collectAsState()
             companionState.peers.filter { it.status == "connected" }
         } else emptyList()
-        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, liveDraft.model.value, ::t, ::beginLive, remotePeers, draft = liveDraft) {
+        LiveStudioPanel(s.active || s.finalizing, pendingLive != null, liveDraft.model.value, ::t, ::beginLive, remotePeers, draft = liveDraft,
+            page = page, onPage = { page = it }, companionContent = { visible ->
+                CompanionPanel(companionWorkspace, !s.active && !s.finalizing && !live.busy && pendingLive == null, ::t, visible)
+            }) {
             startService(Intent(this@RekActivity, RekLiveService::class.java).setAction(RekLiveService.STOP))
         }
     }

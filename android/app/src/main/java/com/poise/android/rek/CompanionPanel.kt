@@ -69,7 +69,7 @@ internal class CompanionWorkspace {
 }
 
 @Composable
-internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: (String,String) -> String) {
+internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: (String,String) -> String, visible: Boolean = true) {
     var expanded by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf("host") }
     var addresses by remember { mutableStateOf(emptyList<CompanionAddress>()) }
@@ -112,6 +112,7 @@ internal fun CompanionPanel(workspace: CompanionWorkspace, enabled: Boolean, t: 
         if (!enabled) workspace.close()
     }
     DisposableEffect(workspace) { onDispose { workspace.close() } }
+    if (!visible) return
 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
         .border(1.dp,Rek.Line,RoundedCornerShape(20.dp)).padding(16.dp),

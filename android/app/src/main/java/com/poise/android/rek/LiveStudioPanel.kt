@@ -2,6 +2,12 @@ package com.poise.android.rek
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import android.view.WindowManager
+import android.util.DisplayMetrics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +28,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false)
+    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO")
 
 /** In-memory workspace: switching tabs must not discard an in-progress live setup.
  * Stream credentials stay in memory only; audio defaults are saved separately by RekActivity.
@@ -67,11 +73,13 @@ internal class LiveStudioDraft(initialModel: String = "Off") {
     val gameMix = mutableStateOf(.65f)
     val masterMix = mutableStateOf(1f)
     val controlMode = mutableStateOf("MIX")
+    val format = mutableStateOf("AUTO")
 }
 
 @Composable
 internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel: String, t: (String, String) -> String,
-    onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), draft: LiveStudioDraft? = null, onStop: () -> Unit) {
+    onStart: (LiveRequest) -> Unit, remotePeers: List<CompanionPeer> = emptyList(), draft: LiveStudioDraft? = null,
+    page: String = "overview", onPage: (String) -> Unit = {}, companionContent: @Composable (Boolean) -> Unit = {}, onStop: () -> Unit) {
     val localDraft = remember { LiveStudioDraft(initialModel) }
     val activeDraft = draft ?: localDraft
     val state by RekLiveService.state.collectAsState()
@@ -86,6 +94,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     val shellReady = !shellSelected || shellStatus == ShizukuBridge.Status.READY
     var resolution by activeDraft.resolution
     var bitrate by activeDraft.bitrate
+    var format by activeDraft.format
     var localCopy by activeDraft.localCopy
     var isolatedTracks by activeDraft.isolatedTracks
     var avatarEnabled by activeDraft.avatarEnabled
@@ -122,13 +131,39 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var confirm by remember { mutableStateOf(false) }
     val dest = remember(endpoint, key) { LiveDestination.parse(endpoint, key) }
     val busy = state.busy || pending
+    val configuration = LocalConfiguration.current
+    val context = LocalContext.current
+    val displaySize = remember(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+        metrics.widthPixels.coerceAtLeast(1) to metrics.heightPixels.coerceAtLeast(1)
+    }
+    val canvasSize = if (state.busy && state.sceneWidth > 0 && state.sceneHeight > 0) state.sceneWidth to state.sceneHeight
+        else VideoResolution.liveDimensions(displaySize.first, displaySize.second, resolution, format)
+    val editorStatus = if (state.busy) state else state.copy(sceneWidth = canvasSize.first, sceneHeight = canvasSize.second)
+    val editable = !busy && !recording
+    val pageTitle = when (page) {
+        "destination" -> t("Destino","Destination")
+        "format" -> t("Formato e qualidade","Format and quality")
+        "scenes" -> t("Editor de cenas","Scene editor")
+        "sources" -> t("Fontes e camadas","Sources and layers")
+        "audio" -> t("Áudio e mixer","Audio and mixer")
+        "companion" -> "Companion"
+        "files" -> t("Arquivos","Files")
+        else -> "Live Studio"
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card)
         .border(1.dp, if (state.phase == "live") Rek.Primary else Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Live Studio", color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.weight(1f))
+            if (page != "overview") TextButton(onClick = { onPage("overview") }, enabled = !avatarImporting) { Text("‹") }
+            Text(pageTitle, color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.weight(1f))
             if (state.phase == "live") StatusPill("LIVE", Rek.Red) else Badge("BETA", Rek.Accent)
         }
+        // Keep Companion composed even when its UI is hidden, so changing pages
+        // does not close a paired host before the live handoff.
+        companionContent(page == "companion" && !state.busy)
         if (state.busy) {
             Text(state.host.orEmpty(), color = Rek.Sub, fontSize = 13.sp)
             Text(when (state.phase) {
@@ -139,135 +174,179 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (state.phase == "live") {
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
-                LiveTracksStatusPanel(state,t)
-                LiveScenePanel(state, true, t)
-                LiveBrowserRuntimePanel(state, t)
-                LiveCameraRuntimePanel(state, t)
-                LiveRemoteCameraRuntimePanel(state,t)
-                LiveProgramRuntimePanel(state,t)
-                LiveChatRuntimePanel(state,t)
-                LiveControlRuntimePanel(state,t)
-                LiveAvatarRuntimePanel(state, t)
-                SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
-                if (state.audio != "mic") LiveVolumeModeSelector(state.controlMode, true, t) {
-                    activeDraft.controlMode.value = it; RekLiveService.setControlMode(it)
+                when (page) {
+                    "overview" -> {
+                        LiveCanvasPreview(canvasSize, t, state.scene)
+                        LiveWorkspaceMenu(t, true, false, onPage)
+                    }
+                    "scenes" -> LiveScenePanel(editorStatus, true, t)
+                    "sources" -> {
+                        LiveBrowserRuntimePanel(state, t)
+                        LiveCameraRuntimePanel(state, t)
+                        LiveAvatarRuntimePanel(state, t)
+                    }
+                    "companion" -> {
+                        LiveRemoteCameraRuntimePanel(state,t)
+                        LiveProgramRuntimePanel(state,t)
+                        LiveChatRuntimePanel(state,t)
+                        LiveControlRuntimePanel(state,t)
+                    }
+                    "files" -> LiveTracksStatusPanel(state,t)
+                    "audio" -> {
+                        SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
+                        if (state.audio != "mic") LiveVolumeModeSelector(state.controlMode, true, t) {
+                            activeDraft.controlMode.value = it; RekLiveService.setControlMode(it)
+                        }
+                        val basic = state.controlMode == "BASIC"
+                        if (state.audio != "device") {
+                            LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
+                                { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) }, mixerEnabled = !basic)
+                            if (state.aiModel != "Off") Badge(state.aiModel, Rek.Accent)
+                            state.micIssue?.let { issue -> Text(if (issue == "silenced")
+                                t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
+                                else t("Microfone indisponível.", "Microphone unavailable."), color = Rek.Amber, fontSize = 12.sp) }
+                        }
+                        if (state.advanced) Badge(if (state.splitCall) t("Shizuku · separado", "Shizuku · split")
+                            else t("Shizuku · combinado", "Shizuku · combined"), Rek.Accent)
+                        if (state.audio != "mic") {
+                            val gameLabel = if (state.advanced && !state.splitCall) t("Jogo + mídia + call", "Game + media + call")
+                                else t("Jogo / mídia", "Game / media")
+                            LiveChannel(gameLabel, state.gamePeakDb, state.gameGain, state.gameMuted, t,
+                                { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) }, mixerEnabled = !basic)
+                        }
+                        if (state.splitCall) {
+                            LiveChannel(t("Call", "Call"), state.callPeakDb, state.callGain, state.callMuted, t,
+                                { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) }, mixerEnabled = !basic)
+                        }
+                        Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
+                            if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
+                        if (!basic) Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
+                            RekLiveService.setGain(it)
+                        }
+                        ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
+                            Modifier.fillMaxWidth(), primary = state.muted) { RekLiveService.setMuted(!state.muted) }
+        
+                    }
+                    else -> Text(t("Ajuste o destino e o formato antes de iniciar a próxima live.",
+                        "Set the destination and format before starting the next broadcast."), color = Rek.Sub, fontSize = 12.sp)
                 }
-                val basic = state.controlMode == "BASIC"
-                if (state.audio != "device") {
-                    LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
-                        { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) }, mixerEnabled = !basic)
-                    if (state.aiModel != "Off") Badge(state.aiModel, Rek.Accent)
-                    state.micIssue?.let { issue -> Text(if (issue == "silenced")
-                        t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
-                        else t("Microfone indisponível.", "Microphone unavailable."), color = Rek.Amber, fontSize = 12.sp) }
-                }
-                if (state.advanced) Badge(if (state.splitCall) t("Shizuku · separado", "Shizuku · split")
-                    else t("Shizuku · combinado", "Shizuku · combined"), Rek.Accent)
-                if (state.audio != "mic") {
-                    val gameLabel = if (state.advanced && !state.splitCall) t("Jogo + mídia + call", "Game + media + call")
-                        else t("Jogo / mídia", "Game / media")
-                    LiveChannel(gameLabel, state.gamePeakDb, state.gameGain, state.gameMuted, t,
-                        { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) }, mixerEnabled = !basic)
-                }
-                if (state.splitCall) {
-                    LiveChannel(t("Call", "Call"), state.callPeakDb, state.callGain, state.callMuted, t,
-                        { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) }, mixerEnabled = !basic)
-                }
-                Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
-                    if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
-                if (!basic) Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
-                    RekLiveService.setGain(it)
-                }
-                ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
-                    Modifier.fillMaxWidth(), primary = state.muted) { RekLiveService.setMuted(!state.muted) }
             }
             ActionButton(t("Encerrar transmissão", "End broadcast"), Modifier.fillMaxWidth(), primary = true,
                 enabled = state.phase != "stopping", onClick = onStop)
         } else {
             if (recording) Text(t("Encerre a gravação atual antes de transmitir.", "Stop the current recording before streaming."), color = Rek.Amber, fontSize = 13.sp)
-            Text(t("Use a URL e a chave de transmissão fornecidas pela plataforma. RTMPS é recomendado.",
-                "Use the ingest URL and stream key from your platform. RTMPS is recommended."), color = Rek.Sub, fontSize = 13.sp)
-            SectionTitle(t("Plataforma", "Platform"))
-            SelectBox(LiveProfile.values().map { it to it.label }, profile, !busy && !recording) {
-                profile = it
-                resolution = it.resolution
-                bitrate = it.bitrate
-                endpoint = ""
-                key = ""
-            }
-            if (profile == LiveProfile.TIKTOK || profile == LiveProfile.INSTAGRAM) Text(
-                t("Requer acesso a um servidor/chave de transmissão externa. Use o telefone na vertical antes de iniciar.",
-                    "Requires external streaming URL/key access. Hold your phone vertically before starting."),
-                color = Rek.Amber, fontSize = 12.sp)
-            else if (profile != LiveProfile.CUSTOM) Text(
-                t("Copie a URL e a chave no painel da sua conta. Perfil inicial ajustável.",
-                    "Copy URL and key from your account dashboard. Adjustable starting profile."),
-                color = Rek.Sub, fontSize = 12.sp)
-            OutlinedTextField(value = endpoint, onValueChange = { endpoint = it.take(300) }, label = { Text(t("URL do servidor", "Server URL")) },
-                placeholder = { Text("rtmps://…/live") }, singleLine = true, enabled = !busy && !recording, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            OutlinedTextField(value = key, onValueChange = { key = it.take(512) }, label = { Text(t("Chave da live", "Stream key")) },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(), enabled = !busy && !recording, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            if (dest != null && !dest.secure) Text(t("RTMP sem criptografia: sua chave e mídia passam pela rede sem TLS.",
-                "Unencrypted RTMP: your key and media travel without TLS."), color = Rek.Amber, fontSize = 12.sp)
-            SectionTitle(t("Qualidade", "Quality"))
-            Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) {
-                resolution = it; bitrate = profile.bitrateFor(it)
-            }
-            Level(t("Bitrate", "Bitrate"), bitrate.toString() + " Mbps", bitrate.toFloat(), 2f..profile.maxBitrate.toFloat(),
-                enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
-            Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
-            SectionTitle(t("Fonte de áudio", "Audio source"))
-            Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
-                "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
-            if (audio != "mic") {
-                Toggle(t("Incluir áudio de calls (Shizuku)", "Include call audio (Shizuku)"),
-                    t("Android 14+. Capture só com autorização dos participantes. A separação depende do dispositivo.",
-                        "Android 14+. Capture only with participants' consent. Separation depends on the device."),
-                    shellSelected, !busy && !recording && Build.VERSION.SDK_INT >= 34) { shellRequested = it }
-                if (shellSelected && !shellReady) {
-                    Text(t("Shizuku precisa estar iniciado e autorizado.", "Shizuku must be running and authorized."),
-                        color = Rek.Amber, fontSize = 13.sp)
-                    if (shellStatus == ShizukuBridge.Status.NEEDS_PERMISSION)
-                        ActionButton(t("Autorizar Shizuku", "Authorize Shizuku"), Modifier.fillMaxWidth()) { ShizukuBridge.requestPermission() }
+            when (page) {
+                "overview" -> {
+                    LiveCanvasPreview(canvasSize, t)
+                    Text(profile.label + "  ·  " + resolution + "p  ·  " + bitrate + " Mbps", color = Rek.Sub, fontSize = 13.sp)
+                    if (dest == null) Text(t("Configure o destino para liberar a transmissão.","Configure a destination to enable streaming."), color = Rek.Sub, fontSize = 12.sp)
+                    LiveWorkspaceMenu(t, false, avatarImporting, onPage)
+                }
+                "destination" -> {
+                    Text(t("Use a URL e a chave de transmissão fornecidas pela plataforma. RTMPS é recomendado.",
+                        "Use the ingest URL and stream key from your platform. RTMPS is recommended."), color = Rek.Sub, fontSize = 13.sp)
+                    SectionTitle(t("Plataforma", "Platform"))
+                    SelectBox(LiveProfile.values().map { it to it.label }, profile, !busy && !recording) {
+                        profile = it
+                        resolution = it.resolution
+                        bitrate = it.bitrate
+                        endpoint = ""
+                        key = ""
+                    }
+                    if (profile == LiveProfile.TIKTOK || profile == LiveProfile.INSTAGRAM) Text(
+                        t("Requer acesso a um servidor/chave de transmissão externa. Use o telefone na vertical antes de iniciar.",
+                            "Requires external streaming URL/key access. Hold your phone vertically before starting."),
+                        color = Rek.Amber, fontSize = 12.sp)
+                    else if (profile != LiveProfile.CUSTOM) Text(
+                        t("Copie a URL e a chave no painel da sua conta. Perfil inicial ajustável.",
+                            "Copy URL and key from your account dashboard. Adjustable starting profile."),
+                        color = Rek.Sub, fontSize = 12.sp)
+                    OutlinedTextField(value = endpoint, onValueChange = { endpoint = it.take(300) }, label = { Text(t("URL do servidor", "Server URL")) },
+                        placeholder = { Text("rtmps://…/live") }, singleLine = true, enabled = !busy && !recording, modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                    OutlinedTextField(value = key, onValueChange = { key = it.take(512) }, label = { Text(t("Chave da live", "Stream key")) },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(), enabled = !busy && !recording, modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    if (dest != null && !dest.secure) Text(t("RTMP sem criptografia: sua chave e mídia passam pela rede sem TLS.",
+                        "Unencrypted RTMP: your key and media travel without TLS."), color = Rek.Amber, fontSize = 12.sp)
+                }
+                "format" -> {
+                    LiveCanvasPreview(canvasSize,t)
+                    SectionTitle(t("Proporção da transmissão","Broadcast aspect ratio"))
+                    Segmented(listOf("AUTO" to t("Automática","Auto"), "LANDSCAPE" to "16:9", "PORTRAIT" to "9:16"), format, editable) { format = it }
+                    Text(t("Formato de saída do encoder. Para o melhor enquadramento, posicione o celular na orientação escolhida antes de iniciar. O recorte e a escala dependem da captura do Android.",
+                        "Encoder output format. For best framing, orient your phone before starting. Capture cropping and scaling depend on Android."), color = Rek.Sub, fontSize = 12.sp)
+                    SectionTitle(t("Qualidade", "Quality"))
+                    Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) {
+                        resolution = it; bitrate = profile.bitrateFor(it)
+                    }
+                    Level(t("Bitrate", "Bitrate"), bitrate.toString() + " Mbps", bitrate.toFloat(), 2f..profile.maxBitrate.toFloat(),
+                        enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
+                    Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
+                }
+                "audio" -> {
+                    SectionTitle(t("Fonte de áudio", "Audio source"))
+                    Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
+                        "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
+                    if (audio != "mic") {
+                        Toggle(t("Incluir áudio de calls (Shizuku)", "Include call audio (Shizuku)"),
+                            t("Android 14+. Capture só com autorização dos participantes. A separação depende do dispositivo.",
+                                "Android 14+. Capture only with participants' consent. Separation depends on the device."),
+                            shellSelected, !busy && !recording && Build.VERSION.SDK_INT >= 34) { shellRequested = it }
+                        if (shellSelected && !shellReady) {
+                            Text(t("Shizuku precisa estar iniciado e autorizado.", "Shizuku must be running and authorized."),
+                                color = Rek.Amber, fontSize = 13.sp)
+                            if (shellStatus == ShizukuBridge.Status.NEEDS_PERMISSION)
+                                ActionButton(t("Autorizar Shizuku", "Authorize Shizuku"), Modifier.fillMaxWidth()) { ShizukuBridge.requestPermission() }
+                        }
+                    }
+                    LiveAudioSetup(activeDraft, audio, shellSelected, !busy && !recording, t)
+                    Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado.",
+                        "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel."), color = Rek.Sub, fontSize = 12.sp)
+                }
+                "files" -> {
+                    Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
+                    Toggle(t("Salvar faixas independentes","Save isolated tracks"),
+                        t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
+                            "Voice, game/media and call WAVs when available. Pre-fader, respects mutes. Consent required."),
+                        isolatedTracks,localCopy && !busy && !recording) { isolatedTracks = it }
+                    LiveTracksExportPanel(state,!busy && !recording,t)
+                }
+                "scenes" -> {
+                    LiveScenePanel(editorStatus, editable, t)
+                }
+                "sources" -> {
+                    Text(t("A captura de tela é a base. Configure as fontes adicionais que aparecerão sobre a composição.",
+                        "Screen capture is the base. Configure additional sources over the composition."), color = Rek.Sub, fontSize = 12.sp)
+                    LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
+                        { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
+                        { avatarConfig = it; if (avatarEnabled && it.tracking) cameraEnabled = false },
+                        { avatarAssetsReady = it }, { avatarImporting = it }, t)
+                    LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording && !(avatarEnabled && avatarConfig.tracking),
+                        { cameraEnabled = it }, { cameraConfig = it }, t)
+                    if (avatarEnabled && avatarConfig.tracking)
+                        Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
+                            color = Rek.Sub, fontSize = 12.sp)
+                    LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
+                        { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
+                }
+                "companion" -> {
+                    LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
+                        { remotePeer = it },{ remotePlacement = it },t)
+                    LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{
+                        programPeer = it
+                        if (it == null) { chatEnabled = false; chatKey = ""; chatVideo = ""; twitchLogin = ""; remoteControls = false }
+                    },t)
+                    LiveChatSetup(chatEnabled,chatPlatform,chatVideo,twitchLogin,chatKey,programPeer != null,!busy && !recording,
+                        { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = ""; twitchLogin = "" } },
+                        { chatPlatform = it; chatKey = ""; chatVideo = ""; twitchLogin = "" },
+                        { chatVideo = it },{ twitchLogin = it },{ chatKey = it },t)
+                    Toggle(t("Controle remoto da live","Remote broadcast control"),
+                        t("Permitir ao Companion do monitor trocar cenas salvas e controlar o mute master. Revogável no host.",
+                            "Allow the monitor Companion to switch saved scenes and control master mute. Revocable on host."),
+                        remoteControls,!busy && !recording && programPeer != null) { remoteControls = it }
                 }
             }
-            LiveAudioSetup(activeDraft, audio, shellSelected, !busy && !recording, t)
-            Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
-            Toggle(t("Salvar faixas independentes","Save isolated tracks"),
-                t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
-                    "Voice, game/media and call WAVs when available. Pre-fader, respects mutes. Consent required."),
-                isolatedTracks,localCopy && !busy && !recording) { isolatedTracks = it }
-            LiveTracksExportPanel(state,!busy && !recording,t)
-            LiveScenePanel(state, !busy && !recording, t)
-            LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
-                { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
-                { avatarConfig = it; if (avatarEnabled && it.tracking) cameraEnabled = false },
-                { avatarAssetsReady = it }, { avatarImporting = it }, t)
-            LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording && !(avatarEnabled && avatarConfig.tracking),
-                { cameraEnabled = it }, { cameraConfig = it }, t)
-            if (avatarEnabled && avatarConfig.tracking)
-                Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
-                    color = Rek.Sub, fontSize = 12.sp)
-            LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
-                { remotePeer = it },{ remotePlacement = it },t)
-            LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{
-                programPeer = it
-                if (it == null) { chatEnabled = false; chatKey = ""; chatVideo = ""; twitchLogin = ""; remoteControls = false }
-            },t)
-            LiveChatSetup(chatEnabled,chatPlatform,chatVideo,twitchLogin,chatKey,programPeer != null,!busy && !recording,
-                { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = ""; twitchLogin = "" } },
-                { chatPlatform = it; chatKey = ""; chatVideo = ""; twitchLogin = "" },
-                { chatVideo = it },{ twitchLogin = it },{ chatKey = it },t)
-            Toggle(t("Controle remoto da live","Remote broadcast control"),
-                t("Permitir ao Companion do monitor trocar cenas salvas e controlar o mute master. Revogável no host.",
-                    "Allow the monitor Companion to switch saved scenes and control master mute. Revocable on host."),
-                remoteControls,!busy && !recording && programPeer != null) { remoteControls = it }
-            LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
-                { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
-            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado.",
-                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
@@ -281,7 +360,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     else -> t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
-            ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
+            if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
                 Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
         }
     }
@@ -316,7 +395,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,localCopy && isolatedTracks)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,localCopy && isolatedTracks,format)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
@@ -401,4 +480,46 @@ private fun LiveVolumeModeSelector(mode: String, enabled: Boolean, t: (String,St
     }, color = Rek.Sub, fontSize = 12.sp)
     if (mode != "MIX") Text(t("Sem faixa de call separada, jogo e call seguem a mídia juntos.",
         "Without a separate call track, game and call follow media together."), color = Rek.Sub, fontSize = 12.sp)
+}
+
+/** Overview is a framing diagram, not a camera preview or an active screen capture. */
+@Composable
+private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String, scene: String? = null) {
+    val ratio = size.first.toFloat() / size.second.coerceAtLeast(1)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.widthIn(max = if (ratio < 1f) 176.dp else 520.dp).fillMaxWidth().aspectRatio(ratio)
+            .clip(RoundedCornerShape(14.dp)).background(Rek.Black)
+            .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(if (scene == null) t("Captura de tela","Screen capture") else LiveSceneKind.from(scene).label(t("pt","en") == "pt"),
+                    fontWeight = FontWeight.Bold, color = Rek.Text, fontSize = 15.sp, textAlign = TextAlign.Center)
+                Text(if (ratio < 1f) "9:16 / " + size.first + " × " + size.second else size.first.toString() + " × " + size.second,
+                    color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
+        }
+        Text(t("Guia de enquadramento · sem imagem ao vivo","Framing guide · not live video"), color = Rek.Sub, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit) {
+    val items = if (live) listOf("scenes" to t("Cenas","Scenes"), "audio" to t("Mixer","Mixer"),
+        "sources" to t("Fontes","Sources"), "companion" to "Companion", "files" to t("Arquivos","Files"))
+        else listOf("scenes" to t("Cenas","Scenes"), "sources" to t("Fontes","Sources"), "audio" to t("Áudio","Audio"),
+            "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "companion" to "Companion", "files" to t("Arquivos","Files"))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (pair in items.chunked(2)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((id, label) in pair) {
+                    Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)
+                        .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)).clickable(enabled = !importing) { onPage(id) }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = Rek.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("›", color = Rek.Accent, fontSize = 20.sp)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
 }

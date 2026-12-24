@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -119,13 +120,38 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
             Text(t("Cenas", "Scenes"), color = Rek.Text, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
             if (status.phase == "live") Badge(t("Cena: ", "Scene: ") + LiveSceneKind.from(status.scene).label(pt), Rek.Accent)
         }
-        Box(Modifier.fillMaxWidth().aspectRatio(previewW.toFloat() / previewH).clip(RoundedCornerShape(12.dp))
-            .background(Rek.Black).border(1.dp, Rek.Line, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-            if (!draft.kind.coversScreen) Text(t("ÁREA DO GAMEPLAY", "GAMEPLAY AREA"), fontSize = 11.sp, color = Rek.Sub)
-            Image(preview, contentDescription = t("Prévia da composição", "Composition preview"), modifier = Modifier.fillMaxSize())
+        val previewContent: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.fillMaxWidth().aspectRatio(previewW.toFloat() / previewH).clip(RoundedCornerShape(12.dp))
+                    .background(Rek.Black).border(1.dp, Rek.Line, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    if (!draft.kind.coversScreen) Text(t("ÁREA DO GAMEPLAY", "GAMEPLAY AREA"), fontSize = 11.sp, color = Rek.Sub)
+                    Image(preview, contentDescription = t("Prévia da composição", "Composition preview"), modifier = Modifier.fillMaxSize())
+                }
+                Text(t("Prévia da arte, não do vídeo real.", "Artwork preview, not actual video."), fontSize = 11.sp, color = Rek.Sub)
+            }
         }
-        Text(t("Prévia da arte, não do vídeo real.", "Artwork preview, not actual video."), fontSize = 11.sp, color = Rek.Sub)
-        SelectBox(LiveSceneKind.values().map { it to it.label(pt) }, draft.kind, editorEnabled) { kind -> draft = load(kind) }
+        val scenePicker: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                SectionTitle(t("Suas cenas","Your scenes"))
+                for (pair in LiveSceneKind.values().toList().chunked(2)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (kind in pair) ActionButton(kind.label(pt), Modifier.weight(1f), primary = draft.kind == kind,
+                            enabled = editorEnabled) { draft = load(kind) }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        if (LocalConfiguration.current.screenWidthDp >= 600) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1.4f)) { previewContent() }
+                Column(Modifier.weight(1f)) { scenePicker() }
+            }
+        } else {
+            previewContent()
+            scenePicker()
+        }
+        SectionTitle(t("Editar cena selecionada","Edit selected scene"))
         if (draft.kind != LiveSceneKind.GAMEPLAY) {
             OutlinedTextField(draft.title, { draft = draft.copy(title = it.take(48)) },
                 label = { Text(t("Título", "Title")) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())

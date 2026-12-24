@@ -354,6 +354,7 @@ class RekLiveService : Service() {
         val localId = System.currentTimeMillis()
         val size = intent.getIntExtra("resolution", 720).takeIf { it in listOf(480, 720, 1080) } ?: 720
         val rate = intent.getIntExtra("bitrate", 4).coerceIn(2, 8)
+        val format = VideoResolution.liveFormat(intent.getStringExtra("format"))
         // Remove credentials from the retained intent as soon as they are parsed.
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
@@ -487,7 +488,7 @@ class RekLiveService : Service() {
                         if (dest.secure) generic.getStreamClient().addCertificates(arrayOf(LiveTlsTrust(dest.host)))
                         @Suppress("DEPRECATION")
                         val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
-                        val (w, h) = VideoResolution.dimensions(metrics.widthPixels, metrics.heightPixels, size)
+                        val (w, h) = VideoResolution.liveDimensions(metrics.widthPixels, metrics.heightPixels, size, format)
                         check(generic.prepareVideo(w, h, rate * 1_000_000, 30))
                         check(generic.prepareAudio(48000, true, 128_000))
                         if (finishing || generation != id) return@execute
@@ -529,7 +530,7 @@ class RekLiveService : Service() {
             })
             @Suppress("DEPRECATION")
             val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
-            val (w, h) = VideoResolution.dimensions(metrics.widthPixels, metrics.heightPixels, size)
+            val (w, h) = VideoResolution.liveDimensions(metrics.widthPixels, metrics.heightPixels, size, format)
             check(display.prepareVideo(w, h, 30, rate * 1_000_000, 0, metrics.densityDpi))
             val ring = LiveVoiceRing()
             val processor = if (audio == "device") null else LiveVoiceProcessor(this, model, micGain, agc, gate, strength)
