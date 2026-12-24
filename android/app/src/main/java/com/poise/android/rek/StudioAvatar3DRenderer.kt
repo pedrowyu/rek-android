@@ -65,6 +65,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         private fun <T> own(value:T, release:(T)->Unit):T { cleanup.add { release(value) }; return value }
         private val assets=linkedMapOf<String,FilamentAsset>()
         private val faces=mutableMapOf<String,StudioVrmFace>()
+        private val springs=mutableMapOf<String,StudioVrmSpringRuntime>()
         private var bytesUsed=0L
         private val entities: EntityManager
         private val engine: Engine
@@ -131,6 +132,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 asset.releaseSourceData()
                 require(asset.renderableEntities.isNotEmpty())
                 faces[id]=StudioVrmFace(engine,asset,model.expressions)
+                springs[id]=StudioVrmSpringRuntime(engine,asset,model.springs)
                 assets[id]=asset
                 bytesUsed+=bytes.size
                 return asset
@@ -145,6 +147,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 active=asset
             }
             val animator=asset.instance.animator
+            springs[layer.value]?.restore()
             if(animator.animationCount>0) {
                 val duration=animator.getAnimationDuration(0)
                 val seconds=if(layer.modelAnimate && duration>0f) (elapsed/1000f)%duration else 0f
@@ -154,6 +157,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             val now=android.os.SystemClock.elapsedRealtime()
             val voice=if(status.phase=="live"&&!status.voiceMuted&&now-status.voicePeakAt in 0L..400L)status.voicePeakDb else null
             faces[layer.value]?.apply(layer.vrm,elapsed,voice)
+            springs[layer.value]?.apply(layer.id,layer.vrm.spring,layer.vrm.springStrength,elapsed)
             animator.updateBoneMatrices()
             val center=asset.boundingBox.center
             val half=asset.boundingBox.halfExtent
@@ -197,7 +201,7 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         override fun close() {
             active?.let { runCatching { scene.removeEntities(it.entities) } }
             assets.values.forEach { runCatching { loader.destroyAsset(it) } }
-            assets.clear(); faces.clear(); active=null
+            assets.clear(); faces.clear(); springs.clear(); active=null
             runCatching { engine.flushAndWait() }
             releaseOwned()
         }
