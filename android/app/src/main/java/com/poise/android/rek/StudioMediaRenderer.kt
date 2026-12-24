@@ -78,6 +78,7 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
     private val qrs = mutableMapOf<String,Bitmap>()
     private var avatarRenderer: StudioAvatar3DRenderer? = null
     private val staticModels = mutableMapOf<String,Bitmap>()
+    private val webFrames=StudioWebFrames(context.applicationContext)
     val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.CHAT || it.source == StudioSource.AVATAR3D && (it.modelAnimate || it.modelTracking || it.vrm.animated) || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
 
     private fun qr(value: String): Bitmap? {
@@ -142,7 +143,10 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                         } finally { if(dynamic) image.recycle() }
                     }
                     StudioSource.CAMERA, StudioSource.AVATAR2D, StudioSource.WEB, StudioSource.REMOTE -> {
-                        val ready = sourceFrame(layer.source,canvas,rect,paint.alpha)
+                        val independent=if(layer.source==StudioSource.WEB)StudioWebSessions.config(layer.id) else null
+                        val ready=if(independent!=null){
+                            if(preview)false else webFrames.draw(layer.id,independent,canvas,rect,paint.alpha)
+                        }else sourceFrame(layer.source,canvas,rect,paint.alpha)
                         if (!ready && preview) {
                             paint.color = Color.rgb(30,40,56)
                             paint.alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255)
@@ -194,10 +198,92 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
         } catch(e: Exception) { bitmap.recycle(); throw e }
     }
     override fun close() {
+        webFrames.close()
         avatarRenderer?.close(); avatarRenderer=null
         staticModels.values.forEach { it.recycle() }; staticModels.clear()
         photos.values.forEach { it.recycle() }; qrs.values.forEach { it.recycle() }
         videos.values.forEach { runCatching { it.release() } }
         photos.clear(); qrs.clear(); videos.clear(); gifs.clear()
+    }
+}
+
+
+/** Widget URLs may contain access tokens: retain them only in the app process,
+ * keyed by the individual scene layer. Never put them in the project JSON. */
+internal object StudioWebSessions {
+    private val configs=java.util.concurrent.ConcurrentHashMap<String,LiveBrowserConfig>()
+    fun config(id:String)=configs[id]
+    fun set(id:String,url:String):Boolean{
+        require(validStudioId(id))
+        if(url.isBlank()){configs.remove(id);return true}
+        val parsed=LiveBrowserConfig.parse(url)?:return false
+        configs[id]=parsed
+        return true
+    }
+    fun remove(id:String){configs.remove(id)}
+}
+
+/** Each configured browser layer owns its own private WebView/display. Latest
+ * frame only; independent of the legacy browser source. Main thread owns the
+ * browser lifecycle; the compositor reads frames under the slot lock. */
+private class StudioWebFrames(private val context:Context):AutoCloseable {
+    private class Slot(val config:LiveBrowserConfig){
+        var source:LiveBrowserSource?=null
+        var frame:Bitmap?=null
+        var closed=false
+        var failed=false
+    }
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private val slots=mutableMapOf<String,Slot>()
+    private var closed=false
+    private fun dispose(slot:Slot){
+        synchronized(slot){
+            slot.closed=true
+            slot.frame?.recycle();slot.frame=null
+        }
+        main.post { slot.source?.close();slot.source=null }
+    }
+    @Synchronized fun draw(id:String,config:LiveBrowserConfig,canvas:Canvas,rect:RectF,alpha:Int):Boolean{
+        if(closed)return false
+        val old=slots[id]
+        val slot=if(old?.config===config)old else {
+            if(old!=null)dispose(old)
+            Slot(config).also { next ->
+                slots[id]=next
+                main.post {
+                    synchronized(next){
+                        if(!next.closed){
+                            val source=LiveBrowserSource(context,config,{ bitmap ->
+                                synchronized(next){
+                                    if(next.closed||next.failed)bitmap.recycle()
+                                    else{next.frame?.recycle();next.frame=bitmap}
+                                }
+                            },{
+                                synchronized(next){
+                                    next.failed=true;next.frame?.recycle();next.frame=null
+                                }
+                            })
+                            next.source=source
+                            source.start()
+                        }
+                    }
+                }
+            }
+        }
+        synchronized(slot){
+            val frame=slot.frame?:return false
+            val scale=min(rect.width()/frame.width,rect.height()/frame.height)
+            val w=frame.width*scale;val h=frame.height*scale
+            val target=RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2)
+            val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{this.alpha=alpha}
+            canvas.drawBitmap(frame,null,target,paint)
+            return true
+        }
+    }
+    @Synchronized override fun close(){
+        if(closed)return
+        closed=true
+        slots.values.forEach{dispose(it)}
+        slots.clear()
     }
 }
