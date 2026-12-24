@@ -73,34 +73,45 @@ class RekActivity : ComponentActivity() {
     private var accessibilityEnabled by mutableStateOf(false)
     private var accessibilityConsent by mutableStateOf(false)
     private var screen by mutableStateOf(true)
-    private var micEnabled by mutableStateOf(true)
+    // The two recording engines share capture choices without enabling an unwanted input.
+    private var micEnabled: Boolean
+        get() = recordStudioDraft.audio.value in setOf("mix","mic")
+        set(value) { recordStudioDraft.audio.value = recordingAudioMode(value,playbackEnabled) }
     private var floating by mutableStateOf(false)
     private var floatingHidden by mutableStateOf(false)
     private var codec by mutableStateOf("H264")
-    private var playbackEnabled by mutableStateOf(true)
+    private var playbackEnabled: Boolean
+        get() = recordStudioDraft.audio.value in setOf("mix","device")
+        set(value) { recordStudioDraft.audio.value = recordingAudioMode(micEnabled,value) }
+    private fun recordingAudioMode(mic:Boolean,device:Boolean)=when {
+        mic&&device -> "mix"
+        mic -> "mic"
+        device -> "device"
+        else -> "none"
+    }
     private var resolution by mutableStateOf(1080)
     private var fps by mutableStateOf(30)
     private var bitrate by mutableStateOf(8)
-    private var voiceMix by mutableStateOf(1f)
-    private var callMix by mutableStateOf(0.65f)
-    private var gameMix by mutableStateOf(0.65f)
-    private var masterMix by mutableStateOf(1f)
+    private var voiceMix by recordStudioDraft.voiceMix
+    private var callMix by recordStudioDraft.callMix
+    private var gameMix by recordStudioDraft.gameMix
+    private var masterMix by recordStudioDraft.masterMix
     private var duck by mutableStateOf(6f)
     private var autoBalance by mutableStateOf(true)
-    private var controlMode by mutableStateOf("MIX")
+    private var controlMode by recordStudioDraft.controlMode
     private var echoReduce by mutableStateOf(false)
     private var micNoFx by mutableStateOf(false)
-    private var micPriority by mutableStateOf("SOLO")
-    private var source by mutableStateOf("MIC")
-    private var gain by mutableStateOf(12f)
-    private var agc by mutableStateOf(true)
-    private var model by mutableStateOf("Off")
-    private var gateMode by mutableStateOf("STANDARD")
-    private var denoiseIntensity by mutableStateOf(100f)
+    private var micPriority by recordStudioDraft.micPriority
+    private var source by recordStudioDraft.micSource
+    private var gain by recordStudioDraft.micGain
+    private var agc by recordStudioDraft.micAgc
+    private var model by recordStudioDraft.model
+    private var gateMode by recordStudioDraft.micGate
+    private var denoiseIntensity by recordStudioDraft.micDenoise
     private var monitorEnabled by mutableStateOf(false)
     private var monitorVolume by mutableStateOf(0.5f)
     private var autoGallery by mutableStateOf(true)
-    private var useShizuku by mutableStateOf(false)
+    private var useShizuku by recordStudioDraft.shellRequested
     private var permissionError by mutableStateOf("")
     private var gallerySaving by mutableStateOf(false)
     private var galleryVersion by mutableIntStateOf(0)
@@ -243,20 +254,8 @@ class RekActivity : ComponentActivity() {
         liveDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("live.format", "AUTO") }.getOrNull())
         liveDraft.localCopy.value = runCatching { p.getBoolean("live.localCopy", false) }.getOrDefault(false)
         liveDraft.isolatedTracks.value = liveDraft.localCopy.value && runCatching { p.getBoolean("live.isolatedTracks", false) }.getOrDefault(false)
-        recordStudioDraft.micPriority.value = runCatching { p.getString("studioRecord.micPriority", "SOLO") ?: "SOLO" }.getOrDefault("SOLO")
-        recordStudioDraft.micSource.value = runCatching { p.getString("studioRecord.micSource", "MIC") ?: "MIC" }.getOrDefault("MIC")
-        recordStudioDraft.micGain.value = runCatching { p.getFloat("studioRecord.micGain", 12f) }.getOrDefault(12f)
-        recordStudioDraft.micAgc.value = runCatching { p.getBoolean("studioRecord.micAgc", true) }.getOrDefault(true)
-        recordStudioDraft.micGate.value = runCatching { p.getString("studioRecord.micGate", "STANDARD") ?: "STANDARD" }.getOrDefault("STANDARD")
-        recordStudioDraft.micDenoise.value = runCatching { p.getFloat("studioRecord.micDenoise", 100f) }.getOrDefault(100f)
-        recordStudioDraft.voiceMix.value = runCatching { p.getFloat("studioRecord.voiceMix", 1f) }.getOrDefault(1f)
-        recordStudioDraft.callMix.value = runCatching { p.getFloat("studioRecord.callMix", .65f) }.getOrDefault(.65f)
-        recordStudioDraft.gameMix.value = runCatching { p.getFloat("studioRecord.gameMix", .65f) }.getOrDefault(.65f)
-        recordStudioDraft.masterMix.value = runCatching { p.getFloat("studioRecord.masterMix", 1f) }.getOrDefault(1f)
-        recordStudioDraft.model.value = runCatching { p.getString("studioRecord.model", "Off") ?: "Off" }.getOrDefault("Off").takeIf { it in setOf("Off","DF3","GTCRN") } ?: "Off"
         recordStudioDraft.controlMode.value = LiveVolumeControl.mode(runCatching { p.getString("studioRecord.controlMode", "MIX") }.getOrNull())
-        recordStudioDraft.audio.value = runCatching { p.getString("studioRecord.audio", "mix") }.getOrNull()?.takeIf { it in setOf("mix","mic","device") } ?: "mix"
-        recordStudioDraft.shellRequested.value = runCatching { p.getBoolean("studioRecord.shizuku", false) }.getOrDefault(false)
+        // Existing classic preferences are the canonical migration source for shared audio.
         recordStudioDraft.resolution.intValue = runCatching { p.getInt("studioRecord.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
         recordStudioDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("studioRecord.format", "AUTO") }.getOrNull())
         recordStudioDraft.bitrate.intValue = runCatching { p.getInt("studioRecord.bitrate",4) }.getOrDefault(4).coerceIn(2,8)
@@ -353,7 +352,10 @@ class RekActivity : ComponentActivity() {
                                         Text(t("Encerre a live antes de gravar.", "End the broadcast before recording."), color = Rek.Amber)
                                         ActionButton(t("Abrir live", "Open live"), Modifier.fillMaxWidth()) { tab = 4 }
                                     } else {
-                                        if (!s.active && !s.finalizing && !offlineActive) Segmented(listOf(false to t("Clássica","Classic"),true to "Studio"),studioRecording,true) { studioRecording = it }
+                                        if (!s.active && !s.finalizing && !offlineActive) {
+                                            Segmented(listOf(false to t("Clássica","Classic"),true to "Studio"),studioRecording,true) { studioRecording = it }
+                                            Text(t("Microfone, volumes e Shizuku são compartilhados entre os dois modos. As opções exclusivas de cada motor ficam separadas.","Microphone, volumes and Shizuku are shared between both modes. Engine-specific options stay separate."),color=Rek.Sub,fontSize=12.sp)
+                                        }
                                         if (offlineActive || studioRecording && !s.active && !s.finalizing) {
                                             StudioTab(s,pageScroll,offline=true)
                                         } else {
