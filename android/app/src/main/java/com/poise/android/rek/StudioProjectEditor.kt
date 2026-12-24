@@ -14,6 +14,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -148,6 +150,14 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             catch(_: LinkageError) { value=null; error=t("Motor gráfico 3D indisponível neste aparelho.","3D graphics engine unavailable on this device.") }
         }
     }
+    // Program is the applied scene, not the editable draft. Keep the two modes distinct.
+    var showProgram by remember { mutableStateOf(false) }
+    val programFrame by StudioProgramPreview.state.collectAsState()
+    val programVisible = showProgram && status.phase == "live"
+    DisposableEffect(programVisible) {
+        if(programVisible) StudioProgramPreview.subscribe()
+        onDispose { if(programVisible) StudioProgramPreview.unsubscribe() }
+    }
     val currentScene by rememberUpdatedState(scene)
     val currentLayer by rememberUpdatedState(layer)
     val currentEditable by rememberUpdatedState(editable)
@@ -155,6 +165,13 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
         if (currentEditable) changeLayer { if(it.locked) it else it.copy(rect=it.rect.transform(dx,dy,zoom)) }
     })
     val previewPane: @Composable ()->Unit = {
+        if(programVisible) {
+            Box(Modifier.fillMaxSize().background(Rek.Black),contentAlignment=Alignment.Center) {
+                val frame=programFrame
+                if(frame!=null) Image(frame.asImageBitmap(),contentDescription=t("Saída ao vivo","Live program"),modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                else Text(t("Aguardando captura…","Waiting for capture…"),color=Rek.Sub,fontSize=12.sp)
+            }
+        } else {
         BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp),contentAlignment=Alignment.Center) {
             val cw=minOf(maxWidth,maxHeight*ratio)
             Box(Modifier.width(cw).aspectRatio(ratio).background(Color(0xFF151B29))
@@ -176,6 +193,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 }
             }
         }
+    }
     }
     val panelPane: @Composable ()->Unit = {
         Column(Modifier.fillMaxSize().background(Rek.Black)) {
@@ -356,16 +374,19 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             }
         }
     }
-    val rail: @Composable ()->Unit = {
-        Column(Modifier.width(72.dp).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-            for((id,label) in listOf("sources" to "+", "layers" to "▤", "scenes" to "▣")) {
-                TextButton(onClick={panel=if(panel==id) "" else id},enabled=navigationEnabled) {
-                    Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                        Text(label,color=if(panel==id) Rek.Accent else Rek.Text,fontSize=23.sp)
-                        Text(when(id){"sources"->t("Fontes","Sources");"layers"->t("Camadas","Layers");else->t("Cenas","Scenes")},color=Rek.Sub,fontSize=10.sp)
-                    }
+    val railButtons: @Composable ()->Unit = {
+        for((id,label) in listOf("sources" to "+", "layers" to "▤", "scenes" to "▣")) {
+            TextButton(onClick={panel=if(panel==id) "" else id;showProgram=false},enabled=navigationEnabled) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    Text(label,color=if(panel==id) Rek.Accent else Rek.Text,fontSize=20.sp)
+                    Text(when(id){"sources"->t("Fontes","Sources");"layers"->t("Camadas","Layers");else->t("Cenas","Scenes")},color=Rek.Sub,fontSize=11.sp)
                 }
             }
+        }
+    }
+    val programToggle: @Composable ()->Unit = {
+        if(status.phase=="live") TextButton(onClick={showProgram=!showProgram;if(showProgram)panel=""},enabled=navigationEnabled) {
+            Text(if(programVisible)t("Editar","Edit") else t("Ao vivo","Live"),color=Rek.Accent)
         }
     }
     Dialog(onDismissRequest={if(navigationEnabled&&(initial.isFailure||persist())) onExit()},
@@ -375,8 +396,9 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 TextButton(onClick={if(initial.isFailure||persist()) onExit()},enabled=navigationEnabled){Text("‹")}
                 Column(Modifier.weight(1f)) {
                     Text(scene?.name ?: t("Editor de cenas","Scene editor"),color=Rek.Text,fontWeight=FontWeight.Bold)
-                    Text(t("Prévia da composição · não é captura ao vivo","Composition preview · not live capture"),color=Rek.Sub,fontSize=10.sp)
+                    Text(if(programVisible)t("Saída ao vivo · pode aparecer na captura","Live program · may appear in capture") else t("Prévia editável da cena","Editable scene preview"),color=Rek.Sub,fontSize=10.sp)
                 }
+                programToggle()
                 TextButton(onClick={persist()},enabled=editable){Text(t("Salvar","Save"))}
             }
             if(initial.isFailure) Text(t("Não foi possível ler as cenas salvas. Os arquivos existentes foram preservados.","Could not read saved scenes. Existing files were preserved."),color=Rek.Amber,modifier=Modifier.padding(8.dp))
@@ -384,13 +406,11 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 if(maxWidth>=600.dp && maxWidth>maxHeight) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.weight(1.3f).fillMaxHeight()){previewPane()}
                     if(panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()){panelPane()}
-                    rail()
+                    Column(Modifier.width(76.dp).fillMaxHeight().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally) {railButtons()}
                 } else Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxWidth().weight(if(panel.isEmpty()) 1f else .8f)){previewPane()}
-                    Row(Modifier.fillMaxWidth().weight(if(panel.isEmpty()) .36f else 1.4f),verticalAlignment=Alignment.CenterVertically) {
-                        if(panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()){panelPane()} else Spacer(Modifier.weight(1f))
-                        rail()
-                    }
+                    Box(Modifier.fillMaxWidth().weight(if(panel.isEmpty()) 1f else .85f)){previewPane()}
+                    if(panel.isNotEmpty()) Box(Modifier.fillMaxWidth().weight(1.15f)){panelPane()}
+                    Row(Modifier.fillMaxWidth().heightIn(min=56.dp).background(Rek.Black).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){railButtons()}
                 }
             }
             error?.let { Text(it,color=Rek.Amber,fontSize=12.sp,modifier=Modifier.padding(8.dp)) }
