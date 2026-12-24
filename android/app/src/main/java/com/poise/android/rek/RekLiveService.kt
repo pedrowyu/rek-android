@@ -268,7 +268,7 @@ class RekLiveService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == STUDIO_SCENE) {
-            if (!finishing && state.value.phase == "live") applyStudioScene(intent.getStringExtra("studioSceneId"))
+            if (!finishing && state.value.phase == "live") applyStudioScene(intent.getStringExtra("studioSceneId"),LiveTransition.from(intent.getStringExtra("sceneTransition")),intent.getIntExtra("sceneDuration",400))
             return START_NOT_STICKY
         }
         if (intent?.action == SCENE) {
@@ -927,7 +927,10 @@ class RekLiveService : Service() {
         }
     }
 
-    private fun applyStudioScene(sceneId: String?) {
+    private fun applyStudioScene(sceneId: String?,requested: LiveTransition=LiveTransition.CUT,durationMs:Int=400) {
+        // Stinger requires its own prepared clip. Use cut until custom-scene clip import exists.
+        val transition=if(requested==LiveTransition.STINGER)LiveTransition.CUT else requested
+        val duration=transition.duration(durationMs)
         if (sceneId == null || !validStudioId(sceneId)) return
         val current = state.value
         val filter = sceneFilter ?: return
@@ -959,7 +962,11 @@ class RekLiveService : Service() {
                         val firstFrame=first
                         val accepted=synchronized(studioLock) {
                             if (studioWorker!==Thread.currentThread()) { frame.recycle(); false }
-                            else filter.submit(frame,LiveTransition.CUT,0) {
+                            else {
+                                if(firstFrame&&duration>0)handler.post {
+                                    if(!finishing&&generation==id&&sceneSerial==serial)sceneGl?.setForceRender(true,20)
+                                }
+                                filter.submit(frame,if(firstFrame)transition else LiveTransition.CUT,if(firstFrame)duration else 0) {
                                 if (firstFrame) {
                                     if (!finishing && generation==id && sceneSerial==serial) studioSourceLayers.values.forEach { it.setStudioComposition(scene.unified) }
                                     handler.post {
@@ -971,12 +978,13 @@ class RekLiveService : Service() {
                                     latch.countDown()
                                 }
                             }
+                            }
                         }
                         if (!accepted) {
                             if (studioWorker===Thread.currentThread()) failed()
                             break
                         }
-                        if (first && !latch.await(5,java.util.concurrent.TimeUnit.SECONDS)) { failed(); break }
+                        if (first && !latch.await(5000L+duration,java.util.concurrent.TimeUnit.MILLISECONDS)) { failed(); break }
                         if (first) synchronized(studioLock) {
                             if (studioWorker===Thread.currentThread()) {
                                 val now=android.os.SystemClock.elapsedRealtimeNanos()
