@@ -1,0 +1,287 @@
+package com.poise.android.rek
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (String,String) -> String,
+    onExit: () -> Unit, onLegacy: () -> Unit) {
+    val context = LocalContext.current
+    val initial = remember { runCatching { StudioProjects.load(context) } }
+    var scenes by remember { mutableStateOf(initial.getOrDefault(emptyList())) }
+    var sceneId by remember { mutableStateOf(status.studioSceneId ?: scenes.firstOrNull()?.id) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var panel by remember { mutableStateOf(if (scenes.isEmpty()) "scenes" else "") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var pendingScene by remember { mutableStateOf<String?>(null) }
+    var deleteScene by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scene = scenes.firstOrNull { it.id == sceneId }
+    val layer = scene?.layers?.firstOrNull { it.id == selected }
+    val editable = enabled && initial.isSuccess && !importing
+    fun ensureScene(): String {
+        sceneId?.takeIf { id -> scenes.any { it.id == id } }?.let { return it }
+        val new = StudioScene(name=t("Minha cena","My scene") + " " + (scenes.size+1))
+        scenes = scenes+new
+        sceneId = new.id
+        return new.id
+    }
+    fun changeScene(id: String?, update: (StudioScene)->StudioScene) {
+        scenes = scenes.map { if(it.id == id) update(it) else it }
+    }
+    fun changeLayer(update: (StudioLayer)->StudioLayer) {
+        val id = selected ?: return
+        changeScene(sceneId) { it.update(id,update) }
+    }
+    fun persist(): Boolean {
+        if (initial.isFailure) return false
+        return try { StudioProjects.save(context,scenes); error=null; true }
+        catch (_: Exception) { error=t("Não foi possível salvar as cenas.","Could not save scenes."); false }
+    }
+    fun add(source: StudioSource) {
+        val id = ensureScene()
+        val l = when(source) {
+            StudioSource.TEXT -> StudioLayer(source=source,name=t("Texto","Text"),value=t("Seu texto","Your text"))
+            StudioSource.QR -> StudioLayer(source=source,name=t("Código QR","QR code"),rect=StudioRect(.65f,.55f,.3f,.4f))
+            StudioSource.MEDIA -> return
+        }
+        changeScene(id) { it.copy(layers=it.layers+l) }
+        selected=l.id; panel="properties"
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pendingScene
+        if (uri == null || target == null) { importing=false; pendingScene=null }
+        else scope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) { StudioMediaImport.import(context.applicationContext,uri) }
+                changeScene(target) { it.copy(layers=it.layers+imported) }
+                selected=imported.id; panel="properties"; error=null
+            } catch(e: CancellationException) { throw e }
+            catch (_: Exception) { error=t("Mídia incompatível ou muito grande. Use foto, GIF ou vídeo local.","Unsupported or oversized media. Choose a local photo, GIF or video.") }
+            finally { importing=false; pendingScene=null }
+        }
+    }
+    val rawW = status.sceneWidth.takeIf { it > 0 } ?: 1280
+    val rawH = status.sceneHeight.takeIf { it > 0 } ?: 720
+    val ratio = rawW.toFloat()/rawH
+    val (w,h) = LiveSceneRenderer.textureSize(rawW,rawH).let { (a,b) -> (a*2/3).coerceAtLeast(2) to (b*2/3).coerceAtLeast(2) }
+    val preview by produceState<Bitmap?>(null,scene,w,h) {
+        value=null
+        if(scene != null) {
+            try {
+                withContext(Dispatchers.IO) {
+                    StudioMediaRenderer(context.applicationContext,scene).use { renderer ->
+                        val start=SystemClock.elapsedRealtime()
+                        do {
+                            val frame=renderer.render(w,h,SystemClock.elapsedRealtime()-start)
+                            withContext(Dispatchers.Main.immediate) { value=frame }
+                            if (!renderer.animated) break
+                            delay(125)
+                        } while(isActive)
+                    }
+                }
+            } catch(e: CancellationException) { throw e }
+            catch(_: Exception) { value=null }
+        }
+    }
+    val currentScene by rememberUpdatedState(scene)
+    val currentLayer by rememberUpdatedState(layer)
+    val currentEditable by rememberUpdatedState(editable)
+    val onTransform by rememberUpdatedState<(Float,Float,Float)->Unit>({dx,dy,zoom ->
+        if (currentEditable) changeLayer { if(it.locked) it else it.copy(rect=it.rect.transform(dx,dy,zoom)) }
+    })
+    val previewPane: @Composable ()->Unit = {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp),contentAlignment=Alignment.Center) {
+            val cw=minOf(maxWidth,maxHeight*ratio)
+            Box(Modifier.width(cw).aspectRatio(ratio).background(Color(0xFF151B29))
+                .pointerInput(sceneId) {
+                    detectTapGestures { pos ->
+                        selected=currentScene?.hit(pos.x/size.width.coerceAtLeast(1),pos.y/size.height.coerceAtLeast(1))?.id
+                    }
+                }.pointerInput(sceneId) {
+                    detectTransformGestures { _,pan,zoom,_ ->
+                        if(currentLayer!=null && currentEditable) onTransform(pan.x/size.width.coerceAtLeast(1),pan.y/size.height.coerceAtLeast(1),zoom)
+                    }
+                },contentAlignment=Alignment.Center) {
+                Text(t("Captura de tela","Screen capture"),color=Rek.Sub,fontSize=12.sp)
+                preview?.let { Image(it.asImageBitmap(),contentDescription=t("Prévia da composição","Composition preview"),modifier=Modifier.fillMaxSize()) }
+                if(layer!=null) Canvas(Modifier.fillMaxSize()) {
+                    val r=layer.rect
+                    drawRect(if(layer.locked) Color.Gray else Color(0xFFFF5260),Offset(r.x*size.width,r.y*size.height),
+                        Size(r.w*size.width,r.h*size.height),style=Stroke(width=2.dp.toPx()))
+                }
+            }
+        }
+    }
+    val panelPane: @Composable ()->Unit = {
+        Column(Modifier.fillMaxSize().background(Rek.Black)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(when(panel) {
+                    "sources" -> t("Adicionar fonte","Add source")
+                    "layers" -> t("Camadas","Layers")
+                    "scenes" -> t("Minhas cenas","My scenes")
+                    else -> layer?.name ?: t("Propriedades","Properties")
+                },fontWeight=FontWeight.Bold,color=Rek.Text,fontSize=17.sp,modifier=Modifier.weight(1f))
+                TextButton(onClick={panel=""},enabled=!importing) { Text("×") }
+            }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                when(panel) {
+                    "scenes" -> {
+                        ActionButton(t("+ Nova cena","+ New scene"),Modifier.fillMaxWidth(),enabled=editable) {
+                            val new=StudioScene(name=t("Minha cena","My scene")+" "+(scenes.size+1))
+                            scenes=scenes+new; sceneId=new.id; selected=null
+                        }
+                        for(item in scenes) {
+                            key(item.id) {
+                                ActionButton(item.name,Modifier.fillMaxWidth(),primary=item.id==sceneId,enabled=!importing) { sceneId=item.id; selected=null }
+                            }
+                        }
+                        if(scene!=null) {
+                            OutlinedTextField(scene.name,{v -> changeScene(scene.id){it.copy(name=v.take(80))}},label={Text(t("Nome da cena","Scene name"))},enabled=editable,singleLine=true,modifier=Modifier.fillMaxWidth())
+                            ActionButton(t("Duplicar cena","Duplicate scene"),Modifier.fillMaxWidth(),enabled=editable) {
+                                val duplicate=scene.duplicate().copy(name=scene.name+" "+t("(cópia)","(copy)"))
+                                scenes=scenes+duplicate; sceneId=duplicate.id; selected=null
+                            }
+                            ActionButton(t("Excluir cena","Delete scene"),Modifier.fillMaxWidth(),enabled=editable) { deleteScene=scene.id }
+                        }
+                        ActionButton(t("Cenas predefinidas e outras fontes","Presets and other sources"),Modifier.fillMaxWidth(),enabled=!importing) {
+                            if (initial.isFailure || persist()) onLegacy()
+                        }
+                    }
+                    "sources" -> {
+                        ActionButton(t("+ Mídias · fotos, GIFs, vídeos","+ Media · photos, GIFs, videos"),Modifier.fillMaxWidth(),enabled=editable) {
+                            pendingScene=ensureScene(); importing=true
+                            try { picker.launch(arrayOf("image/*","video/*")) } catch(_:Exception){ importing=false; pendingScene=null }
+                        }
+                        ActionButton(t("+ Texto","+ Text"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.TEXT) }
+                        ActionButton(t("+ Código QR","+ QR code"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.QR) }
+                        Text(t("GIFs e vídeos em loop visual, sem áudio próprio. A importação pode depender do codec do aparelho.","GIFs and videos loop visually, without their own audio. Import depends on device codec support."),color=Rek.Sub,fontSize=12.sp)
+                        ActionButton(t("Facecam, Web e avatares 2D","Facecam, Web and 2D avatars"),Modifier.fillMaxWidth(),enabled=!importing) { if(persist()) onLegacy() }
+                    }
+                    "layers" -> {
+                        ActionButton(t("+ Adicionar fonte","+ Add source"),Modifier.fillMaxWidth(),enabled=editable) { panel="sources" }
+                        for(item in scene?.layers.orEmpty().asReversed()) {
+                            key(item.id) {
+                                Row(Modifier.fillMaxWidth().background(if(selected==item.id) Rek.Primary.copy(alpha=.14f) else Rek.Card)
+                                    .clickable { selected=item.id;panel="properties" }.padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
+                                    Text(item.name+(if(!item.visible) " · "+t("Oculta","Hidden") else ""),modifier=Modifier.weight(1f),color=Rek.Text,fontSize=14.sp)
+                                    if(item.locked) Text(t("Fixa","Locked"),color=Rek.Sub,fontSize=11.sp)
+                                    else Text("›",color=Rek.Accent)
+                                }
+                            }
+                        }
+                        Text(t("Captura de tela · base fixa","Screen capture · locked base"),color=Rek.Sub,fontSize=13.sp)
+                    }
+                    "properties" -> if(layer!=null) {
+                        TextButton(onClick={panel="layers"}) { Text(t("‹ Camadas","‹ Layers")) }
+                        OutlinedTextField(layer.name,{v -> changeLayer{it.copy(name=v.take(80))}},enabled=editable,label={Text(t("Nome","Name"))},modifier=Modifier.fillMaxWidth(),singleLine=true)
+                        if(layer.source!=StudioSource.MEDIA) OutlinedTextField(layer.value,{v -> changeLayer{it.copy(value=v.take(if(layer.source==StudioSource.QR) 500 else 160))}},
+                            label={Text(if(layer.source==StudioSource.QR) t("Conteúdo do QR","QR content") else t("Texto","Text"))},enabled=editable&&!layer.locked,modifier=Modifier.fillMaxWidth())
+                        Toggle(t("Visível","Visible"),null,layer.visible,editable) { v -> changeLayer{it.copy(visible=v)} }
+                        Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
+                        Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
+                        Text(t("Toque para selecionar; arraste e use dois dedos para redimensionar na prévia.","Tap to select; drag and pinch to resize in the preview."),color=Rek.Sub,fontSize=12.sp)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            ActionButton("↑",Modifier.weight(1f),enabled=editable&&!layer.locked) { changeScene(sceneId){it.move(layer.id,1)} }
+                            ActionButton("↓",Modifier.weight(1f),enabled=editable&&!layer.locked) { changeScene(sceneId){it.move(layer.id,-1)} }
+                        }
+                        ActionButton(t("Duplicar camada","Duplicate layer"),Modifier.fillMaxWidth(),enabled=editable) {
+                            val dupe=layer.copy(id=studioId(),locked=false)
+                            changeScene(sceneId){it.copy(layers=it.layers+dupe)}; selected=dupe.id
+                        }
+                        ActionButton(t("Remover camada","Remove layer"),Modifier.fillMaxWidth(),enabled=editable&&!layer.locked) {
+                            changeScene(sceneId){it.copy(layers=it.layers.filterNot { l -> l.id==layer.id })}; selected=null; panel="layers"
+                        }
+                    } else Text(t("Selecione uma camada.","Select a layer."),color=Rek.Sub)
+                }
+                if(importing) Text(t("Importando…","Importing…"),color=Rek.Sub)
+            }
+        }
+    }
+    val rail: @Composable ()->Unit = {
+        Column(Modifier.width(72.dp).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+            for((id,label) in listOf("sources" to "+", "layers" to "▤", "scenes" to "▣")) {
+                TextButton(onClick={panel=if(panel==id) "" else id},enabled=!importing) {
+                    Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                        Text(label,color=if(panel==id) Rek.Accent else Rek.Text,fontSize=23.sp)
+                        Text(when(id){"sources"->t("Fontes","Sources");"layers"->t("Camadas","Layers");else->t("Cenas","Scenes")},color=Rek.Sub,fontSize=10.sp)
+                    }
+                }
+            }
+        }
+    }
+    Dialog(onDismissRequest={if(!importing&&(initial.isFailure||persist())) onExit()},
+        properties=DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=!importing)) {
+        Column(Modifier.fillMaxSize().background(Rek.Black)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                TextButton(onClick={if(initial.isFailure||persist()) onExit()},enabled=!importing){Text("‹")}
+                Column(Modifier.weight(1f)) {
+                    Text(scene?.name ?: t("Editor de cenas","Scene editor"),color=Rek.Text,fontWeight=FontWeight.Bold)
+                    Text(t("Prévia da composição · não é captura ao vivo","Composition preview · not live capture"),color=Rek.Sub,fontSize=10.sp)
+                }
+                TextButton(onClick={persist()},enabled=editable){Text(t("Salvar","Save"))}
+            }
+            if(initial.isFailure) Text(t("Não foi possível ler as cenas salvas. Os arquivos existentes foram preservados.","Could not read saved scenes. Existing files were preserved."),color=Rek.Amber,modifier=Modifier.padding(8.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                if(maxWidth>=600.dp && maxWidth>maxHeight) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.weight(1.3f).fillMaxHeight()){previewPane()}
+                    if(panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()){panelPane()}
+                    rail()
+                } else Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxWidth().weight(if(panel.isEmpty()) 1f else .8f)){previewPane()}
+                    Row(Modifier.fillMaxWidth().weight(if(panel.isEmpty()) .36f else 1.4f),verticalAlignment=Alignment.CenterVertically) {
+                        if(panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()){panelPane()} else Spacer(Modifier.weight(1f))
+                        rail()
+                    }
+                }
+            }
+            error?.let { Text(it,color=Rek.Amber,fontSize=12.sp,modifier=Modifier.padding(8.dp)) }
+            if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending) {
+                if(persist()) context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.STUDIO_SCENE).putExtra("studioSceneId",scene.id))
+            }
+            if(status.sceneIssue) Text(t("Não foi possível renderizar a cena.","Scene rendering failed."),color=Rek.Amber,fontSize=12.sp)
+            if(status.phase!="live") Text(t("Salve e aplique durante a live. A captura inicia em Gameplay.","Save and apply during the live. Capture starts in Gameplay."),color=Rek.Sub,fontSize=11.sp,modifier=Modifier.padding(8.dp))
+        }
+    }
+    deleteScene?.let { id ->
+        AlertDialog(onDismissRequest={deleteScene=null},title={Text(t("Excluir cena?","Delete scene?"))},
+            text={Text(t("A cena será removida. As mídias compartilhadas serão preservadas.","The scene will be removed. Shared media will be retained."))},
+            confirmButton={TextButton(onClick={scenes=scenes.filterNot{it.id==id};if(sceneId==id)sceneId=scenes.firstOrNull()?.id;selected=null;deleteScene=null}){Text(t("Excluir","Delete"))}},
+            dismissButton={TextButton(onClick={deleteScene=null}){Text(t("Cancelar","Cancel"))}})
+    }
+}

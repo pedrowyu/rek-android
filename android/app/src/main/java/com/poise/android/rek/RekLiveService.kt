@@ -56,7 +56,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
     val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off",
-    val controlMode: String = "MIX") {
+    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -67,6 +67,7 @@ class RekLiveService : Service() {
         const val START = "com.rek.live.START"
         const val STOP = "com.rek.live.STOP"
         const val SCENE = "com.rek.live.SCENE"
+        const val STUDIO_SCENE = "com.rek.live.STUDIO_SCENE"
         const val BROWSER = "com.rek.live.BROWSER"
         const val CAMERA = "com.rek.live.CAMERA"
         const val AVATAR = "com.rek.live.AVATAR"
@@ -111,6 +112,8 @@ class RekLiveService : Service() {
     private var advancedProjection: MediaProjection? = null
     private var acquiredShell: IRekShell? = null
     private var acquiredProcessor: LiveVoiceProcessor? = null
+    private val studioLock = Any()
+    @Volatile private var studioWorker: Thread? = null
     @Volatile private var sceneFilter: LiveSceneFilter? = null
     @Volatile private var sceneGl: GlInterface? = null
     private var sceneSerial = 0L
@@ -253,6 +256,10 @@ class RekLiveService : Service() {
                     }
                 }
             }
+            return START_NOT_STICKY
+        }
+        if (intent?.action == STUDIO_SCENE) {
+            if (!finishing && state.value.phase == "live") applyStudioScene(intent.getStringExtra("studioSceneId"))
             return START_NOT_STICKY
         }
         if (intent?.action == SCENE) {
@@ -880,10 +887,82 @@ class RekLiveService : Service() {
         state.update { it.copy(browserStatus = status) }
     }
 
+    private fun stopStudioScene() {
+        synchronized(studioLock) {
+            studioWorker?.interrupt()
+            studioWorker = null
+        }
+    }
+
+    private fun applyStudioScene(sceneId: String?) {
+        if (sceneId == null || !validStudioId(sceneId)) return
+        val current = state.value
+        val filter = sceneFilter ?: return
+        if (current.scenePending || current.sceneWidth <= 0 || current.sceneHeight <= 0) return
+        stopStudioScene()
+        val serial = ++sceneSerial
+        val id = generation
+        val (w,h) = LiveSceneRenderer.textureSize(current.sceneWidth,current.sceneHeight)
+        state.update { it.copy(scenePending=true,sceneIssue=false) }
+        fun failed() {
+            handler.post {
+                if (!finishing && generation==id && sceneSerial==serial) {
+                    state.update { it.copy(scenePending=false,sceneIssue=true) }
+                    sceneGl?.setForceRender(true,5)
+                }
+            }
+        }
+        val worker = Thread({
+            try {
+                val scene = StudioProjects.load(this).firstOrNull { it.id==sceneId } ?: error("Scene missing")
+                StudioMediaRenderer(this,scene).use { renderer ->
+                    val started=android.os.SystemClock.elapsedRealtime()
+                    val latch=java.util.concurrent.CountDownLatch(1)
+                    var first=true
+                    do {
+                        if (studioWorker !== Thread.currentThread()) break
+                        val frame=renderer.render(w,h,android.os.SystemClock.elapsedRealtime()-started)
+                        val firstFrame=first
+                        val accepted=synchronized(studioLock) {
+                            if (studioWorker!==Thread.currentThread()) { frame.recycle(); false }
+                            else filter.submit(frame,LiveTransition.CUT,0) {
+                                if (firstFrame) {
+                                    handler.post {
+                                        if (!finishing && generation==id && sceneSerial==serial) {
+                                            state.update { it.copy(scene=LiveSceneKind.GAMEPLAY.name,studioSceneId=scene.id,studioSceneName=scene.name,scenePending=false,sceneIssue=false) }
+                                            sceneGl?.setForceRender(true,if(renderer.animated) 12 else 5)
+                                        }
+                                    }
+                                    latch.countDown()
+                                }
+                            }
+                        }
+                        if (!accepted) {
+                            if (studioWorker===Thread.currentThread()) failed()
+                            break
+                        }
+                        if (first && !latch.await(5,java.util.concurrent.TimeUnit.SECONDS)) { failed(); break }
+                        first=false
+                        if (!renderer.animated) break
+                        Thread.sleep(125L)
+                    } while(!Thread.currentThread().isInterrupted)
+                }
+            } catch (_: InterruptedException) {
+                // Scene switch / stream stop.
+            } catch (_: Exception) {
+                if (studioWorker===Thread.currentThread()) failed()
+            } finally {
+                synchronized(studioLock) { if (studioWorker===Thread.currentThread()) studioWorker=null }
+            }
+        },"REK studio composition")
+        synchronized(studioLock) { studioWorker=worker; worker.start() }
+    }
+
     private fun applyScene(intent: Intent) {
         val current = state.value
         val filter = sceneFilter ?: return
         if (current.sceneWidth <= 0 || current.sceneHeight <= 0 || current.scenePending) return
+        stopStudioScene()
         val spec = LiveSceneSpec(
             LiveSceneKind.from(intent.getStringExtra("scene")),
             intent.getStringExtra("sceneTitle").orEmpty(),
@@ -919,7 +998,7 @@ class RekLiveService : Service() {
                     handler.post {
                         if (!finishing && generation == id && sceneSerial == serial) {
                             sceneGl?.setForceRender(true,5)
-                            state.update { it.copy(scene = spec.kind.name,scenePending = false,sceneIssue = false) }
+                            state.update { it.copy(scene = spec.kind.name,studioSceneId=null,studioSceneName=null,scenePending = false,sceneIssue = false) }
                         }
                     }
                 }
@@ -962,6 +1041,7 @@ class RekLiveService : Service() {
     private fun finish(error: String?) {
         if (finishing) return
         finishing = true
+        stopStudioScene()
         generation++
         stopChat("off")
         programFilter?.stopPreview()

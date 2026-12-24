@@ -45,6 +45,11 @@ import androidx.compose.ui.unit.sp
 internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, String) -> String,
     externalLayers: Set<LiveEditorSource>, sourceImporting: Boolean, initialPanel: String = "",
     onExit: () -> Unit, externalContent: @Composable (LiveEditorSource) -> Unit) {
+    var personalized by remember { mutableStateOf(true) }
+    if (personalized) {
+        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false})
+        return
+    }
     val context = LocalContext.current
     val pt = t("pt", "en") == "pt"
     val prefs = remember(context) { context.getSharedPreferences("rek_live_scenes", 0) }
@@ -219,6 +224,7 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                                     fontSize = 14.sp, modifier = Modifier.weight(1f))
                             }
                         }
+                        ActionButton(t("Cenas personalizadas","Custom scenes"),Modifier.fillMaxWidth(),enabled=navigationEnabled) { personalized=true }
                         SectionTitle(t("Transição da cena","Scene transition"))
                         SelectBox(LiveTransition.values().map { it to it.label(pt) }, transition, enabled) { transition = it }
                         if (transition == LiveTransition.STINGER) {
