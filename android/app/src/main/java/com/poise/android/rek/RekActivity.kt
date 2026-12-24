@@ -119,12 +119,13 @@ class RekActivity : ComponentActivity() {
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null && request != null &&
             !MicService.state.value.active && !MicService.state.value.finalizing && !RekLiveService.state.value.busy) {
+            val chatToken = StudioChatHandoff.offer(request.chat.takeUnless { request.offline })
             try {
                 RekLiveService.state.value = LiveStatus("starting", offline = request.offline)
                 ContextCompat.startForegroundService(this, Intent(this, RekLiveService::class.java).setAction(RekLiveService.START)
                     .putExtra("projection", data).putExtra("endpoint", request.endpoint).putExtra("key", request.key)
                     .putExtra("offline", request.offline)
-                    .putExtra("remoteToken", companionToken)
+                    .putExtra("remoteToken", companionToken).putExtra("chatToken",chatToken)
                     .putExtra("remoteRequested", request.remotePeer != null)
                     .putExtra("programRequested", request.programPeer != null)
                     .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
@@ -153,6 +154,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy)
                     .putExtra("isolatedTracks",request.isolatedTracks))
             } catch (_: Exception) {
+                StudioChatHandoff.discard(chatToken)
                 CompanionLiveHandoff.discard(companionToken)
                 RekLiveService.state.value = LiveStatus("error", message = "setup")
             }
@@ -1128,7 +1130,6 @@ class RekActivity : ComponentActivity() {
                 RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
                 return
             }
-            lease.chatConfig = request.chat
             lease.remoteControls = request.remoteControls
             pendingCompanionToken = CompanionLiveHandoff.offer(lease)
         } else companionWorkspace.close()

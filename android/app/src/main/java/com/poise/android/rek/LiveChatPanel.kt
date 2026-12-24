@@ -37,10 +37,9 @@ internal fun LiveChatSetup(enabled: Boolean,platform: String,video: String,login
         .border(1.dp,Rek.Line,RoundedCornerShape(18.dp)).padding(12.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(t("Chat da live","Live chat"),color = Rek.Text,fontSize = 18.sp,fontWeight = FontWeight.Bold)
         Toggle(t("Ativar chat da live","Enable live chat"),
-            t("Somente leitura · Companion do Program Monitor","Read only · Program Monitor Companion"),
-            enabled,editable && hasMonitor,onEnabled)
-        if (!hasMonitor) Text(t("Selecione o Companion do monitor para habilitar o chat.",
-            "Select a monitor Companion to enable chat."),color = Rek.Sub,fontSize = 12.sp)
+            t("Somente leitura · fonte de chat e monitor opcional","Read only · chat source and optional monitor"),
+            enabled,editable,onEnabled)
+        Text(if(hasMonitor) t("O chat também será compartilhado com o Companion autorizado.","Chat will also be shared with the authorized Companion.") else t("O Companion é opcional. Adicione uma camada de Chat à cena para exibir mensagens no vídeo.","Companion is optional. Add a Chat layer to a scene to display messages in the video."),color=Rek.Sub,fontSize=12.sp)
         if (enabled) {
             SelectBox(listOf("youtube" to "YouTube","twitch" to "Twitch"),platform,editable,onPlatform)
             OutlinedTextField(value = video,onValueChange = { onVideo(it.take(32)) },
@@ -71,7 +70,7 @@ internal fun LiveChatRuntimePanel(state: LiveStatus,t: (String,String) -> String
     val context = LocalContext.current
     SectionTitle(t("Chat da plataforma","Platform chat"))
     Text(chatStatus(state.chatStatus,t),color = if (state.chatStatus == "active") Rek.Green else Rek.Sub,fontSize = 13.sp)
-    ActionButton(t("Encerrar compartilhamento do chat","Stop chat sharing"),Modifier.fillMaxWidth()) {
+    ActionButton(t("Desconectar chat","Disconnect chat"),Modifier.fillMaxWidth()) {
         context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.CHAT)
             .putExtra("command","stop"))
     }

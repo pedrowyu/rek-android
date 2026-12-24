@@ -49,3 +49,24 @@ internal class CompanionChatHistory {
     }
     fun snapshot() = CompanionChatSnapshot("active",items.values.map { it.message })
 }
+
+/** One-use, process-local authorization handoff. Never put chat credentials in
+ * Intent extras, saved scenes, shared preferences or Companion packets. */
+internal object StudioChatHandoff {
+    private data class Entry(val token: String,val config: LiveChatConfig,val at: Long)
+    private var entry: Entry?=null
+    @Synchronized fun offer(config: LiveChatConfig?): String? {
+        entry=null
+        if(config==null) return null
+        val token=java.util.UUID.randomUUID().toString()
+        entry=Entry(token,config,android.os.SystemClock.elapsedRealtime())
+        return token
+    }
+    @Synchronized fun take(token: String?): LiveChatConfig? {
+        val current=entry ?: return null
+        if(token!=current.token) return null
+        entry=null
+        return current.config.takeIf { android.os.SystemClock.elapsedRealtime()-current.at <= 60_000L }
+    }
+    @Synchronized fun discard(token: String?) { if(entry?.token==token) entry=null }
+}

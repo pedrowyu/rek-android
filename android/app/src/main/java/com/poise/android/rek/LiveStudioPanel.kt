@@ -111,11 +111,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var remoteControls by activeDraft.remoteControls
     var chatVideo by activeDraft.chatVideo
     var chatKey by activeDraft.chatKey
-    val chatConfig: LiveChatConfig? = if (chatEnabled && programPeer != null) {
+    val chatConfig: LiveChatConfig? = if (!offline && chatEnabled) {
         if (chatPlatform == "twitch") TwitchChatConfig.parse(chatVideo,twitchLogin,chatKey)
         else YouTubeChatConfig.parse(chatVideo,chatKey)
     } else null
-    val chatReady = !chatEnabled || chatConfig != null
+    val chatReady = offline || !chatEnabled || chatConfig != null
     val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
         (programPeer == null || remotePeers.any { it.id == programPeer })
     var cameraEnabled by activeDraft.cameraEnabled
@@ -200,6 +200,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         "sources" -> t("Fontes e camadas","Sources and layers")
         "audio" -> t("Áudio e mixer","Audio and mixer")
         "companion" -> "Companion"
+        "chat" -> t("Chat da live","Live chat")
         "files" -> t("Arquivos","Files")
         else -> if (offline) t("Gravação Studio","Studio recording") else "Live Studio"
     }
@@ -235,6 +236,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         LiveProgramRuntimePanel(state,t)
                         LiveChatRuntimePanel(state,t)
                         LiveControlRuntimePanel(state,t)
+                    }
+                    "chat" -> {
+                        LiveChatRuntimePanel(state,t)
+                        if(state.chatStatus=="off") Text(t("Chat desligado. Configure antes da próxima transmissão.","Chat is off. Configure before the next broadcast."),color=Rek.Sub,fontSize=12.sp)
                     }
                     "files" -> LiveTracksStatusPanel(state,t)
                     "audio" -> {
@@ -358,17 +363,20 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     LiveTracksExportPanel(state,!busy && !recording,t)
                 }
                 "scenes", "sources", "layers" -> Unit
+                "chat" -> if(!offline) {
+                    LiveChatSetup(chatEnabled,chatPlatform,chatVideo,twitchLogin,chatKey,programPeer != null,!busy && !recording,
+                        { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = ""; twitchLogin = "" } },
+                        { chatPlatform = it; chatKey = ""; chatVideo = ""; twitchLogin = "" },
+                        { chatVideo = it },{ twitchLogin = it },{ chatKey = it },t)
+                    Text(t("Mensagens públicas de terceiros podem aparecer na gravação/transmissão quando uma camada de chat estiver visível. Modere o chat na plataforma.","Public messages from other users may appear in the recording/broadcast when a chat layer is visible. Moderate chat on the platform."),color=Rek.Amber,fontSize=12.sp)
+                }
                 "companion" -> {
                     LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
                         { remotePeer = it },{ remotePlacement = it },t)
                     LiveProgramSetup(remotePeers,programPeer,!busy && !recording,{
                         programPeer = it
-                        if (it == null) { chatEnabled = false; chatKey = ""; chatVideo = ""; twitchLogin = ""; remoteControls = false }
+                        if (it == null) remoteControls = false
                     },t)
-                    LiveChatSetup(chatEnabled,chatPlatform,chatVideo,twitchLogin,chatKey,programPeer != null,!busy && !recording,
-                        { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = ""; twitchLogin = "" } },
-                        { chatPlatform = it; chatKey = ""; chatVideo = ""; twitchLogin = "" },
-                        { chatVideo = it },{ twitchLogin = it },{ chatKey = it },t)
                     Toggle(t("Controle remoto da live","Remote broadcast control"),
                         t("Permitir ao Companion do monitor trocar cenas salvas e controlar o mute master. Revogável no host.",
                             "Allow the monitor Companion to switch saved scenes and control master mute. Revocable on host."),
@@ -394,7 +402,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     }
     if (editorOpen && (!state.busy || state.phase == "live")) {
         LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
-            initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent)
+            initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent, onChatSetup = { onPage("chat") })
     }
     if (confirm && (offline || dest != null) && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
@@ -418,8 +426,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " The live composition, including any visible private information, will be shared with the selected Companion.") else "") +
                 (if (isolatedTracks && (offline || localCopy)) t(" As faixas de áudio também serão salvas localmente; confirme o consentimento dos participantes.",
                     " Isolated audio tracks will also be saved locally; confirm participants' consent.") else "") +
-                (if (chatConfig != null) t(" O chat será compartilhado com o Companion do monitor.",
-                    " Chat will be shared with the monitor Companion.") else "") +
+                (if (chatConfig != null) t(" O chat público será lido e poderá aparecer no vídeo quando a camada Chat estiver visível.",
+                    " Public chat will be read and may appear in the video when the Chat layer is visible.") else "") +
+                (if (chatConfig != null && programPeer != null) t(" O chat também será compartilhado com o Companion do monitor.",
+                    " Chat will also be shared with the monitor Companion.") else "") +
                 (if (remoteControls && programPeer != null) t(" O Companion poderá trocar cenas e alterar o mute master.",
                     " The Companion may switch scenes and change master mute.") else "") +
                 (if (remotePeer != null || programPeer != null) t(" As outras conexões Companion serão encerradas.",
@@ -540,11 +550,11 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
 @Composable
 private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit, offline: Boolean = false) {
     val items = if (live) listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Mixer","Mixer"),
-        "companion" to "Companion", "files" to t("Arquivos","Files"))
+        "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
         else listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
-            "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "companion" to "Companion", "files" to t("Arquivos","Files"))
+            "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (pair in items.filterNot { offline && it.first in setOf("destination","companion") }.chunked(2)) {
+        for (pair in items.filterNot { offline && it.first in setOf("destination","companion","chat") }.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((id, label) in pair) {
                     Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)

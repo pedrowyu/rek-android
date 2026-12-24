@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (String,String) -> String,
     onExit: () -> Unit, onLegacy: () -> Unit, externalLayers: Set<LiveEditorSource> = emptySet(),
-    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {}) {
+    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {},onChatSetup: ()->Unit = {}) {
     val context = LocalContext.current
     val initial = remember { runCatching { StudioProjects.load(context) } }
     var scenes by remember { mutableStateOf(initial.getOrDefault(emptyList())) }
@@ -81,6 +81,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             StudioSource.TEXT -> StudioLayer(source=source,name=t("Texto","Text"),value=t("Seu texto","Your text"))
             StudioSource.QR -> StudioLayer(source=source,name=t("Código QR","QR code"),rect=StudioRect(.65f,.55f,.3f,.4f))
             StudioSource.MEDIA, StudioSource.AVATAR3D -> return
+            StudioSource.CHAT -> StudioLayer(source=source,name="Chat",rect=StudioRect(.65f,.10f,.33f,.7f))
             StudioSource.FRAME -> StudioLayer(source=source,name=source.label(t),value="#D32F42",rect=StudioRect(0f,0f,1f,1f))
             StudioSource.BACKGROUND -> StudioLayer(source=source,name=source.label(t),value="#101012",rect=StudioRect(0f,0f,1f,1f))
             else -> StudioLayer(source=source,name=source.label(t),rect=StudioRect(.68f,.60f,.3f,.38f))
@@ -199,6 +200,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                             try { picker.launch(arrayOf("image/*","video/*")) } catch(_:Exception){ importing=false; pendingScene=null }
                         }
                         ActionButton(t("+ Texto","+ Text"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.TEXT) }
+                        if(!status.offline) ActionButton("+ Chat",Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.CHAT) }
                         ActionButton(t("+ Código QR","+ QR code"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.QR) }
                         ActionButton(t("+ Avatar 3D · VRM / GLB / glTF","+ 3D avatar · VRM / GLB / glTF"),Modifier.fillMaxWidth(),enabled=editable) {
                             pendingScene=ensureScene(); importing=true; pickingModel=true
@@ -252,6 +254,11 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         Toggle(t("Visível","Visible"),null,layer.visible,editable) { v -> changeLayer{it.copy(visible=v)} }
                         Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
                         Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
+                        if(layer.source==StudioSource.CHAT) {
+                            Level(t("Mensagens visíveis","Visible messages"),layer.chatLines.toString(),layer.chatLines.toFloat(),1f..12f,enabled=editable&&!layer.locked,steps=10) { v -> changeLayer { it.copy(chatLines=v.toInt().coerceIn(1,12)) } }
+                            Text(t("Chat público da plataforma. Sem conexão, a camada fica transparente na saída. Mensagens não são salvas no projeto.","Public platform chat. Without a connection, the layer is transparent in the output. Messages are not saved in the project."),color=Rek.Sub,fontSize=12.sp)
+                            if(!status.offline&&!status.busy) ActionButton(t("Configurar chat","Configure chat"),Modifier.fillMaxWidth(),enabled=navigationEnabled) { if(persist()) onChatSetup() }
+                        }
                         if(layer.source==StudioSource.AVATAR3D) {
                             SectionTitle(t("Modelo 3D","3D model"))
                             Level(t("Rotação horizontal","Horizontal rotation"),"${layer.modelYaw.toInt()}°",layer.modelYaw,-180f..180f,

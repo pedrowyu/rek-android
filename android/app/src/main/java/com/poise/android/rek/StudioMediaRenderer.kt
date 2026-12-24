@@ -78,7 +78,7 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
     private val qrs = mutableMapOf<String,Bitmap>()
     private var avatarRenderer: StudioAvatar3DRenderer? = null
     private val staticModels = mutableMapOf<String,Bitmap>()
-    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.AVATAR3D && (it.modelAnimate || it.modelTracking) || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
+    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.CHAT || it.source == StudioSource.AVATAR3D && (it.modelAnimate || it.modelTracking) || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
 
     private fun qr(value: String): Bitmap? {
         if (value.isBlank()) return null
@@ -129,6 +129,7 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                 val rect = RectF(r.x*width,r.y*height,(r.x+r.w)*width,(r.y+r.h)*height)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255) }
                 when (layer.source) {
+                    StudioSource.CHAT -> StudioChatRenderer.draw(canvas,rect,layer,RekLiveService.studioChatSnapshot(),preview)
                     StudioSource.AVATAR3D -> {
                         val renderer = avatarRenderer ?: StudioAvatar3DRenderer(context).also { avatarRenderer=it }
                         val dynamic = layer.modelAnimate || layer.modelTracking
