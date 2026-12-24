@@ -57,6 +57,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     val scene = scenes.firstOrNull { it.id == sceneId }
     val layer = scene?.layers?.firstOrNull { it.id == selected }
     var stingerRevision by remember { mutableIntStateOf(0) }
+    var webRevision by remember { mutableIntStateOf(0) }
     val stingerReady=remember(sceneId,stingerRevision){sceneId?.let{LiveStingerAssets.studioExists(context,it)}?:false}
     val transitionReady=studioTransition!=LiveTransition.STINGER||stingerReady
     val navigationEnabled = !importing && !sourceImporting
@@ -274,7 +275,24 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         OutlinedTextField(layer.name,{v -> changeLayer{it.copy(name=v.take(80))}},enabled=editable,label={Text(t("Nome","Name"))},modifier=Modifier.fillMaxWidth(),singleLine=true)
                         if(layer.source in listOf(StudioSource.TEXT,StudioSource.QR,StudioSource.FRAME,StudioSource.BACKGROUND)) OutlinedTextField(layer.value,{v -> changeLayer{it.copy(value=v.take(if(layer.source==StudioSource.QR) 500 else if(layer.source in listOf(StudioSource.FRAME,StudioSource.BACKGROUND)) 9 else 160))}},
                             label={Text(when(layer.source){StudioSource.QR -> t("Conteúdo do QR","QR content"); StudioSource.FRAME,StudioSource.BACKGROUND -> t("Cor hexadecimal","Hex color"); else -> t("Texto","Text")})},enabled=editable&&!layer.locked,modifier=Modifier.fillMaxWidth())
-                        layer.source.externalKind?.let { kind ->
+                        val independentWeb=remember(layer.id,webRevision){layer.source==StudioSource.WEB&&StudioWebSessions.config(layer.id)!=null}
+                        if(layer.source==StudioSource.WEB){
+                            SectionTitle(t("Navegador independente","Independent browser"))
+                            var url by remember(layer.id){mutableStateOf(StudioWebSessions.config(layer.id)?.url.orEmpty())}
+                            OutlinedTextField(url,{url=it.take(4096)},label={Text(t("URL HTTPS privada","Private HTTPS URL"))},
+                                modifier=Modifier.fillMaxWidth(),enabled=editable&&!layer.locked,singleLine=true,
+                                visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            ActionButton(t("Usar URL nesta camada","Use URL for this layer"),Modifier.fillMaxWidth(),enabled=editable&&!layer.locked&&url.isNotBlank()){
+                                if(StudioWebSessions.set(layer.id,url)){webRevision++;error=null}
+                                else error=t("Informe uma URL HTTPS válida.","Enter a valid HTTPS URL.")
+                            }
+                            if(independentWeb)ActionButton(t("Voltar ao navegador compartilhado","Use shared browser instead"),Modifier.fillMaxWidth(),enabled=editable&&!layer.locked){
+                                StudioWebSessions.remove(layer.id);url="";webRevision++;error=null
+                            }
+                            Text(if(independentWeb)t("Instância independente configurada para esta camada.","Independent instance configured for this layer.") else t("Sem URL individual: usa o navegador compartilhado.","No individual URL: uses the shared browser."),color=Rek.Sub,fontSize=12.sp)
+                            Text(t("A URL fica apenas na memória do aplicativo. Configure novamente após reiniciar. Salve e aplique a cena para abrir o navegador; a prévia não abre a página.","The URL stays only in app memory. Reconfigure after restart. Save and apply the scene to open the browser; the preview does not load the page."),color=Rek.Sub,fontSize=12.sp)
+                        }
+                        if(!independentWeb)layer.source.externalKind?.let { kind ->
                             if (kind !in externalLayers) Text(t("Fonte ainda não configurada. Prepare-a antes de iniciar a captura.",
                                 "Source not configured yet. Prepare it before starting capture."),color=Rek.Amber,fontSize=12.sp)
                             Text(t("Configuração do sinal compartilhado. A posição do vídeo nesta cena é a da camada na prévia.",
@@ -329,6 +347,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                             changeScene(sceneId){it.copy(layers=it.layers+dupe)}; selected=dupe.id
                         }
                         ActionButton(t("Remover camada","Remove layer"),Modifier.fillMaxWidth(),enabled=editable&&!layer.locked) {
+                            if(layer.source==StudioSource.WEB)StudioWebSessions.remove(layer.id)
                             changeScene(sceneId){it.copy(layers=it.layers.filterNot { l -> l.id==layer.id })}; selected=null; panel="layers"
                         }
                     } else Text(t("Selecione uma camada.","Select a layer."),color=Rek.Sub)
@@ -385,7 +404,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     deleteScene?.let { id ->
         AlertDialog(onDismissRequest={deleteScene=null},title={Text(t("Excluir cena?","Delete scene?"))},
             text={Text(t("A cena será removida. As mídias compartilhadas serão preservadas.","The scene will be removed. Shared media will be retained."))},
-            confirmButton={TextButton(onClick={scenes=scenes.filterNot{it.id==id};if(sceneId==id)sceneId=scenes.firstOrNull()?.id;selected=null;deleteScene=null}){Text(t("Excluir","Delete"))}},
+            confirmButton={TextButton(onClick={scenes.firstOrNull{it.id==id}?.layers?.filter{it.source==StudioSource.WEB}?.forEach{StudioWebSessions.remove(it.id)};scenes=scenes.filterNot{it.id==id};if(sceneId==id)sceneId=scenes.firstOrNull()?.id;selected=null;deleteScene=null}){Text(t("Excluir","Delete"))}},
             dismissButton={TextButton(onClick={deleteScene=null}){Text(t("Cancelar","Cancel"))}})
     }
 }
