@@ -47,7 +47,7 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
     onExit: () -> Unit, externalContent: @Composable (LiveEditorSource) -> Unit) {
     var personalized by remember { mutableStateOf(true) }
     if (personalized) {
-        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false})
+        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false},externalLayers=externalLayers,sourceImporting=sourceImporting,externalContent=externalContent)
         return
     }
     val context = LocalContext.current

@@ -11,7 +11,27 @@ import java.util.UUID
 internal fun studioId(): String = UUID.randomUUID().toString()
 internal fun validStudioId(value: String): Boolean = value.matches(Regex("[a-f0-9-]{36}")) && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
-internal enum class StudioSource { TEXT, MEDIA, QR }
+internal enum class StudioSource {
+    TEXT, MEDIA, QR, CAMERA, AVATAR2D, WEB, REMOTE, FRAME, BACKGROUND;
+    val externalKind: LiveEditorSource? get() = when(this) {
+        CAMERA -> LiveEditorSource.CAMERA
+        AVATAR2D -> LiveEditorSource.AVATAR
+        WEB -> LiveEditorSource.WEB
+        REMOTE -> LiveEditorSource.REMOTE
+        else -> null
+    }
+    fun label(t: (String,String)->String): String = when(this) {
+        TEXT -> t("Texto","Text")
+        MEDIA -> t("Mídias","Media")
+        QR -> t("Código QR","QR code")
+        CAMERA -> "Facecam"
+        AVATAR2D -> t("Avatar 2D / PNGTuber","2D avatar / PNGTuber")
+        WEB -> "Web"
+        REMOTE -> t("Câmera remota","Remote camera")
+        FRAME -> t("Moldura","Frame")
+        BACKGROUND -> t("Fundo de cor","Color background")
+    }
+}
 internal enum class StudioMediaKind { PHOTO, GIF, VIDEO }
 internal data class StudioRect(val x: Float = .2f, val y: Float = .2f, val w: Float = .6f, val h: Float = .4f) {
     fun sanitized(): StudioRect {
@@ -36,7 +56,7 @@ internal data class StudioLayer(val id: String = studioId(), val source: StudioS
     val audioGain: Float = 1f, val audioMuted: Boolean = false)
 
 internal data class StudioScene(val id: String = studioId(), val name: String,
-    val layers: List<StudioLayer> = emptyList()) {
+    val layers: List<StudioLayer> = emptyList(), val unified: Boolean = true) {
     // Bottom to top, as rendered; the UI lists in reverse.
     fun move(id: String, delta: Int): StudioScene {
         val from = layers.indexOfFirst { it.id == id }
@@ -72,7 +92,7 @@ internal object StudioProjects {
                         l.optDouble("opacity",100.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,100f) else 100f },
                         l.optBoolean("visible",true),l.optBoolean("locked",false),
                         l.optDouble("audioGain",1.0).toFloat().let { if (it.isFinite()) it.coerceIn(0f,1.5f) else 1f },l.optBoolean("audioMuted",false))
-                })
+                },scene.optBoolean("unified",false))
         }
     }
     @Synchronized fun save(context: Context, scenes: List<StudioScene>) {
@@ -87,7 +107,7 @@ internal object StudioProjects {
                     .put("opacity",l.opacity.toDouble()).put("visible",l.visible).put("locked",l.locked)
                     .put("audioGain",l.audioGain.toDouble()).put("audioMuted",l.audioMuted))
             }
-            array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls))
+            array.put(JSONObject().put("id",scene.id).put("name",scene.name).put("layers",ls).put("unified",scene.unified))
         }
         val f = storage(context)
         val out = f.startWrite()

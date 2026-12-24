@@ -78,6 +78,9 @@ class RekLiveService : Service() {
         private const val CHANNEL = "rek_live"
         private const val NOTIFICATION = 2303
         internal val state = MutableStateFlow(LiveStatus())
+        @Volatile private var studioSourceLayers: Map<StudioSource,LiveVisualLayer> = emptyMap()
+        internal fun drawStudioSource(source: StudioSource, canvas: android.graphics.Canvas, rect: android.graphics.RectF, alpha: Int): Boolean =
+            studioSourceLayers[source]?.drawStudioFrame(canvas,rect,alpha) ?: false
         internal fun setControlMode(value: String) { state.update { if (it.busy && it.audio != "mic") it.copy(controlMode = LiveVolumeControl.mode(value)) else it } }
         internal fun setGain(value: Float) { state.update { if (it.busy && it.controlMode != "BASIC") it.copy(gain = value.coerceIn(0f, 1.5f)) else it } }
         internal fun setMuted(muted: Boolean) { state.update { if (it.busy) it.copy(muted = muted, peakDb = if (muted) null else it.peakDb) else it } }
@@ -652,6 +655,12 @@ class RekLiveService : Service() {
             browserLayer = layer
             gl.addFilter(layer)
         }
+        studioSourceLayers = buildMap {
+            avatarLayer?.let { put(StudioSource.AVATAR2D,it) }
+            cameraLayer?.let { put(StudioSource.CAMERA,it) }
+            remoteLayer?.let { put(StudioSource.REMOTE,it) }
+            browserLayer?.let { put(StudioSource.WEB,it) }
+        }
         val lease = remoteLease
         if (programRequested && lease != null) {
             val monitor = LiveProgramMonitor(lease.host)
@@ -920,7 +929,7 @@ class RekLiveService : Service() {
         val worker = Thread({
             try {
                 val scene = StudioProjects.load(this).firstOrNull { it.id==sceneId } ?: error("Scene missing")
-                StudioMediaRenderer(this,scene).use { renderer ->
+                StudioMediaRenderer(this,scene,RekLiveService::drawStudioSource).use { renderer ->
                     val tracks=StudioAudioDecode.prepare(this,scene)
                     var started=android.os.SystemClock.elapsedRealtime()
                     val latch=java.util.concurrent.CountDownLatch(1)
@@ -933,6 +942,7 @@ class RekLiveService : Service() {
                             if (studioWorker!==Thread.currentThread()) { frame.recycle(); false }
                             else filter.submit(frame,LiveTransition.CUT,0) {
                                 if (firstFrame) {
+                                    if (!finishing && generation==id && sceneSerial==serial) studioSourceLayers.values.forEach { it.setStudioComposition(scene.unified) }
                                     handler.post {
                                         if (!finishing && generation==id && sceneSerial==serial) {
                                             state.update { it.copy(scene=LiveSceneKind.GAMEPLAY.name,studioSceneId=scene.id,studioSceneName=scene.name,scenePending=false,sceneIssue=false) }
@@ -1011,6 +1021,7 @@ class RekLiveService : Service() {
                     handler.post {
                         if (!finishing && generation == id && sceneSerial == serial) {
                             sceneGl?.setForceRender(true,5)
+                            studioSourceLayers.values.forEach { it.setStudioComposition(false) }
                             state.update { it.copy(scene = spec.kind.name,studioSceneId=null,studioSceneName=null,scenePending = false,sceneIssue = false) }
                         }
                     }
@@ -1055,6 +1066,7 @@ class RekLiveService : Service() {
         if (finishing) return
         finishing = true
         stopStudioScene()
+        studioSourceLayers = emptyMap()
         generation++
         stopChat("off")
         programFilter?.stopPreview()

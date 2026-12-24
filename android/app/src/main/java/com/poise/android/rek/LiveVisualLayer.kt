@@ -27,6 +27,9 @@ internal data class LiveLayerPlacement(
 internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : BaseFilterRender() {
     private data class Pending(val bitmap: Bitmap, val generation: Long)
     private var pending: Pending? = null
+    private var studioBitmap: Bitmap? = null
+    private var keyedBitmap: Bitmap? = null
+    private var studioComposed = false
     private var closed = false
     private var visible = false
     private var generation = 0L
@@ -54,6 +57,7 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
 
     @Synchronized fun begin(layout: LiveLayerPlacement): Long {
         generation++
+        clearStudioBitmap()
         pending?.bitmap?.recycle()
         pending = null
         visible = !closed
@@ -62,12 +66,16 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
     }
 
     @Synchronized fun setPlacement(layout: LiveLayerPlacement) {
-        if (!closed) placement = layout.sanitized()
+        if (!closed) {
+            if (placement.keyGreen != layout.keyGreen) { keyedBitmap?.recycle(); keyedBitmap = null }
+            placement = layout.sanitized()
+        }
     }
 
     @Synchronized fun hide() {
         generation++
         visible = false
+        clearStudioBitmap()
         pending?.bitmap?.recycle()
         pending = null
     }
@@ -79,6 +87,45 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
     }
 
     @Synchronized fun hasFrame(id: Long): Boolean = visible && uploadedGeneration == id
+
+    private fun clearStudioBitmap() {
+        studioBitmap?.recycle(); studioBitmap = null
+        keyedBitmap?.recycle(); keyedBitmap = null
+    }
+
+    /** Feed the exact same captured frames to the ordered compositor. The legacy GL
+     * filter remains installed to retain its upload/ready lifecycle, but can be bypassed. */
+    @Synchronized fun setStudioComposition(active: Boolean) { studioComposed = active }
+
+    @Synchronized fun drawStudioFrame(canvas: android.graphics.Canvas, box: android.graphics.RectF, alpha: Int): Boolean {
+        if (closed || !visible || uploadedGeneration != generation) return false
+        val frame = studioBitmap ?: return false
+        val image = if (!preserveAlpha && placement.keyGreen) {
+            keyedBitmap ?: run {
+                val pixels = IntArray(frame.width * frame.height)
+                frame.getPixels(pixels,0,frame.width,0,0,frame.width,frame.height)
+                for (i in pixels.indices) {
+                    val v = pixels[i]
+                    val r = android.graphics.Color.red(v)
+                    val g = android.graphics.Color.green(v)
+                    val b = android.graphics.Color.blue(v)
+                    val t = (((g - maxOf(r,b))/255f - .14f)/.24f).coerceIn(0f,1f)
+                    val a = (255f*(1f-t*t*(3f-2f*t))).toInt()
+                    pixels[i] = android.graphics.Color.argb(a,r,g,b)
+                }
+                Bitmap.createBitmap(pixels,frame.width,frame.height,Bitmap.Config.ARGB_8888).also { keyedBitmap=it }
+            }
+        } else frame
+        val scale = minOf(box.width()/image.width,box.height()/image.height)
+        val w = image.width*scale
+        val h = image.height*scale
+        val target = android.graphics.RectF(box.centerX()-w/2,box.centerY()-h/2,box.centerX()+w/2,box.centerY()+h/2)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+            this.alpha = alpha.coerceIn(0,255)
+        }
+        canvas.drawBitmap(image,null,target,paint)
+        return true
+    }
 
     override fun initGlFilter(context: Context) {
         val vertex = """
@@ -154,8 +201,10 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
                     sourceHeight = frame.bitmap.height
                     upload(frame.bitmap)
                     uploadedGeneration = frame.generation
+                    clearStudioBitmap()
+                    studioBitmap = frame.bitmap
                 }
-            } finally { frame.bitmap.recycle() }
+            } finally { if (studioBitmap !== frame.bitmap) frame.bitmap.recycle() }
         }
         val w = getWidth().coerceAtLeast(1).toFloat()
         val h = getHeight().coerceAtLeast(1).toFloat()
@@ -177,7 +226,7 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
         GLES20.glUniform4f(rect,bounds[0]/w,bounds[1]/h,(bounds[2]-bounds[0])/w,(bounds[3]-bounds[1])/h)
         GLES20.glUniform1f(opacity,placement.opacity/100f)
         GLES20.glUniform1f(green,if (placement.keyGreen) 1f else 0f)
-        GLES20.glUniform1f(shown,if (visible && uploadedGeneration == generation) 1f else 0f)
+        GLES20.glUniform1f(shown,if (!studioComposed && visible && uploadedGeneration == generation) 1f else 0f)
         GLES20.glUniform1f(alphaMode,if (preserveAlpha) 1f else 0f)
     }
 

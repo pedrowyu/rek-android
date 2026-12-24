@@ -69,12 +69,14 @@ internal object StudioMediaImport {
 /** One private renderer per preview or live scene, with bounded frame sizes.
  * Video/GIF are visual sources, looped and silent; no playback is sent to Android audio.
  */
-internal class StudioMediaRenderer(private val context: Context, private val scene: StudioScene): AutoCloseable {
+internal class StudioMediaRenderer(private val context: Context, private val scene: StudioScene,
+    private val sourceFrame: (StudioSource,Canvas,RectF,Int)->Boolean = { _,_,_,_ -> false },
+    private val preview: Boolean = false): AutoCloseable {
     private val photos = mutableMapOf<String,Bitmap>()
     private val gifs = mutableMapOf<String,Movie>()
     private val videos = mutableMapOf<String,MediaMetadataRetriever>()
     private val qrs = mutableMapOf<String,Bitmap>()
-    val animated = scene.layers.any { it.visible && it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO) }
+    val animated = scene.layers.any { it.visible && (it.source.externalKind != null || it.source == StudioSource.MEDIA && it.mediaKind in listOf(StudioMediaKind.GIF,StudioMediaKind.VIDEO)) }
 
     private fun qr(value: String): Bitmap? {
         if (value.isBlank()) return null
@@ -125,6 +127,32 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                 val rect = RectF(r.x*width,r.y*height,(r.x+r.w)*width,(r.y+r.h)*height)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255) }
                 when (layer.source) {
+                    StudioSource.CAMERA, StudioSource.AVATAR2D, StudioSource.WEB, StudioSource.REMOTE -> {
+                        val ready = sourceFrame(layer.source,canvas,rect,paint.alpha)
+                        if (!ready && preview) {
+                            paint.color = Color.rgb(30,40,56)
+                            paint.alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255)
+                            canvas.drawRect(rect,paint)
+                            paint.color = Color.LTGRAY
+                            paint.textAlign = Paint.Align.CENTER
+                            paint.textSize = min(rect.height()*.25f,rect.width()/8f)
+                            val label = layer.name.take(30)
+                            val measured = paint.measureText(label)
+                            if(measured>rect.width()) paint.textSize*=rect.width()/measured
+                            canvas.drawText(label,rect.centerX(),rect.centerY()-(paint.ascent()+paint.descent())/2f,paint)
+                        }
+                    }
+                    StudioSource.FRAME, StudioSource.BACKGROUND -> {
+                        paint.color = runCatching { Color.parseColor(layer.value) }.getOrDefault(if(layer.source==StudioSource.FRAME) Color.RED else Color.BLACK)
+                        paint.alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255)
+                        if (layer.source==StudioSource.FRAME) {
+                            paint.style=Paint.Style.STROKE
+                            paint.strokeWidth=maxOf(2f,min(rect.width(),rect.height())*.025f)
+                            val inside=RectF(rect)
+                            inside.inset(paint.strokeWidth/2,paint.strokeWidth/2)
+                            canvas.drawRect(inside,paint)
+                        } else canvas.drawRect(rect,paint)
+                    }
                     StudioSource.TEXT -> {
                         paint.color = Color.WHITE
                         paint.alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255)

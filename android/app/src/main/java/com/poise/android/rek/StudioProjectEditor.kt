@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (String,String) -> String,
-    onExit: () -> Unit, onLegacy: () -> Unit) {
+    onExit: () -> Unit, onLegacy: () -> Unit, externalLayers: Set<LiveEditorSource> = emptySet(),
+    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {}) {
     val context = LocalContext.current
     val initial = remember { runCatching { StudioProjects.load(context) } }
     var scenes by remember { mutableStateOf(initial.getOrDefault(emptyList())) }
@@ -53,7 +54,8 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     val scope = rememberCoroutineScope()
     val scene = scenes.firstOrNull { it.id == sceneId }
     val layer = scene?.layers?.firstOrNull { it.id == selected }
-    val editable = enabled && initial.isSuccess && !importing
+    val navigationEnabled = !importing && !sourceImporting
+    val editable = enabled && initial.isSuccess && navigationEnabled
     fun ensureScene(): String {
         sceneId?.takeIf { id -> scenes.any { it.id == id } }?.let { return it }
         val new = StudioScene(name=t("Minha cena","My scene") + " " + (scenes.size+1))
@@ -79,8 +81,11 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             StudioSource.TEXT -> StudioLayer(source=source,name=t("Texto","Text"),value=t("Seu texto","Your text"))
             StudioSource.QR -> StudioLayer(source=source,name=t("Código QR","QR code"),rect=StudioRect(.65f,.55f,.3f,.4f))
             StudioSource.MEDIA -> return
+            StudioSource.FRAME -> StudioLayer(source=source,name=source.label(t),value="#D32F42",rect=StudioRect(0f,0f,1f,1f))
+            StudioSource.BACKGROUND -> StudioLayer(source=source,name=source.label(t),value="#101012",rect=StudioRect(0f,0f,1f,1f))
+            else -> StudioLayer(source=source,name=source.label(t),rect=StudioRect(.68f,.60f,.3f,.38f))
         }
-        changeScene(id) { it.copy(layers=it.layers+l) }
+        changeScene(id) { it.copy(layers=it.layers+l,unified=it.unified || source.externalKind!=null) }
         selected=l.id; panel="properties"
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -105,7 +110,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
         if(scene != null) {
             try {
                 withContext(Dispatchers.IO) {
-                    StudioMediaRenderer(context.applicationContext,scene).use { renderer ->
+                    StudioMediaRenderer(context.applicationContext,scene,RekLiveService::drawStudioSource,preview=true).use { renderer ->
                         val start=SystemClock.elapsedRealtime()
                         do {
                             val frame=renderer.render(w,h,SystemClock.elapsedRealtime()-start)
@@ -157,7 +162,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                     "scenes" -> t("Minhas cenas","My scenes")
                     else -> layer?.name ?: t("Propriedades","Properties")
                 },fontWeight=FontWeight.Bold,color=Rek.Text,fontSize=17.sp,modifier=Modifier.weight(1f))
-                TextButton(onClick={panel=""},enabled=!importing) { Text("×") }
+                TextButton(onClick={panel=""},enabled=navigationEnabled) { Text("×") }
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(panel) {
@@ -168,7 +173,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         }
                         for(item in scenes) {
                             key(item.id) {
-                                ActionButton(item.name,Modifier.fillMaxWidth(),primary=item.id==sceneId,enabled=!importing) { sceneId=item.id; selected=null }
+                                ActionButton(item.name,Modifier.fillMaxWidth(),primary=item.id==sceneId,enabled=navigationEnabled) { sceneId=item.id; selected=null }
                             }
                         }
                         if(scene!=null) {
@@ -179,7 +184,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                             }
                             ActionButton(t("Excluir cena","Delete scene"),Modifier.fillMaxWidth(),enabled=editable) { deleteScene=scene.id }
                         }
-                        ActionButton(t("Cenas predefinidas e outras fontes","Presets and other sources"),Modifier.fillMaxWidth(),enabled=!importing) {
+                        ActionButton(t("Cenas predefinidas e outras fontes","Presets and other sources"),Modifier.fillMaxWidth(),enabled=navigationEnabled) {
                             if (initial.isFailure || persist()) onLegacy()
                         }
                     }
@@ -191,7 +196,13 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         ActionButton(t("+ Texto","+ Text"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.TEXT) }
                         ActionButton(t("+ Código QR","+ QR code"),Modifier.fillMaxWidth(),enabled=editable) { add(StudioSource.QR) }
                         Text(t("GIFs e vídeos em loop. Vídeos com áudio usam o mixer quando a cena é aplicada. A importação depende do codec do aparelho.","GIFs and videos loop. Video audio enters the mixer when the scene is applied. Import depends on device codec support."),color=Rek.Sub,fontSize=12.sp)
-                        ActionButton(t("Facecam, Web e avatares 2D","Facecam, Web and 2D avatars"),Modifier.fillMaxWidth(),enabled=!importing) { if(persist()) onLegacy() }
+                        for(source in listOf(StudioSource.CAMERA,StudioSource.AVATAR2D,StudioSource.WEB,StudioSource.REMOTE,StudioSource.FRAME,StudioSource.BACKGROUND)) {
+                            if (status.offline && source==StudioSource.REMOTE) continue
+                            ActionButton("+ "+source.label(t),Modifier.fillMaxWidth(),enabled=editable) { add(source) }
+                        }
+                        Text(t("Cada camada externa usa a fonte de sessão configurada. Duplicatas compartilham o mesmo sinal; a posição e a opacidade são individuais.",
+                            "Each external layer uses its configured session source. Duplicates share the feed, with individual position and opacity."),color=Rek.Sub,fontSize=12.sp)
+                        ActionButton(t("Configurações legadas e cenas predefinidas","Legacy setup and presets"),Modifier.fillMaxWidth(),enabled=navigationEnabled) { if(persist()) onLegacy() }
                     }
                     "layers" -> {
                         ActionButton(t("+ Adicionar fonte","+ Add source"),Modifier.fillMaxWidth(),enabled=editable) { panel="sources" }
@@ -205,13 +216,30 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                 }
                             }
                         }
+                        if (scene?.unified == false) {
+                            Text(t("Cena antiga: fontes externas globais ainda aparecem acima da composição.","Legacy scene: global sources still appear above the composition."),color=Rek.Sub,fontSize=12.sp)
+                            ActionButton(t("Converter para camadas unificadas","Convert to unified layers"),Modifier.fillMaxWidth(),enabled=editable) {
+                                changeScene(sceneId) { current ->
+                                    val added=StudioSource.values().filter { it.externalKind in externalLayers && (status.offline.not() || it!=StudioSource.REMOTE) }
+                                        .map { src -> StudioLayer(source=src,name=src.label(t),rect=StudioRect(.68f,.60f,.3f,.38f)) }
+                                    current.copy(unified=true,layers=current.layers+added)
+                                }
+                            }
+                        }
                         Text(t("Captura de tela · base fixa","Screen capture · locked base"),color=Rek.Sub,fontSize=13.sp)
                     }
                     "properties" -> if(layer!=null) {
                         TextButton(onClick={panel="layers"}) { Text(t("‹ Camadas","‹ Layers")) }
                         OutlinedTextField(layer.name,{v -> changeLayer{it.copy(name=v.take(80))}},enabled=editable,label={Text(t("Nome","Name"))},modifier=Modifier.fillMaxWidth(),singleLine=true)
-                        if(layer.source!=StudioSource.MEDIA) OutlinedTextField(layer.value,{v -> changeLayer{it.copy(value=v.take(if(layer.source==StudioSource.QR) 500 else 160))}},
-                            label={Text(if(layer.source==StudioSource.QR) t("Conteúdo do QR","QR content") else t("Texto","Text"))},enabled=editable&&!layer.locked,modifier=Modifier.fillMaxWidth())
+                        if(layer.source in listOf(StudioSource.TEXT,StudioSource.QR,StudioSource.FRAME,StudioSource.BACKGROUND)) OutlinedTextField(layer.value,{v -> changeLayer{it.copy(value=v.take(if(layer.source==StudioSource.QR) 500 else if(layer.source in listOf(StudioSource.FRAME,StudioSource.BACKGROUND)) 9 else 160))}},
+                            label={Text(when(layer.source){StudioSource.QR -> t("Conteúdo do QR","QR content"); StudioSource.FRAME,StudioSource.BACKGROUND -> t("Cor hexadecimal","Hex color"); else -> t("Texto","Text")})},enabled=editable&&!layer.locked,modifier=Modifier.fillMaxWidth())
+                        layer.source.externalKind?.let { kind ->
+                            if (kind !in externalLayers) Text(t("Fonte ainda não configurada. Prepare-a antes de iniciar a captura.",
+                                "Source not configured yet. Prepare it before starting capture."),color=Rek.Amber,fontSize=12.sp)
+                            Text(t("Configuração do sinal compartilhado. A posição do vídeo nesta cena é a da camada na prévia.",
+                                "Shared feed setup. Position in this scene is determined by the preview layer."),color=Rek.Sub,fontSize=12.sp)
+                            externalContent(kind)
+                        }
                         Toggle(t("Visível","Visible"),null,layer.visible,editable) { v -> changeLayer{it.copy(visible=v)} }
                         Toggle(t("Bloquear","Lock"),null,layer.locked,editable) { v -> changeLayer{it.copy(locked=v)} }
                         Level(t("Opacidade","Opacity"),"${layer.opacity.toInt()}%",layer.opacity,0f..100f,enabled=editable&&!layer.locked) { v -> changeLayer{it.copy(opacity=v)} }
@@ -245,7 +273,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     val rail: @Composable ()->Unit = {
         Column(Modifier.width(72.dp).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
             for((id,label) in listOf("sources" to "+", "layers" to "▤", "scenes" to "▣")) {
-                TextButton(onClick={panel=if(panel==id) "" else id},enabled=!importing) {
+                TextButton(onClick={panel=if(panel==id) "" else id},enabled=navigationEnabled) {
                     Column(horizontalAlignment=Alignment.CenterHorizontally) {
                         Text(label,color=if(panel==id) Rek.Accent else Rek.Text,fontSize=23.sp)
                         Text(when(id){"sources"->t("Fontes","Sources");"layers"->t("Camadas","Layers");else->t("Cenas","Scenes")},color=Rek.Sub,fontSize=10.sp)
@@ -254,11 +282,11 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             }
         }
     }
-    Dialog(onDismissRequest={if(!importing&&(initial.isFailure||persist())) onExit()},
-        properties=DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=!importing)) {
+    Dialog(onDismissRequest={if(navigationEnabled&&(initial.isFailure||persist())) onExit()},
+        properties=DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=navigationEnabled)) {
         Column(Modifier.fillMaxSize().background(Rek.Black)) {
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                TextButton(onClick={if(initial.isFailure||persist()) onExit()},enabled=!importing){Text("‹")}
+                TextButton(onClick={if(initial.isFailure||persist()) onExit()},enabled=navigationEnabled){Text("‹")}
                 Column(Modifier.weight(1f)) {
                     Text(scene?.name ?: t("Editor de cenas","Scene editor"),color=Rek.Text,fontWeight=FontWeight.Bold)
                     Text(t("Prévia da composição · não é captura ao vivo","Composition preview · not live capture"),color=Rek.Sub,fontSize=10.sp)
