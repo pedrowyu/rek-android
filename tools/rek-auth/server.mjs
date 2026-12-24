@@ -2,14 +2,14 @@
 // Keep all provider secrets server-side; no persistence, no streaming of media through this server.
 import http from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 const origin=new URL(process.env.REK_AUTH_BASE_URL||'https://invalid.example');
 if(origin.protocol!=='https:'||origin.pathname!=='/'||origin.search||origin.hash||origin.username||origin.password||origin.hostname==='invalid.example')throw Error('Configure HTTPS REK_AUTH_BASE_URL');
 const cfg={
  youtube:{id:process.env.GOOGLE_CLIENT_ID,secret:process.env.GOOGLE_CLIENT_SECRET,auth:'https://accounts.google.com/o/oauth2/v2/auth',token:'https://oauth2.googleapis.com/token',scope:'https://www.googleapis.com/auth/youtube.force-ssl',pkce:true},
  twitch:{id:process.env.TWITCH_CLIENT_ID,secret:process.env.TWITCH_CLIENT_SECRET,auth:'https://id.twitch.tv/oauth2/authorize',token:'https://id.twitch.tv/oauth2/token',scope:'channel:read:stream_key channel:manage:broadcast',pkce:true},
- kick:{id:process.env.KICK_CLIENT_ID,secret:process.env.KICK_CLIENT_SECRET,auth:'https://id.kick.com/oauth/authorize',token:'https://id.kick.com/oauth/token',scope:'user:read channel:read channel:write streamkey:read',pkce:true},
- tiktok:{id:process.env.TIKTOK_CLIENT_KEY,secret:process.env.TIKTOK_CLIENT_SECRET,auth:'https://www.tiktok.com/v2/auth/authorize/',token:'https://open.tiktokapis.com/v2/oauth/token/',scope:'user.info.basic',pkce:false}
+ kick:{id:process.env.KICK_CLIENT_ID,secret:process.env.KICK_CLIENT_SECRET,auth:'https://id.kick.com/oauth/authorize',token:'https://id.kick.com/oauth/token',scope:'user:read channel:read channel:write streamkey:read',pkce:true}
 };
 const sessions=new Map(),states=new Map(),starts=new Map();
 const random=()=>randomBytes(32).toString('base64url');
@@ -46,8 +46,7 @@ async function identify(s){
   s.channel=validation.user_id;return validation.login||'Twitch';
  }
  if(s.provider==='kick'){const r=await kick(s,'channels');const ch=r.data?.[0];if(!ch?.broadcaster_user_id)throw Error('channel missing');s.channel=String(ch.broadcaster_user_id);return ch.slug||'Kick'}
- const r=await api(s,'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name');const user=r.data?.user;
- if(!user?.open_id)throw Error('profile missing');s.channel=user.open_id;return user.display_name||'TikTok';
+ throw Error('provider not supported');
 }
 function validTarget(endpoint,key){
  if(typeof endpoint!=='string'||typeof key!=='string'||!/^rtmps:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~/-]+$/.test(endpoint)||!(/^[A-Za-z0-9._~+-]{1,512}$/).test(key))throw Error('unsupported destination');
@@ -83,7 +82,7 @@ async function prepare(s,b){
   throw e;
  }
 }
-const server=http.createServer(async(req,res)=>{
+export const server=http.createServer(async(req,res)=>{
  sweep();
  let s=null;
  try{
@@ -104,7 +103,7 @@ const server=http.createServer(async(req,res)=>{
    if(!s||expired(s)||s.status!=='pending')return page(res,false);
    const c=cfg[s.provider],a=new URL(c.auth);
    const q={response_type:'code',redirect_uri:callback(s.provider),scope:c.scope,state:s.state};
-   q[s.provider==='tiktok'?'client_key':'client_id']=c.id;
+   q.client_id=c.id;
    if(c.pkce){q.code_challenge_method='S256';q.code_challenge=createHash('sha256').update(s.verifier).digest('base64url')}
    a.search=new URLSearchParams(q);
    res.writeHead(302,{Location:a.toString(),'Cache-Control':'no-store','Referrer-Policy':'no-referrer','Set-Cookie':'rek_'+s.state+'='+s.cookie+'; Path=/oauth/callback/'+s.provider+'; Secure; HttpOnly; SameSite=Lax; Max-Age=600'});
@@ -119,7 +118,7 @@ const server=http.createServer(async(req,res)=>{
    states.delete(s.state);starts.delete(s.start);s.status='exchanging';
    const code=u.searchParams.get('code');if(!code||code.length>4096)throw Error('denied');
    const c=cfg[provider],form={client_secret:c.secret,code,grant_type:'authorization_code',redirect_uri:callback(provider)};
-   form[provider==='tiktok'?'client_key':'client_id']=c.id;
+   form.client_id=c.id;
    if(c.pkce)form.code_verifier=s.verifier;
    const r=await remote(c.token,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(form)});
    if(typeof r.access_token!=='string'||!r.access_token||!active(s))throw Error('token missing or session closed');
@@ -139,10 +138,14 @@ const server=http.createServer(async(req,res)=>{
    if(s.status!=='connected'||s.preparing)return json(res,409,{error:'not ready'});
    const data=await body(req);
    if(!active(s)||s.status!=='connected'||s.preparing)return json(res,409,{error:'not ready'});
+   // Retry the same request without creating another YouTube broadcast or stream.
+   const fingerprint=JSON.stringify([data.title,data.description,data.privacy,data.madeForKids,data.resolution]);
+   if(s.prepared?.fingerprint===fingerprint)return json(res,200,s.prepared.target);
    s.preparing=true;
    try{
     const target=await prepare(s,data);
     if(!active(s))return json(res,401,{error:'expired'});
+    s.prepared={fingerprint,target};
     return json(res,200,target);
    }finally{s.preparing=false}
   }
@@ -153,4 +156,6 @@ const server=http.createServer(async(req,res)=>{
  }
 });
 server.requestTimeout=30000;server.headersTimeout=10000;server.maxConnections=64;
-server.listen(Number(process.env.PORT||8788),'127.0.0.1');
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ server.listen(Number(process.env.PORT||8788),'127.0.0.1');
+}
