@@ -35,6 +35,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
  */
 internal class LiveStudioDraft(initialModel: String = "Off") {
     val profile = mutableStateOf(LiveProfile.CUSTOM)
+    val accounts = StudioAccounts()
     val endpoint = mutableStateOf("")
     val key = mutableStateOf("")
     val audio = mutableStateOf("mix")
@@ -291,6 +292,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         bitrate = it.bitrate
                         endpoint = ""
                         key = ""
+                        if(it.portrait) format = "PORTRAIT"
+                    }
+                    if(profile in StudioAccounts.PROFILES) {
+                        StudioAccountPanel(activeDraft.accounts,profile,resolution,!busy&&!recording,t) { target ->
+                            endpoint=target.endpoint;key=target.key
+                        }
                     }
                     if (profile == LiveProfile.TIKTOK || profile == LiveProfile.INSTAGRAM) Text(
                         t("Requer acesso a um servidor/chave de transmissão externa. Use o telefone na vertical antes de iniciar.",

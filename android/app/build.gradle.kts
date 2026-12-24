@@ -27,6 +27,10 @@ android {
 
     defaultConfig {
         applicationId = "com.rek.android"
+        // Public HTTPS origin, not a secret. Empty builds keep manual RTMP available.
+        val authOrigin = providers.environmentVariable("REK_AUTH_BASE_URL").orElse("").get()
+        require(authOrigin.isEmpty() || authOrigin.matches(Regex("https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?"))) { "Invalid REK_AUTH_BASE_URL" }
+        resValue("string", "rek_auth_base_url", authOrigin)
         minSdk = 29  // Android 10+ required for AudioPlaybackCapture
         targetSdk = 34
         // Bump both for each release and tag it v<versionName>: the update check compares the tag
