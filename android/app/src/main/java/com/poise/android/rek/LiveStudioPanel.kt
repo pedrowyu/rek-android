@@ -90,7 +90,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var model by activeDraft.model
     val shellStatus by ShizukuBridge.status.collectAsState()
     var shellRequested by activeDraft.shellRequested
-    val shellSelected = shellRequested && audio != "mic" && Build.VERSION.SDK_INT >= 34
+    val shellSelected = shellRequested && RecordingAudioMode.device(audio) && Build.VERSION.SDK_INT >= 34
     val shellReady = !shellSelected || shellStatus == ShizukuBridge.Status.READY
     var resolution by activeDraft.resolution
     var bitrate by activeDraft.bitrate
@@ -236,14 +236,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     }
                     "files" -> LiveTracksStatusPanel(state,t)
                     "audio" -> {
-                        SectionTitle(t("Áudio da transmissão", "Broadcast audio"))
+                        SectionTitle(if(offline)t("Áudio da gravação","Recording audio") else t("Áudio da transmissão", "Broadcast audio"))
                         if (state.audio != "mic") LiveVolumeModeSelector(state.controlMode, true, t) {
                             activeDraft.controlMode.value = it; RekLiveService.setControlMode(it)
                         }
                         val basic = state.controlMode == "BASIC"
                         if (state.audio != "device") {
                             LiveChannel(t("Minha voz", "My voice"), state.voicePeakDb, state.voiceGain, state.voiceMuted, t,
-                                { RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) }, mixerEnabled = !basic)
+                                { activeDraft.voiceMix.value=it; RekLiveService.setChannelGain(true, it) }, { RekLiveService.setChannelMute(true, !state.voiceMuted) }, mixerEnabled = !basic)
                             if (state.aiModel != "Off") Badge(state.aiModel, Rek.Accent)
                             state.micIssue?.let { issue -> Text(if (issue == "silenced")
                                 t("Microfone silenciado pelo Android.", "Microphone silenced by Android.")
@@ -255,15 +255,16 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                             val gameLabel = if (state.advanced && !state.splitCall) t("Jogo + mídia + call", "Game + media + call")
                                 else t("Jogo / mídia", "Game / media")
                             LiveChannel(gameLabel, state.gamePeakDb, state.gameGain, state.gameMuted, t,
-                                { RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) }, mixerEnabled = !basic)
+                                { activeDraft.gameMix.value=it; RekLiveService.setChannelGain(false, it) }, { RekLiveService.setChannelMute(false, !state.gameMuted) }, mixerEnabled = !basic)
                         }
                         if (state.splitCall) {
                             LiveChannel(t("Call", "Call"), state.callPeakDb, state.callGain, state.callMuted, t,
-                                { RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) }, mixerEnabled = !basic)
+                                { activeDraft.callMix.value=it; RekLiveService.setCallGain(it) }, { RekLiveService.setCallMute(!state.callMuted) }, mixerEnabled = !basic)
                         }
                         Meter(t("Saída master", "Master output"), state.peakDb, if (state.clipping) Rek.Red else Rek.Green,
                             if (state.muted) t("Mutado", "Muted") else if (state.clipping) "CLIP" else null)
-                        if (!basic) Level(t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
+                        if (!basic) Level(if(offline)t("Volume geral da gravação","Recording master volume") else t("Volume da live", "Live volume"), (state.gain * 100).toInt().toString() + "%", state.gain, 0f..1.5f) {
+                            activeDraft.masterMix.value=it
                             RekLiveService.setGain(it)
                         }
                         ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
@@ -282,7 +283,14 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 "overview" -> {
                     LiveCanvasPreview(canvasSize, t)
                     Text((if (offline) "MP4" else profile.label) + "  ·  " + resolution + "p  ·  " + bitrate + " Mbps", color = Rek.Sub, fontSize = 13.sp)
+                    if(offline) {
+                        Text(when(audio){"mix"->t("Áudio: voz + jogo/call","Audio: voice + game/call");"mic"->t("Áudio: só voz","Audio: voice only");"device"->t("Áudio: só jogo/call","Audio: game/call only");else->t("Áudio desativado","Audio disabled")},color=Rek.Sub,fontSize=13.sp)
+                        if(audio=="none") ActionButton(t("Escolher áudio para gravar","Choose recording audio"),Modifier.fillMaxWidth()){onPage("audio")}
+                        Text(t("Microfone e mixer usam os ajustes da gravação clássica.","Microphone and mixer use Classic recording settings."),color=Rek.Sub,fontSize=12.sp)
+                    }
                     if (!offline && dest == null) Text(t("Configure o destino para liberar a transmissão.","Configure a destination to enable streaming."), color = Rek.Sub, fontSize = 12.sp)
+                    ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else if (offline) t("Iniciar gravação Studio","Start Studio recording") else t("Iniciar transmissão", "Start broadcast"),
+                        Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && audio != "none" && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
                     LiveWorkspaceMenu(t, false, avatarImporting, onPage, offline)
                 }
                 "destination" -> {
@@ -323,7 +331,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     LiveCanvasPreview(canvasSize,t)
                     SectionTitle(if (offline) t("Proporção da gravação","Recording aspect ratio") else t("Proporção da transmissão","Broadcast aspect ratio"))
                     Segmented(listOf("AUTO" to t("Automática","Auto"), "LANDSCAPE" to "16:9", "PORTRAIT" to "9:16"), format, editable) { format = it }
-                    Text(t("Formato de saída do encoder. Para o melhor enquadramento, posicione o celular na orientação escolhida antes de iniciar. O recorte e a escala dependem da captura do Android.",
+                    Text(t("16:9 = vídeo deitado; 9:16 = vídeo em pé; automático = formato da tela. Para evitar cortes, posicione o celular antes de iniciar.",
                         "Encoder output format. For best framing, orient your phone before starting. Capture cropping and scaling depend on Android."), color = Rek.Sub, fontSize = 12.sp)
                     SectionTitle(t("Qualidade", "Quality"))
                     Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) {
@@ -332,9 +340,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     Level(t("Bitrate", "Bitrate"), bitrate.toString() + " Mbps", bitrate.toFloat(), 2f..profile.maxBitrate.toFloat(),
                         enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
                     Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
+                    Text(t("Resolução aumenta a nitidez. Bitrate maior aumenta a qualidade e o tamanho do vídeo. O Studio usa seu próprio formato de saída.","Resolution increases detail. Higher bitrate improves quality and increases file size. Studio uses its own output format."),color=Rek.Sub,fontSize=12.sp)
                 }
                 "audio" -> {
-                    SectionTitle(t("Fonte de áudio", "Audio source"))
+                    SectionTitle(t("O que gravar no áudio", "Audio sources"))
+                    Text(if(offline)t("Sua seleção também vale na gravação clássica. Voz é seu microfone; jogo é o áudio interno do aparelho.","Your selection also applies to Classic. Voice is your microphone; game is device audio.") else t("Escolha o áudio enviado para a live.","Choose the audio sent to the broadcast."),color=Rek.Sub,fontSize=12.sp)
                     Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
                         "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
                     if (audio == "none") Text(t("O áudio está desativado na gravação clássica. Escolha uma fonte de áudio para iniciar o Studio.","Audio is disabled in Classic. Choose an audio source to start Studio."),color=Rek.Amber,fontSize=12.sp)
@@ -393,8 +403,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     else -> t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
-            if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else if (offline) t("Iniciar gravação Studio","Start Studio recording") else t("Iniciar transmissão", "Start broadcast"),
-                Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && audio != "none" && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
+
         }
     }
     if (editorOpen && (!state.busy || state.phase == "live")) {
@@ -525,15 +534,17 @@ private fun LiveVolumeModeSelector(mode: String, enabled: Boolean, t: (String,St
 /** Show real program frames during a consented capture; idle is a framing guide. */
 @Composable
 private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String, scene: String? = null, active: Boolean = false) {
+    var previewEnabled by remember { mutableStateOf(true) }
+    val visible = active && previewEnabled
     val frame by StudioProgramPreview.state.collectAsState()
-    DisposableEffect(active) {
-        if(active) StudioProgramPreview.subscribe()
-        onDispose { if(active) StudioProgramPreview.unsubscribe() }
+    DisposableEffect(visible) {
+        if(visible) StudioProgramPreview.subscribe()
+        onDispose { if(visible) StudioProgramPreview.unsubscribe() }
     }
-    val image = frame.takeIf { active }
+    val image = frame.takeIf { visible }
     val ratio = size.first.toFloat() / size.second.coerceAtLeast(1)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.widthIn(max = if (ratio < 1f) 176.dp else 520.dp).fillMaxWidth().aspectRatio(ratio)
+        Box(Modifier.widthIn(max = minOf(520.dp,260.dp*ratio)).fillMaxWidth().aspectRatio(ratio)
             .clip(RoundedCornerShape(14.dp)).background(Rek.Black)
             .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
             if(image != null) Image(image.asImageBitmap(),contentDescription=t("Saída ao vivo","Live program output"),modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
@@ -544,7 +555,8 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
                     color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
-        Text(if(image != null) t("Saída ao vivo · pode aparecer na própria captura","Live program · may appear in the capture") else if(active) t("Aguardando imagem da captura…","Waiting for capture frames…") else t("Inicie a captura para ver a imagem ao vivo","Start capture to see live video"), color = Rek.Sub, fontSize = 11.sp)
+        Text(if(image != null) t("Saída ao vivo · pode aparecer na própria captura","Live program · may appear in the capture") else if(visible) t("Aguardando imagem da captura…","Waiting for capture frames…") else if(active) t("Prévia pausada","Preview paused") else t("Inicie a captura para ver a imagem ao vivo","Start capture to see live video"), color = Rek.Sub, fontSize = 11.sp)
+        if(active) TextButton(onClick={previewEnabled=!previewEnabled}) {Text(if(previewEnabled)t("Ocultar prévia","Hide preview") else t("Mostrar prévia","Show preview"))}
     }
 }
 
@@ -554,19 +566,37 @@ private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, impor
         "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
         else listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
             "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (pair in items.filterNot { offline && it.first in setOf("destination","companion","chat") }.chunked(2)) {
+    val available=items.filterNot { offline && it.first in setOf("destination","companion","chat") }.let { list ->
+        if(offline) list.sortedBy { if(it.first=="audio") 0 else if(it.first=="scenes") 1 else 2 } else list
+    }
+    fun description(id:String)=when(id) {
+        "scenes"->t("Organizar fontes e camadas","Arrange sources and layers")
+        "audio"->t("Microfone, volumes e calls","Microphone, volume and calls")
+        "format"->t("Deitado, em pé e qualidade","Landscape, portrait and quality")
+        "destination"->t("Conta ou chave RTMP","Account or RTMP key")
+        "chat"->t("Mensagens na transmissão","Broadcast messages")
+        "companion"->t("Câmera e controle remoto","Remote camera and controls")
+        else->t("MP4 e faixas de áudio","MP4 and audio tracks")
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val columns=if(maxWidth<420.dp)1 else 2
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (pair in available.chunked(columns)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((id, label) in pair) {
                     Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp)).background(Rek.CardHigh)
                         .border(1.dp, Rek.Line, RoundedCornerShape(14.dp)).clickable(enabled = !importing) { onPage(id) }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = Rek.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                            Text(label, color = Rek.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(description(id),color=Rek.Sub,fontSize=11.sp)
+                        }
                         Text("›", color = Rek.Accent, fontSize = 20.sp)
                     }
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                if (pair.size < columns) Spacer(Modifier.weight(1f))
             }
         }
+      }
     }
 }

@@ -75,20 +75,15 @@ class RekActivity : ComponentActivity() {
     private var screen by mutableStateOf(true)
     // The two recording engines share capture choices without enabling an unwanted input.
     private var micEnabled: Boolean
-        get() = recordStudioDraft.audio.value in setOf("mix","mic")
-        set(value) { recordStudioDraft.audio.value = recordingAudioMode(value,playbackEnabled) }
+        get() = RecordingAudioMode.mic(recordStudioDraft.audio.value)
+        set(value) { recordStudioDraft.audio.value = RecordingAudioMode.from(value,playbackEnabled) }
     private var floating by mutableStateOf(false)
     private var floatingHidden by mutableStateOf(false)
     private var codec by mutableStateOf("H264")
     private var playbackEnabled: Boolean
-        get() = recordStudioDraft.audio.value in setOf("mix","device")
-        set(value) { recordStudioDraft.audio.value = recordingAudioMode(micEnabled,value) }
-    private fun recordingAudioMode(mic:Boolean,device:Boolean)=when {
-        mic&&device -> "mix"
-        mic -> "mic"
-        device -> "device"
-        else -> "none"
-    }
+        get() = RecordingAudioMode.device(recordStudioDraft.audio.value)
+        set(value) { recordStudioDraft.audio.value = RecordingAudioMode.from(micEnabled,value) }
+
     private var resolution by mutableStateOf(1080)
     private var fps by mutableStateOf(30)
     private var bitrate by mutableStateOf(8)
@@ -196,12 +191,13 @@ class RekActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        StudioProgramPreview.setForeground(true)
         accessibilityEnabled = RekControlAccessibilityService.isEnabled(this)
         ShizukuBridge.refresh()
         updater.check(false)
     }
     private val companionWorkspace = CompanionWorkspace()
-    override fun onPause() { companionWorkspace.close(); super.onPause(); saveSettings() }
+    override fun onPause() { StudioProgramPreview.setForeground(false); companionWorkspace.close(); super.onPause(); saveSettings() }
     override fun onDestroy() {
         discardPendingCompanion()
         companionWorkspace.close()
@@ -210,9 +206,9 @@ class RekActivity : ComponentActivity() {
     private val prefs get() = getSharedPreferences("rek_settings", MODE_PRIVATE)
     private fun loadSettings() {
         val p = prefs
-        screen = p.getBoolean("screen", true); micEnabled = p.getBoolean("mic", true); floating = p.getBoolean("floating", false); floatingHidden = p.getBoolean("floatingHidden", false)
+        screen = p.getBoolean("screen", true); floating = p.getBoolean("floating", false); floatingHidden = p.getBoolean("floatingHidden", false)
         codec = p.getString("codec", "H264")?.takeIf { it in listOf("H264", "H265") } ?: "H264"
-        playbackEnabled = p.getBoolean("playback", true)
+        recordStudioDraft.audio.value = RecordingAudioMode.from(p.getBoolean("mic", true),p.getBoolean("playback", true))
         resolution = p.getInt("resolution", 1080).takeIf { it in listOf(480, 720, 1080, 1440) } ?: 1080
         fps = p.getInt("fps", 30).takeIf { it in listOf(24, 30, 60) } ?: 30
         bitrate = p.getInt("bitrate", 8).coerceIn(2, 24)
@@ -223,7 +219,7 @@ class RekActivity : ComponentActivity() {
         echoReduce = false // 2.0: opcao removida da aba
         micNoFx = false // beta15 experimental worsened call; beta16 dual replaces it
         micPriority = runCatching { p.getString("micPriority", "SOLO") }.getOrDefault("SOLO")?.takeIf { it in listOf("SOLO","CALL") } ?: "SOLO" // beta17: saved AUTO -> Solo
-        controlMode = p.getString("controlMode", null) ?: if (p.getBoolean("followMediaVolume", false)) "ADVANCED" else "MIX"
+        controlMode = LiveVolumeControl.mode(p.getString("controlMode", null) ?: if (p.getBoolean("followMediaVolume", false)) "ADVANCED" else "MIX")
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.ALL } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
         model = p.getString("model", "Off")?.takeIf { it in listOf("Off", "DF3", "GTCRN") } ?: "Off"
@@ -254,8 +250,7 @@ class RekActivity : ComponentActivity() {
         liveDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("live.format", "AUTO") }.getOrNull())
         liveDraft.localCopy.value = runCatching { p.getBoolean("live.localCopy", false) }.getOrDefault(false)
         liveDraft.isolatedTracks.value = liveDraft.localCopy.value && runCatching { p.getBoolean("live.isolatedTracks", false) }.getOrDefault(false)
-        recordStudioDraft.controlMode.value = LiveVolumeControl.mode(runCatching { p.getString("studioRecord.controlMode", "MIX") }.getOrNull())
-        // Existing classic preferences are the canonical migration source for shared audio.
+        // Classic preferences are canonical; do not overwrite the shared mode with an old Studio value.
         recordStudioDraft.resolution.intValue = runCatching { p.getInt("studioRecord.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
         recordStudioDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("studioRecord.format", "AUTO") }.getOrNull())
         recordStudioDraft.bitrate.intValue = runCatching { p.getInt("studioRecord.bitrate",4) }.getOrDefault(4).coerceIn(2,8)
@@ -354,7 +349,7 @@ class RekActivity : ComponentActivity() {
                                     } else {
                                         if (!s.active && !s.finalizing && !offlineActive) {
                                             Segmented(listOf(false to t("Clássica","Classic"),true to "Studio"),studioRecording,true) { studioRecording = it }
-                                            Text(t("Microfone, volumes e Shizuku são compartilhados entre os dois modos. As opções exclusivas de cada motor ficam separadas.","Microphone, volumes and Shizuku are shared between both modes. Engine-specific options stay separate."),color=Rek.Sub,fontSize=12.sp)
+                                            Text(t("Clássica: gravação direta. Studio: cenas e sobreposições. Microfone, volumes e Shizuku são os mesmos nos dois modos.","Classic: direct recording. Studio: scenes and overlays. Microphone, volume and Shizuku are shared."),color=Rek.Sub,fontSize=12.sp)
                                         }
                                         if (offlineActive || studioRecording && !s.active && !s.finalizing) {
                                             StudioTab(s,pageScroll,offline=true)
@@ -366,11 +361,13 @@ class RekActivity : ComponentActivity() {
                                             Result(s)
                                         }
                                         if (!s.finalizing) {
-                                            SectionTitle(t("Configurações da gravação", "Recording settings"))
-                                            VideoDrawer(s)
-                                            CallDrawer(s)
-                                            MixDrawer(s)
+                                            SectionTitle(t("Áudio compartilhado", "Shared audio"))
+                                            Text(t("Ajuste sua voz, o volume do jogo e das calls uma vez para os dois modos de gravação.","Set voice, game and call volume once for both recording modes."),color=Rek.Sub,fontSize=12.sp)
                                             VoiceDrawer(s)
+                                            MixDrawer(s)
+                                            CallDrawer(s)
+                                            SectionTitle(t("Vídeo e armazenamento","Video and storage"))
+                                            VideoDrawer(s)
                                             SaveDrawer(s)
                                         }
                                         }
@@ -1038,6 +1035,7 @@ class RekActivity : ComponentActivity() {
                 hint = t("Sem Shizuku, este volume vale para jogo e call juntos.", "Without Shizuku, this volume covers game and call together.")) { gameMix = it; MicService.gameLevel = it }
             Level(t("Volume geral da gravação", "Recording master volume"), pct(masterMix), masterMix, 0f..1.5f) { masterMix = it; MicService.masterLevel = it }
             }
+            Text(t("Exclusivo do motor clássico: equilíbrio automático, destaque da voz e monitoramento de microfone.","Classic engine only: automatic balance, voice ducking and microphone monitoring."),color=Rek.Sub,fontSize=12.sp)
             Level(t("Destaque da sua voz", "Voice priority"), if (duck < 0.5f) t("desligado", "off") else "-${duck.toInt()} dB", duck, 0f..12f, steps = 11,
                 hint = t("Abaixa jogo e call enquanto você fala (só na gravação).", "Lowers game and call while you talk (recording only).")) { duck = it; MicService.duckDb = it }
             Text(t("Dá para mudar durante a gravação; vale para o vídeo final.", "Can be changed while recording; applies to the final video."), color = Rek.Sub, fontSize = 12.sp)
@@ -1046,6 +1044,7 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun VoiceDrawer(s: ProbeState) {
         Drawer("voice", t("Microfone", "Microphone"), micPriority.lowercase().replaceFirstChar { it.uppercase() } + " · " + model + " · " + source) {
+            Text(t("Escolha como captar e limpar sua voz. Os ajustes do microfone também valem no Studio.","Choose how to capture and clean your voice. Microphone settings also apply to Studio."),color=Rek.Sub,fontSize=12.sp)
             SectionTitle(t("Prioridade do microfone", "Microphone priority"))
             Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), micPriority, !s.active) { micPriority = it; MicService.micPriority = it }
             Text(t("Solo: gravar sozinho, prioridade no seu mic e nas reduções. Call: gravar em call com amigos, prioridade no mic da call.",

@@ -23,13 +23,15 @@ internal object StudioProgramPreview {
     private val frames=MutableStateFlow<Bitmap?>(null)
     val state=frames.asStateFlow()
     private var subscribers=0
+    private var foreground=false
     private var generation=0L
+    fun setForeground(visible:Boolean){synchronized(lock){foreground=visible;if(!visible)frames.value=null}}
     fun attach():Long=synchronized(lock){frames.value=null;++generation}
     fun subscribe(){synchronized(lock){subscribers++}}
     fun unsubscribe(){synchronized(lock){subscribers=(subscribers-1).coerceAtLeast(0);if(subscribers==0)frames.value=null}}
-    fun needsFrame(token:Long):Boolean=synchronized(lock){token==generation&&subscribers>0}
+    fun needsFrame(token:Long):Boolean=synchronized(lock){token==generation&&subscribers>0&&foreground}
     fun offer(token:Long,frame:Bitmap):Boolean=synchronized(lock){
-        if(token!=generation||subscribers==0)false else {frames.value=frame;true}
+        if(token!=generation||subscribers==0||!foreground)false else {frames.value=frame;true}
     }
     fun detach(token:Long){synchronized(lock){if(token==generation){generation++;frames.value=null}}}
 }

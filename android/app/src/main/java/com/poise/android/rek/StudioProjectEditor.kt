@@ -42,13 +42,13 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (String,String) -> String,
     onExit: () -> Unit, onLegacy: () -> Unit, externalLayers: Set<LiveEditorSource> = emptySet(),
-    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {},onChatSetup: ()->Unit = {}) {
+    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {},onChatSetup: ()->Unit = {},initialPanel:String="") {
     val context = LocalContext.current
     val initial = remember { runCatching { StudioProjects.load(context) } }
     var scenes by remember { mutableStateOf(initial.getOrDefault(emptyList())) }
-    var sceneId by remember { mutableStateOf(status.studioSceneId ?: scenes.firstOrNull()?.id) }
+    var sceneId by remember { mutableStateOf(status.studioSceneId?.takeIf { id->scenes.any{it.id==id} } ?: scenes.firstOrNull()?.id) }
     var selected by remember { mutableStateOf<String?>(null) }
-    var panel by remember { mutableStateOf(if (scenes.isEmpty()) "scenes" else "") }
+    var panel by remember { mutableStateOf(if (scenes.isEmpty()) "scenes" else initialPanel.takeIf{it in setOf("sources","layers","scenes")}.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var pendingScene by remember { mutableStateOf<String?>(null) }
@@ -129,9 +129,17 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     val rawH = status.sceneHeight.takeIf { it > 0 } ?: 720
     val ratio = rawW.toFloat()/rawH
     val (w,h) = LiveSceneRenderer.textureSize(rawW,rawH).let { (a,b) -> (a*2/3).coerceAtLeast(2) to (b*2/3).coerceAtLeast(2) }
-    val preview by produceState<Bitmap?>(null,scene,w,h) {
+    // Program is the applied scene, not the editable draft. Keep the two modes distinct.
+    var showProgram by remember { mutableStateOf(false) }
+    val programFrame by StudioProgramPreview.state.collectAsState()
+    val programVisible = showProgram && status.phase == "live"
+    DisposableEffect(programVisible) {
+        if(programVisible) StudioProgramPreview.subscribe()
+        onDispose { if(programVisible) StudioProgramPreview.unsubscribe() }
+    }
+    val preview by produceState<Bitmap?>(null,scene,w,h,programVisible) {
         value=null
-        if(scene != null) {
+        if(scene != null&&!programVisible) {
             try {
                 if(scene.layers.any { it.source==StudioSource.AVATAR3D }) delay(200)
                 withContext(Dispatchers.IO) {
@@ -149,14 +157,6 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             catch(_: Exception) { value=null; error=t("Não foi possível renderizar a prévia desta cena.","Could not render this scene preview.") }
             catch(_: LinkageError) { value=null; error=t("Motor gráfico 3D indisponível neste aparelho.","3D graphics engine unavailable on this device.") }
         }
-    }
-    // Program is the applied scene, not the editable draft. Keep the two modes distinct.
-    var showProgram by remember { mutableStateOf(false) }
-    val programFrame by StudioProgramPreview.state.collectAsState()
-    val programVisible = showProgram && status.phase == "live"
-    DisposableEffect(programVisible) {
-        if(programVisible) StudioProgramPreview.subscribe()
-        onDispose { if(programVisible) StudioProgramPreview.unsubscribe() }
     }
     val currentScene by rememberUpdatedState(scene)
     val currentLayer by rememberUpdatedState(layer)
@@ -396,7 +396,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                 TextButton(onClick={if(initial.isFailure||persist()) onExit()},enabled=navigationEnabled){Text("‹")}
                 Column(Modifier.weight(1f)) {
                     Text(scene?.name ?: t("Editor de cenas","Scene editor"),color=Rek.Text,fontWeight=FontWeight.Bold)
-                    Text(if(programVisible)t("Saída ao vivo · pode aparecer na captura","Live program · may appear in capture") else t("Prévia editável da cena","Editable scene preview"),color=Rek.Sub,fontSize=10.sp)
+                    Text(if(programVisible)t("Saída ao vivo · pode aparecer na captura","Live program · may appear in capture") else t("Prévia editável · fontes sem captura de tela","Editable preview · sources without screen capture"),color=Rek.Sub,fontSize=10.sp)
                 }
                 programToggle()
                 TextButton(onClick={persist()},enabled=editable){Text(t("Salvar","Save"))}

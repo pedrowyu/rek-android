@@ -12,6 +12,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,7 +49,7 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
     onExit: () -> Unit, externalContent: @Composable (LiveEditorSource) -> Unit, onChatSetup: () -> Unit = {}) {
     var personalized by remember { mutableStateOf(true) }
     if (personalized) {
-        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false},externalLayers=externalLayers,sourceImporting=sourceImporting,externalContent=externalContent,onChatSetup=onChatSetup)
+        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false},externalLayers=externalLayers,sourceImporting=sourceImporting,externalContent=externalContent,onChatSetup=onChatSetup,initialPanel=initialPanel)
         return
     }
     val context = LocalContext.current
@@ -148,8 +150,19 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
         selected = source
         panel = "properties"
     }
+    var showProgram by remember { mutableStateOf(false) }
+    val programVisible=showProgram&&status.phase=="live"
+    val programFrame by StudioProgramPreview.state.collectAsState()
+    DisposableEffect(programVisible) {
+        if(programVisible) StudioProgramPreview.subscribe()
+        onDispose { if(programVisible) StudioProgramPreview.unsubscribe() }
+    }
     val previewContent: @Composable () -> Unit = {
-        Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if(programVisible) Box(Modifier.fillMaxSize().background(Rek.Black),contentAlignment=Alignment.Center) {
+            val frame=programFrame
+            if(frame!=null) Image(frame.asImageBitmap(),contentDescription=t("Saída ao vivo","Live program"),modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else Text(t("Aguardando captura…","Waiting for capture…"),color=Rek.Sub,fontSize=12.sp)
+        } else Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val ratio = previewW.toFloat() / previewH
                 val canvasWidth = minOf(maxWidth, maxHeight * ratio)
@@ -334,18 +347,15 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
             }
         }
     }
-    val rail: @Composable () -> Unit = {
-        Column(Modifier.width(64.dp).clip(RoundedCornerShape(28.dp)).background(Rek.CardHigh).padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            for ((id, icon, label) in listOf(
-                Triple("sources", Icons.Default.Add, t("Fontes","Sources")),
-                Triple("layers", Icons.Default.List, t("Camadas","Layers")),
-                Triple("scenes", Icons.Default.Menu, t("Cenas","Scenes")))) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(onClick = { panel = if (panel == id) "" else id }, enabled = navigationEnabled) {
-                        Icon(icon, contentDescription = label, tint = if (panel == id || panel == "properties" && id == "layers") Rek.Accent else Rek.Text)
-                    }
-                    Text(label, color = Rek.Sub, fontSize = 10.sp)
+    val railButtons: @Composable () -> Unit = {
+        for ((id, icon, label) in listOf(
+            Triple("sources", Icons.Default.Add, t("Fontes","Sources")),
+            Triple("layers", Icons.Default.List, t("Camadas","Layers")),
+            Triple("scenes", Icons.Default.Menu, t("Cenas","Scenes")))) {
+            TextButton(onClick={panel=if(panel==id) "" else id;showProgram=false},enabled=navigationEnabled) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    Icon(icon, contentDescription=label, tint=if(panel==id||panel=="properties"&&id=="layers")Rek.Accent else Rek.Text)
+                    Text(label,color=Rek.Sub,fontSize=11.sp)
                 }
             }
         }
@@ -362,7 +372,7 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                     Text(draft.kind.label(pt) + " · " + if (previewW >= previewH) t("Paisagem","Landscape") else t("Retrato","Portrait"),
                         color = Rek.Sub, fontSize = 11.sp)
                 }
-                if (status.phase == "live") Badge("LIVE",Rek.Red)
+                if(status.phase=="live") TextButton(onClick={showProgram=!showProgram;if(showProgram)panel=""},enabled=navigationEnabled) {Text(if(programVisible)t("Editar","Edit") else t("Ao vivo","Live"))}
                 else TextButton(onClick = { panel = "scenes" }, enabled = navigationEnabled) { Text(t("Salvar","Save")) }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Rek.Card)) {
@@ -370,17 +380,13 @@ internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, St
                     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.weight(1.3f).fillMaxHeight()) { previewContent() }
                         if (panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()) { panelContent() }
-                        rail()
+                        Column(Modifier.width(76.dp).fillMaxHeight().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){railButtons()}
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxWidth().weight(if (panel.isEmpty()) 1f else .85f)) { previewContent() }
-                        Row(Modifier.fillMaxWidth().weight(if (panel.isEmpty()) .36f else 1.4f),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (panel.isNotEmpty()) Box(Modifier.weight(1f).fillMaxHeight()) { panelContent() }
-                            else Spacer(Modifier.weight(1f))
-                            rail()
-                        }
+                        if(panel.isNotEmpty()) Box(Modifier.fillMaxWidth().weight(1.15f)){panelContent()}
+                        Row(Modifier.fillMaxWidth().heightIn(min=56.dp).background(Rek.Black).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){railButtons()}
                     }
                 }
             }

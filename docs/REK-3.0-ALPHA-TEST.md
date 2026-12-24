@@ -1,0 +1,8 @@
+# REK 3.0 — Alpha: recording UX and preview
+
+- Classic and Studio share microphone enablement, internal audio enablement, microphone priority/source/gain/AGC/noise processing, volume mode, voice/call/game/master gains, and Shizuku preference. Classic settings are the migration source. Studio active mixer adjustments update those shared gains. Live preferences are separate.
+- Classic-only features (automatic post-processing balance, voice ducking, monitoring, classic codecs/FPS) are not represented as working in Studio. Studio has separate format/quality controls. The current Studio encoder requires an audio source; a silent Classic preference is never silently converted into microphone capture.
+- Program preview is the real composed video during a consented recording/broadcast. It samples the existing encoder pipeline, and stops local readback when hidden/backgrounded. Companion remains independent. If the entire display is shared, showing REK itself can appear in the captured video. Before capture, the framing guide/draft is not a live screenshot.
+- Both editors have scrollable landscape controls and fixed horizontal portrait controls. Editable draft and actual program remain distinct. No OAuth/MToon changes in this patch.
+
+Device checklist: select Classic voice only, adjust gain and volume mode, switch Studio, verify same values and change them back; restart app, verify persistence; run Studio and compare visible output with the resulting MP4; hide preview and background app, confirm capture continues; test portrait/landscape UI and 9:16/16:9 output separately; try presets and custom scenes; test Classic recording independently; verify MToon on an actual VRM model. OAuth remains dependent on deployment and official credentials.
