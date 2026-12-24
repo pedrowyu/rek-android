@@ -95,12 +95,23 @@ internal object StudioSpringMath{
     }
 }
 /** Experimental transform-backed Verlet solver. Animation is applied before
- * springs. Prior spring transforms are restored before the next animation. */
-internal class StudioVrmSpringRuntime(engine:Engine,private val asset:FilamentAsset,specs:List<VrmSpringSpec>){
+ * springs. Prior spring transforms are restored before the next animation.
+ * [entityForNode] resolves a glTF node index to a Filament entity, so the
+ * same solver can drive the main instance and the MToon outline instance.
+ * Each instance needs its own runtime (separate history/restore state), but
+ * both must receive identical apply() calls to stay in sync. */
+internal class StudioVrmSpringRuntime(
+    engine:Engine,
+    specs:List<VrmSpringSpec>,
+    private val entityForNode:(Int)->Int,
+){
+    constructor(engine:Engine,asset:FilamentAsset,specs:List<VrmSpringSpec>):
+        this(engine,specs,{node->asset.getFirstEntityByName(StudioVrmModel.nodeName(node))})
+
     private data class Joint(val spec:VrmSpringSpec,val head:Int,val tail:Int,val center:Int,val cols:List<Pair<VrmSpringCollider,Int>>)
     private data class History(var prev:SpringVec,var current:SpringVec)
     private val tm=engine.transformManager
-    private fun instance(n:Int):Int{if(n<0)return 0;val e=asset.getFirstEntityByName(StudioVrmModel.nodeName(n));return if(e!=0)tm.getInstance(e)else 0}
+    private fun instance(n:Int):Int{if(n<0)return 0;val e=entityForNode(n);return if(e!=0)tm.getInstance(e)else 0}
     private val joints=specs.mapNotNull{s->
         val h=instance(s.head);val t=instance(s.tail)
         if(h==0||t==0)null else Joint(s,h,t,instance(s.center),s.colliders.mapNotNull{c->instance(c.node).takeIf{it!=0}?.let{c to it}})

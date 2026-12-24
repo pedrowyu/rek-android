@@ -15,29 +15,39 @@ internal data class StudioVrmSettings(val expression:String="none",val strength:
         fun read(o:JSONObject?):StudioVrmSettings{
             if(o==null)return StudioVrmSettings()
             fun strength(k:String)=o.optDouble(k,1.0).toFloat().let{if(it.isFinite())it.coerceIn(0f,1f)else 1f}
-            return StudioVrmSettings(o.optString("expression").takeIf{it in EXPRESSIONS}?:"none",strength("strength"),o.optBoolean("blink"),o.optBoolean("lips"),strength("lipStrength"),o.optBoolean("spring"),strength("springStrength"))
+            return StudioVrmSettings(o.optString("expression").takeIf{it in EXPRESSIONS}?: "none",strength("strength"),o.optBoolean("blink"),o.optBoolean("lips"),strength("lipStrength"),o.optBoolean("spring"),strength("springStrength"))
         }
     }
 }
 internal data class VrmMorph(val node:Int,val index:Int,val weight:Float)
 internal data class VrmExpression(val binds:List<VrmMorph>,val binary:Boolean=false,val blinkOverride:String="none",val mouthOverride:String="none")
 
-/** Read official 0.x mesh-index and 1.0 node-index morph bindings.
- * Rename nodes only in the in-memory loader copy, giving exact index-to-entity
- * mapping even for duplicate or missing original node names. Original files stay intact. */
-internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,VrmExpression>,val springs:List<VrmSpringSpec> = emptyList()){
+/** Read official 0.x mesh-index and 1.0 node-index morph bindings, spring
+ * bones and MToon materials. Rename nodes only in the in-memory loader copy,
+ * giving exact index-to-entity mapping even for duplicate or missing original
+ * node names. Original files stay intact. MToon materials are parsed by
+ * [StudioMToonParser], which also rewrites the loader copy for gltfio; there
+ * is no KHR_materials_unlit fallback anymore. */
+internal class StudioVrmModel(
+    val bytes:ByteArray,
+    val expressions:Map<String,VrmExpression>,
+    val springs:List<VrmSpringSpec> = emptyList(),
+    val mtoon:MToonModel = MToonModel.EMPTY,
+){
     companion object{
         private const val MAGIC=0x46546c67
         private const val JSON=0x4e4f534a
         fun nodeName(index:Int)="rek_vrm_node_"+index
         fun prepare(bytes:ByteArray):StudioVrmModel{
             val doc=StudioModelImport.document(bytes)
-            val ext=doc.optJSONObject("extensions")?:return StudioVrmModel(bytes,emptyMap())
+            // Top-level extensions may be absent while materials still carry
+            // VRMC_materials_mtoon, so do not bail out on a missing object.
+            val ext=doc.optJSONObject("extensions")
             val nodes=doc.optJSONArray("nodes")?:return StudioVrmModel(bytes,emptyMap())
             if(nodes.length()>20000)return StudioVrmModel(bytes,emptyMap())
             val result=linkedMapOf<String,VrmExpression>()
             fun weight(v:Double,divisor:Double)=if(v.isFinite())(v/divisor).toFloat().coerceIn(0f,1f)else 0f
-            val one=ext.optJSONObject("VRMC_vrm")?.optJSONObject("expressions")?.optJSONObject("preset")
+            val one=ext?.optJSONObject("VRMC_vrm")?.optJSONObject("expressions")?.optJSONObject("preset")
             if(one!=null){
                 val keys=one.keys()
                 while(keys.hasNext()){
@@ -52,7 +62,7 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                     if(values.isNotEmpty())result[key]=VrmExpression(values,e.optBoolean("isBinary"),e.optString("overrideBlink","none"),e.optString("overrideMouth","none"))
                 }
             }else{
-                val groups=ext.optJSONObject("VRM")?.optJSONObject("blendShapeMaster")?.optJSONArray("blendShapeGroups")
+                val groups=ext?.optJSONObject("VRM")?.optJSONObject("blendShapeMaster")?.optJSONArray("blendShapeGroups")
                 val aliases=mapOf("joy" to "happy","sorrow" to "sad","fun" to "relaxed","a" to "aa","blink_l" to "blinkLeft","blink_r" to "blinkRight")
                 val meshNodes=mutableMapOf<Int,MutableList<Int>>()
                 for(n in 0 until nodes.length()){
@@ -78,9 +88,13 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                 }
             }
             val springs=StudioVrmSpringParser.parse(doc)
-            val toonFallback=StudioVrmMaterialFallback.apply(doc)
-            if(result.isEmpty()&&springs.isEmpty()&&!toonFallback)return StudioVrmModel(bytes,emptyMap())
-            if(result.isNotEmpty()||springs.isNotEmpty()||toonFallback)for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
+            // Parse MToon and rewrite the loader copy (extension removed,
+            // standard fields filled, vertex colors dropped). Nodes are
+            // renamed whenever MToon is present so primitives can be mapped
+            // to renderable entities exactly, even without expressions.
+            val mtoon=StudioMToonParser.prepare(doc)
+            if(result.isEmpty()&&springs.isEmpty()&&mtoon.specs.isEmpty())return StudioVrmModel(bytes,emptyMap())
+            for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
             val encoded=doc.toString().toByteArray(Charsets.UTF_8)
             val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val updated=if(bytes.size>=20&&b.getInt(0)==MAGIC){
@@ -94,7 +108,7 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                 out.put(bytes,oldEnd,bytes.size-oldEnd)
                 out.array()
             }else encoded
-            return StudioVrmModel(updated,result,springs)
+            return StudioVrmModel(updated,result,springs,mtoon)
         }
     }
 }
@@ -135,13 +149,22 @@ internal object StudioVrmMotion{
 }
 
 /** Only bound morph targets are changed. Other morph indices remain untouched.
- * Restore controlled indices every frame, including switching duplicated layers. */
-internal class StudioVrmFace(private val engine:Engine,asset:FilamentAsset,private val expressions:Map<String,VrmExpression>){
+ * Restore controlled indices every frame, including switching duplicated layers.
+ * [entityForNode] resolves a glTF node index to a Filament entity, so the same
+ * face can drive the main instance and the MToon outline instance. */
+internal class StudioVrmFace(
+    private val engine:Engine,
+    private val expressions:Map<String,VrmExpression>,
+    entityForNode:(Int)->Int,
+){
+    constructor(engine:Engine,asset:FilamentAsset,expressions:Map<String,VrmExpression>):
+        this(engine,expressions,{node->asset.getFirstEntityByName(StudioVrmModel.nodeName(node))})
+
     private val targets=mutableMapOf<Pair<Int,Int>,Int>()
     init{
         val manager=engine.renderableManager
         for(b in expressions.values.flatMap{it.binds}.distinctBy{it.node to it.index}){
-            val entity=asset.getFirstEntityByName(StudioVrmModel.nodeName(b.node))
+            val entity=entityForNode(b.node)
             if(entity==0)continue
             val i=manager.getInstance(entity)
             if(i!=0&&b.index<manager.getMorphTargetCount(i))targets[b.node to b.index]=entity
@@ -154,80 +177,5 @@ internal class StudioVrmFace(private val engine:Engine,asset:FilamentAsset,priva
             val instance=manager.getInstance(entity)
             if(instance!=0)manager.setMorphWeights(instance,floatArrayOf(values[VrmMorph(key.first,key.second,1f)]?:0f),key.second)
         }
-    }
-}
-
-
-/** MToon compatibility fallback, not a custom MToon shader. VRM 1.0
- * explicitly permits KHR_materials_unlit when full toon shading is unavailable.
- * Keep original assets intact and preserve their glTF base textures/alpha.
- * VRM 0.x materialProperties supply missing base properties only. */
-internal object StudioVrmMaterialFallback {
-    private const val MTOON="VRMC_materials_mtoon"
-    private const val UNLIT="KHR_materials_unlit"
-    fun apply(doc:JSONObject):Boolean {
-        val materials=doc.optJSONArray("materials")?:return false
-        if(materials.length()>4096)return false
-        val legacy=doc.optJSONObject("extensions")?.optJSONObject("VRM")?.optJSONArray("materialProperties")
-        val converted=mutableSetOf<Int>()
-        val textureCount=doc.optJSONArray("textures")?.length()?:0
-        for(i in 0 until materials.length()){
-            val mat=materials.optJSONObject(i)?:continue
-            val ext=mat.optJSONObject("extensions")?:JSONObject()
-            val modern=ext.optJSONObject(MTOON)!=null
-            val old=legacy?.optJSONObject(i)?.takeIf{it.optString("shader")=="VRM/MToon"}
-            if(!modern&&old==null)continue
-            val pbr=mat.optJSONObject("pbrMetallicRoughness")?:JSONObject()
-            if(!modern&&old!=null){
-                val color=old.optJSONObject("vectorProperties")?.optJSONArray("_Color")
-                if(!pbr.has("baseColorFactor")&&color!=null&&color.length()>=4){
-                    val safe=org.json.JSONArray()
-                    for(j in 0..3){val value=color.optDouble(j,1.0);safe.put(if(value.isFinite())value.coerceIn(0.0,1.0)else 1.0)}
-                    pbr.put("baseColorFactor",safe)
-                }
-                val tex=old.optJSONObject("textureProperties")?.optInt("_MainTex",-1)?:-1
-                if(!pbr.has("baseColorTexture")&&tex in 0 until textureCount)pbr.put("baseColorTexture",JSONObject().put("index",tex))
-                val floats=old.optJSONObject("floatProperties")
-                if(!mat.has("alphaMode"))mat.put("alphaMode",when(floats?.optInt("_BlendMode",0)){1->"MASK";2,3->"BLEND";else->"OPAQUE"})
-                if(mat.optString("alphaMode")=="MASK"&&!mat.has("alphaCutoff")){
-                    val v=floats?.optDouble("_Cutoff",.5)?:.5
-                    mat.put("alphaCutoff",if(v.isFinite())v.coerceIn(0.0,1.0)else .5)
-                }
-                if(!mat.has("doubleSided")&&floats?.optInt("_CullMode",2)==0)mat.put("doubleSided",true)
-            }
-            mat.put("pbrMetallicRoughness",pbr.put("metallicFactor",0).put("roughnessFactor",1))
-            ext.remove(MTOON)
-            // Unlit and specular/glossiness are mutually exclusive.
-            ext.remove("KHR_materials_pbrSpecularGlossiness")
-            ext.put(UNLIT,JSONObject())
-            mat.put("extensions",ext)
-            converted.add(i)
-        }
-        if(converted.isEmpty())return false
-        val meshes=doc.optJSONArray("meshes")
-        if(meshes!=null)for(i in 0 until meshes.length()){
-            val primitives=meshes.optJSONObject(i)?.optJSONArray("primitives")?:continue
-            for(j in 0 until primitives.length()){
-                val p=primitives.optJSONObject(j)?:continue
-                if(p.optInt("material",-1) in converted){
-                    // MToon ignores vertex colors; don't accidentally tint the base texture.
-                    p.optJSONObject("attributes")?.let{it.remove("COLOR_0");it.remove("COLOR_1")}
-                }
-            }
-        }
-        for(key in listOf("extensionsUsed","extensionsRequired")){
-            val old=doc.optJSONArray(key)
-            val next=org.json.JSONArray()
-            var unlit=false
-            if(old!=null)for(i in 0 until old.length()){
-                val e=old.optString(i)
-                if(e==MTOON)continue
-                if(e==UNLIT)unlit=true
-                if(e.isNotBlank())next.put(e)
-            }
-            if(key=="extensionsUsed"&&!unlit)next.put(UNLIT)
-            if(old!=null||key=="extensionsUsed")doc.put(key,next)
-        }
-        return true
     }
 }

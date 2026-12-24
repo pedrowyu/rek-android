@@ -18,6 +18,7 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.FilamentInstance
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
@@ -34,7 +35,10 @@ import kotlin.math.sin
  * when Compose preview coroutines move between IO threads. One engine per scene
  * renderer, multiple models share it; no camera or network access is needed.
  * VRM is loaded through its glTF 2.0 mesh/skin/material representation only.
- */
+ * MToon materials (VRM 1.0 VRMC_materials_mtoon / VRM 0.x materialProperties)
+ * get a custom lit toon material from StudioMToon.kt; when a model has
+ * outlines, a second gltfio instance of the same asset renders the inverted
+ * hull and is driven with identical animation/morph/spring state. */
 internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseable {
     private val thread=HandlerThread("REK 3D render").apply { start() }
     private val handler=Handler(thread.looper)
@@ -79,6 +83,11 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         private val assets=linkedMapOf<String,FilamentAsset>()
         private val faces=mutableMapOf<String,StudioVrmFace>()
         private val springs=mutableMapOf<String,StudioVrmSpringRuntime>()
+        // MToon outline instance state, only for models with outlines.
+        private val outlineInstances=mutableMapOf<String,FilamentInstance>()
+        private val outlineFaces=mutableMapOf<String,StudioVrmFace>()
+        private val outlineSprings=mutableMapOf<String,StudioVrmSpringRuntime>()
+        private val mtoonRuntimes=mutableMapOf<String,StudioMToonRuntime>()
         private var bytesUsed=0L
         private val entities: EntityManager
         private val engine: Engine
@@ -88,7 +97,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         private val view: View
         private val camera: Camera
         private val loader: AssetLoader
+        private val mtoonCache: StudioMToonMaterialCache
         private var active: FilamentAsset?=null
+        private var activeOutline: FilamentInstance?=null
         // Reuse only buffers whose GPU readback has actually completed.
         private var reusablePixels:ByteBuffer?=null
         private val argb=IntArray(SIZE*SIZE)
@@ -114,6 +125,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 camera.setExposure(16f,1f/125f,100f)
                 val materials=own(UbershaderProvider(engine)) { it.destroyMaterials(); it.destroy() }
                 loader=own(AssetLoader(engine,materials,entities)) { it.destroy() }
+                // Compiled MToon materials are shared across models; the cache
+                // is destroyed (reverse cleanup order) before the engine.
+                mtoonCache=own(StudioMToonMaterialCache(engine)) { it.close() }
                 fun light(x:Float,y:Float,z:Float,intensity:Float) {
                     val id=own(entities.create()) { entities.destroy(it) }
                     LightManager.Builder(LightManager.Type.DIRECTIONAL)
@@ -138,7 +152,13 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             val model=StudioVrmModel.prepare(bytes)
             val buffer=ByteBuffer.allocateDirect(model.bytes.size)
             buffer.put(model.bytes).flip()
-            val asset=checkNotNull(loader.createAsset(buffer)) { "Unsupported glTF asset" }
+            // Two instances share geometry buffers: [0] is the visible model,
+            // [1] renders only MToon outlines. Without outlines, one instance.
+            val instances=if(model.mtoon.hasOutline) arrayOfNulls<FilamentInstance>(2) else null
+            val asset=checkNotNull(
+                if(instances!=null) loader.createInstancedAsset(buffer,instances)
+                else loader.createAsset(buffer)
+            ) { "Unsupported glTF asset" }
             try {
                 // No resource paths can reach the filesystem or network. Embedded
                 // URI data is handled by gltfio; unresolved resources are rejected.
@@ -147,34 +167,59 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
                 try { resources.loadResources(asset) } finally { resources.destroy() }
                 asset.releaseSourceData()
                 require(asset.renderableEntities.isNotEmpty())
+                val outline=instances?.get(1)
+                val runtime=StudioMToonRuntime.create(
+                    engine,mtoonCache,bytes,model.mtoon,asset,outline)
+                if(runtime!=null)mtoonRuntimes[id]=runtime
                 faces[id]=StudioVrmFace(engine,asset,model.expressions)
                 springs[id]=StudioVrmSpringRuntime(engine,asset,model.springs)
+                if(outline!=null&&runtime!=null){
+                    outlineInstances[id]=outline
+                    outlineFaces[id]=StudioVrmFace(engine,model.expressions,runtime.outlineEntityForNode)
+                    outlineSprings[id]=StudioVrmSpringRuntime(engine,model.springs,runtime.outlineEntityForNode)
+                }
                 assets[id]=asset
                 bytesUsed+=bytes.size
                 return asset
-            } catch(e:Throwable) { faces.remove(id); springs.remove(id); loader.destroyAsset(asset); throw e }
+            } catch(e:Throwable) {
+                faces.remove(id); springs.remove(id)
+                outlineInstances.remove(id); outlineFaces.remove(id); outlineSprings.remove(id)
+                mtoonRuntimes.remove(id)?.close()
+                loader.destroyAsset(asset); throw e
+            }
         }
 
         fun render(layer:StudioLayer,elapsed:Long,motion:AvatarMotion):Bitmap {
             val asset=load(layer.value)
+            val outline=outlineInstances[layer.value]
             if(active!==asset) {
                 active?.let { scene.removeEntities(it.entities) }
+                activeOutline?.let { scene.removeEntities(it.entities) }
                 scene.addEntities(asset.entities)
+                outline?.let { scene.addEntities(it.entities) }
                 active=asset
+                activeOutline=outline
             }
             val animator=asset.instance.animator
+            val outlineAnimator=outline?.animator
             springs[layer.value]?.restore()
+            outlineSprings[layer.value]?.restore()
             if(animator.animationCount>0) {
                 val duration=animator.getAnimationDuration(0)
                 val seconds=if(layer.modelAnimate && duration>0f) (elapsed/1000f)%duration else 0f
                 animator.applyAnimation(0,seconds)
+                outlineAnimator?.applyAnimation(0,seconds)
             }
             val status=RekLiveService.state.value
             val now=android.os.SystemClock.elapsedRealtime()
             val voice=if(status.phase=="live"&&!status.voiceMuted&&now-status.voicePeakAt in 0L..400L)status.voicePeakDb else null
             faces[layer.value]?.apply(layer.vrm,elapsed,voice)
+            outlineFaces[layer.value]?.apply(layer.vrm,elapsed,voice)
             springs[layer.value]?.apply(layer.id,layer.vrm.spring,layer.vrm.springStrength,elapsed)
+            outlineSprings[layer.value]?.apply(layer.id,layer.vrm.spring,layer.vrm.springStrength,elapsed)
             animator.updateBoneMatrices()
+            outlineAnimator?.updateBoneMatrices()
+            mtoonRuntimes[layer.value]?.frame(elapsed)
             val center=asset.boundingBox.center
             val half=asset.boundingBox.halfExtent
             require(center.all { it.isFinite() } && half.all { it.isFinite() })
@@ -186,6 +231,9 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
             val distance=radius*4.5
             val extent=radius*1.65/pose.zoom
             camera.setProjection(Camera.Projection.ORTHO,-extent,extent,-extent,extent,radius*.02,radius*12)
+            // Screen-space MToon outline width is a fraction of frame height;
+            // the outline vertex shader reads the ortho height from here.
+            view.setMaterialGlobal(0,(extent*2).toFloat(),0f,0f,0f)
             // Camera orbit relative to face displacement, not skeletal or expression tracking.
             camera.lookAt(center[0]+sin(angle)*cos(pitch)*distance,center[1]+sin(pitch)*distance,center[2]+cos(angle)*cos(pitch)*distance,
                 center[0].toDouble(),center[1].toDouble(),center[2].toDouble(),sin(roll),cos(roll),0.0)
@@ -218,8 +266,15 @@ internal class StudioAvatar3DRenderer(private val context: Context): AutoCloseab
         }
         override fun close() {
             active?.let { runCatching { scene.removeEntities(it.entities) } }
+            activeOutline?.let { runCatching { scene.removeEntities(it.entities) } }
+            // Material instances/textures die before assets and before the
+            // shared material cache (released via cleanup, before the engine).
+            mtoonRuntimes.values.forEach { runCatching { it.close() } }
+            mtoonRuntimes.clear()
             assets.values.forEach { runCatching { loader.destroyAsset(it) } }
-            assets.clear(); faces.clear(); springs.clear(); active=null; reusablePixels=null
+            assets.clear(); faces.clear(); springs.clear()
+            outlineInstances.clear(); outlineFaces.clear(); outlineSprings.clear()
+            active=null; activeOutline=null; reusablePixels=null
             runCatching { engine.flushAndWait() }
             releaseOwned()
         }
