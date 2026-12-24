@@ -78,8 +78,9 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                 }
             }
             val springs=StudioVrmSpringParser.parse(doc)
-            if(result.isEmpty()&&springs.isEmpty())return StudioVrmModel(bytes,emptyMap())
-            for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
+            val toonFallback=StudioVrmMaterialFallback.apply(doc)
+            if(result.isEmpty()&&springs.isEmpty()&&!toonFallback)return StudioVrmModel(bytes,emptyMap())
+            if(result.isNotEmpty()||springs.isNotEmpty())for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
             val encoded=doc.toString().toByteArray(Charsets.UTF_8)
             val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val updated=if(bytes.size>=20&&b.getInt(0)==MAGIC){
@@ -153,5 +154,80 @@ internal class StudioVrmFace(private val engine:Engine,asset:FilamentAsset,priva
             val instance=manager.getInstance(entity)
             if(instance!=0)manager.setMorphWeights(instance,floatArrayOf(values[VrmMorph(key.first,key.second,1f)]?:0f),key.second)
         }
+    }
+}
+
+
+/** MToon compatibility fallback, not a custom MToon shader. VRM 1.0
+ * explicitly permits KHR_materials_unlit when full toon shading is unavailable.
+ * Keep original assets intact and preserve their glTF base textures/alpha.
+ * VRM 0.x materialProperties supply missing base properties only. */
+internal object StudioVrmMaterialFallback {
+    private const val MTOON="VRMC_materials_mtoon"
+    private const val UNLIT="KHR_materials_unlit"
+    fun apply(doc:JSONObject):Boolean {
+        val materials=doc.optJSONArray("materials")?:return false
+        if(materials.length()>4096)return false
+        val legacy=doc.optJSONObject("extensions")?.optJSONObject("VRM")?.optJSONArray("materialProperties")
+        val converted=mutableSetOf<Int>()
+        val textureCount=doc.optJSONArray("textures")?.length()?:0
+        for(i in 0 until materials.length()){
+            val mat=materials.optJSONObject(i)?:continue
+            val ext=mat.optJSONObject("extensions")?:JSONObject()
+            val modern=ext.optJSONObject(MTOON)!=null
+            val old=legacy?.optJSONObject(i)?.takeIf{it.optString("shader")=="VRM/MToon"}
+            if(!modern&&old==null)continue
+            val pbr=mat.optJSONObject("pbrMetallicRoughness")?:JSONObject()
+            if(!modern&&old!=null){
+                val color=old.optJSONObject("vectorProperties")?.optJSONArray("_Color")
+                if(!pbr.has("baseColorFactor")&&color!=null&&color.length()>=4){
+                    val safe=org.json.JSONArray()
+                    for(j in 0..3){val value=color.optDouble(j,1.0);safe.put(if(value.isFinite())value.coerceIn(0.0,1.0)else 1.0)}
+                    pbr.put("baseColorFactor",safe)
+                }
+                val tex=old.optJSONObject("textureProperties")?.optInt("_MainTex",-1)?:-1
+                if(!pbr.has("baseColorTexture")&&tex in 0 until textureCount)pbr.put("baseColorTexture",JSONObject().put("index",tex))
+                val floats=old.optJSONObject("floatProperties")
+                if(!mat.has("alphaMode"))mat.put("alphaMode",when(floats?.optInt("_BlendMode",0)){1->"MASK";2,3->"BLEND";else->"OPAQUE"})
+                if(mat.optString("alphaMode")=="MASK"&&!mat.has("alphaCutoff")){
+                    val v=floats?.optDouble("_Cutoff",.5)?:.5
+                    mat.put("alphaCutoff",if(v.isFinite())v.coerceIn(0.0,1.0)else .5)
+                }
+                if(!mat.has("doubleSided")&&floats?.optInt("_CullMode",2)==0)mat.put("doubleSided",true)
+            }
+            mat.put("pbrMetallicRoughness",pbr.put("metallicFactor",0).put("roughnessFactor",1))
+            ext.remove(MTOON)
+            // Unlit and specular/glossiness are mutually exclusive.
+            ext.remove("KHR_materials_pbrSpecularGlossiness")
+            ext.put(UNLIT,JSONObject())
+            mat.put("extensions",ext)
+            converted.add(i)
+        }
+        if(converted.isEmpty())return false
+        val meshes=doc.optJSONArray("meshes")
+        if(meshes!=null)for(i in 0 until meshes.length()){
+            val primitives=meshes.optJSONObject(i)?.optJSONArray("primitives")?:continue
+            for(j in 0 until primitives.length()){
+                val p=primitives.optJSONObject(j)?:continue
+                if(p.optInt("material",-1) in converted){
+                    // MToon ignores vertex colors; don't accidentally tint the base texture.
+                    p.optJSONObject("attributes")?.let{it.remove("COLOR_0");it.remove("COLOR_1")}
+                }
+            }
+        }
+        for(key in listOf("extensionsUsed","extensionsRequired")){
+            val old=doc.optJSONArray(key)
+            val next=org.json.JSONArray()
+            var unlit=false
+            if(old!=null)for(i in 0 until old.length()){
+                val e=old.optString(i)
+                if(e==MTOON)continue
+                if(e==UNLIT)unlit=true
+                if(e.isNotBlank())next.put(e)
+            }
+            if(key=="extensionsUsed"&&!unlit)next.put(UNLIT)
+            if(old!=null||key=="extensionsUsed")doc.put(key,next)
+        }
+        return true
     }
 }
