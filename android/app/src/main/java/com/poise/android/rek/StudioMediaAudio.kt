@@ -13,25 +13,34 @@ import kotlin.math.roundToInt
 
 /** Immutable decoded audio. Source video duration is also the loop period for its audio.
  * The audio callback never opens media files, invokes codecs, or waits for the UI.
- * Downmix to mono at decode time to match the REK voice/call paths.
+ * Preserve stereo when present; mono paths downmix at sampling time.
  */
-internal data class StudioPcm(val samples: ShortArray, val sampleRate: Int, val loopUs: Long) {
-    fun at(us: Long): Float {
-        if (samples.isEmpty() || sampleRate <= 0 || loopUs <= 0L) return 0f
-        val position = ((us.coerceAtLeast(0L) % loopUs) * sampleRate / 1_000_000L).toInt()
-        return (samples.getOrNull(position)?.toInt() ?: 0) / 32768f
+internal data class StudioPcm(val samples: ShortArray, val sampleRate: Int, val loopUs: Long, val channels: Int = 1) {
+    init { require(channels in 1..2 && samples.size%channels==0) }
+    fun atChannel(us:Long, channel:Int):Float {
+        if(samples.isEmpty() || sampleRate<=0 || loopUs<=0L)return 0f
+        val frame=((us.coerceAtLeast(0L)%loopUs)*sampleRate/1_000_000L)
+        if(frame>=samples.size/channels)return 0f
+        val position=frame.toInt()*channels+if(channels==2)channel.coerceIn(0,1)else 0
+        return samples[position]/32768f
     }
+    fun at(us: Long): Float = if(channels==1)atChannel(us,0) else (atChannel(us,0)+atChannel(us,1))*.5f
 }
 internal data class StudioAudioTrack(val pcm: StudioPcm, val gain: Float)
 internal class StudioAudioBank(private val tracks: List<StudioAudioTrack>, private val startNs: Long) {
-    fun samples(count: Int, nowNs: Long = SystemClock.elapsedRealtimeNanos()): FloatArray? {
-        if (tracks.isEmpty() || count <= 0) return null
-        val endUs = ((nowNs-startNs)/1000L).coerceAtLeast(0)
-        // Capture callback delivers the preceding audio block, not a future block.
-        val startUs = endUs-count*1_000_000L/48000
-        return FloatArray(count) { i ->
-            val at = startUs+i*1_000_000L/48000
-            if(at<0L) 0f else tracks.fold(0f) { v,t -> v + t.pcm.at(at)*t.gain }
+    fun samples(count: Int, nowNs: Long = SystemClock.elapsedRealtimeNanos()): FloatArray? =
+        block(count,nowNs,1)
+    fun stereoSamples(count:Int,nowNs:Long=SystemClock.elapsedRealtimeNanos()):FloatArray? =
+        block(count,nowNs,2)
+    private fun block(count:Int,nowNs:Long,channels:Int):FloatArray?{
+        if(tracks.isEmpty()||count<=0)return null
+        val endUs=((nowNs-startNs)/1000L).coerceAtLeast(0)
+        val startUs=endUs-count*1_000_000L/48000
+        return FloatArray(count*channels){i->
+            val at=startUs+(i/channels)*1_000_000L/48000
+            if(at<0L)0f else tracks.fold(0f){v,t->
+                v+(if(channels==1)t.pcm.at(at)else t.pcm.atChannel(at,i%2))*t.gain
+            }
         }
     }
 }
@@ -93,6 +102,7 @@ internal object StudioAudioDecode {
             var outputEnd=false
             var lastProgress=SystemClock.elapsedRealtime()
             var firstOutput=true
+            var outputChannels=if(channels==2)2 else 1
             while(!outputEnd) {
                 if(Thread.currentThread().isInterrupted) throw InterruptedException()
                 if(!inputEnd) {
@@ -113,6 +123,9 @@ internal object StudioAudioDecode {
                     require(out.size==0 || newRate==rate)
                     rate=newRate
                     channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    val nextChannels=if(channels==2)2 else 1
+                    require(out.size==0||nextChannels==outputChannels)
+                    outputChannels=nextChannels
                     encoding=if(f.containsKey(MediaFormat.KEY_PCM_ENCODING)) f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
                     require(rate in 8000..192000 && channels in 1..8 && encoding in listOf(AudioFormat.ENCODING_PCM_16BIT,AudioFormat.ENCODING_PCM_FLOAT))
                     lastProgress=SystemClock.elapsedRealtime()
@@ -127,16 +140,20 @@ internal object StudioAudioDecode {
                             if(firstOutput) {
                                 firstOutput=false
                                 val start=if(info.presentationTimeUs>=0) info.presentationTimeUs else audioStart
-                                val silence=(start*rate/1_000_000L).coerceAtMost(budget.toLong()).toInt()
-                                repeat(silence) { out.add(0) }
+                                val silence=(start*rate/1_000_000L).coerceAtMost((budget/outputChannels).toLong()).toInt()
+                                repeat(silence*outputChannels) { out.add(0) }
                             }
                             val bytes=if(encoding==AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                            while(buffer.remaining()>=bytes*channels) {
-                                var sum=0f
-                                repeat(channels) {
-                                    sum+=if(bytes==4) buffer.float.let { if(it.isFinite()) it.coerceIn(-1f,1f) else 0f } else buffer.short/32768f
+                            fun readSample()=if(bytes==4)buffer.float.let{if(it.isFinite())it.coerceIn(-1f,1f)else 0f}else buffer.short/32768f
+                            fun encode(v:Float)=(v*32768f).roundToInt().coerceIn(-32768,32767).toShort()
+                            while(buffer.remaining()>=bytes*channels){
+                                if(outputChannels==2){
+                                    out.add(encode(readSample()));out.add(encode(readSample()))
+                                }else{
+                                    var sum=0f
+                                    repeat(channels){sum+=readSample()}
+                                    out.add(encode(sum/channels))
                                 }
-                                out.add((sum/channels*32768f).roundToInt().coerceIn(-32768,32767).toShort())
                             }
                         }
                     } finally { decoder.releaseOutputBuffer(i,false) }
@@ -144,7 +161,7 @@ internal object StudioAudioDecode {
                 }
                 check(SystemClock.elapsedRealtime()-lastProgress<5000L) { "Audio decoder stalled" }
             }
-            return StudioPcm(out.finish(),rate,loopUs)
+            return StudioPcm(out.finish(),rate,loopUs,outputChannels)
         } finally {
             codec?.let { runCatching { it.stop() }; runCatching { it.release() } }
             extractor.release()
