@@ -9,7 +9,7 @@ class StudioAccountApiTest {
         assertNull(StudioAccountApi.origin("https://user@auth.example.com"))
         assertNull(StudioAccountApi.origin("https://auth.example.com?token=abc"))
     }
-    @Test fun fourProvidersHaveStableIds(){
-        assertEquals(setOf("youtube","twitch","kick","tiktok"),StudioAccounts.PROFILES.map(StudioAccountApi::provider).toSet())
+    @Test fun threeProvidersHaveStableIds(){
+        assertEquals(setOf("youtube","twitch","kick"),StudioAccounts.PROFILES.map(StudioAccountApi::provider).toSet())
     }
 }

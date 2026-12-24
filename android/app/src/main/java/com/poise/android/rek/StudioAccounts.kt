@@ -14,7 +14,7 @@ internal class StudioAccountSession(val origin:String,val provider:String,val to
 }
 internal class StudioAccountTarget(val endpoint:String,val key:String)
 internal class StudioAccounts {
-    companion object { val PROFILES=setOf(LiveProfile.YOUTUBE,LiveProfile.TWITCH,LiveProfile.KICK,LiveProfile.TIKTOK) }
+    companion object { val PROFILES=setOf(LiveProfile.YOUTUBE,LiveProfile.TWITCH,LiveProfile.KICK) }
     val sessions=mutableStateMapOf<LiveProfile,StudioAccountSession>()
 }
 

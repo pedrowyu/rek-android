@@ -90,7 +90,7 @@ const server=http.createServer(async(req,res)=>{
   const p=u.pathname;
   if(req.method==='POST'&&p.startsWith('/v1/connect/')){
    const provider=p.slice('/v1/connect/'.length),c=Object.hasOwn(cfg,provider)?cfg[provider]:null;
-   if(!c?.id||!c?.secret)return json(res,503,{error:'provider not configured'});
+   if(provider==='tiktok'||!c?.id||!c?.secret)return json(res,503,{error:'provider not configured'});
    if(sessions.size>=256)return json(res,429,{error:'busy'});
    await body(req);
    s={provider,handle:random(),start:random(),state:random(),cookie:random(),verifier:random(),deadline:Date.now()+600000,status:'pending',access:null};

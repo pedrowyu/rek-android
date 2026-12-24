@@ -23,3 +23,5 @@ References:
 - https://dev.twitch.tv/docs/api/reference/#get-stream-key
 - https://github.com/KickEngineering/KickDevDocs
 - https://developers.tiktok.com/docs/en/login-kit-overview/
+
+TikTok automatic sign-in is deferred for this release. Do not configure TikTok credentials; manual RTMP remains available.
