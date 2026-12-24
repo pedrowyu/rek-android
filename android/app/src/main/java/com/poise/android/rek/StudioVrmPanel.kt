@@ -11,5 +11,9 @@ internal fun StudioVrmPanel(value:StudioVrmSettings,enabled:Boolean,t:(String,St
     Toggle(t("Piscar automaticamente","Automatic blinking"),null,value.blink,enabled){onChange(value.copy(blink=it))}
     Toggle(t("Mover boca pela voz","Voice-driven mouth"),null,value.lips,enabled){onChange(value.copy(lips=it))}
     if(value.lips)Level(t("Intensidade labial","Mouth intensity"),"${(value.lipStrength*100).toInt()}%",value.lipStrength,0f..1f,enabled=enabled){onChange(value.copy(lipStrength=it))}
+    SectionTitle(t("Física VRM · Beta","VRM physics · Beta"))
+    Toggle(t("Spring Bones","Spring Bones"),t("Simulação de cadeias de cabelo e acessórios.","Hair and accessory chain simulation."),value.spring,enabled){onChange(value.copy(spring=it))}
+    if(value.spring)Level(t("Intensidade da física","Physics strength"),"${(value.springStrength*100).toInt()}%",value.springStrength,0f..1f,enabled=enabled){onChange(value.copy(springStrength=it))}
+    Text(t("Requer um modelo com cadeias Spring Bones; a compatibilidade depende do modelo e do aparelho.","Requires a model with Spring Bones chains; compatibility depends on the model and device."),color=Rek.Sub,fontSize=12.sp)
     Text(t("Só produz movimento se o modelo tiver as expressões correspondentes.","Only moves when the model contains the corresponding expressions."),color=Rek.Sub,fontSize=12.sp)
 }
