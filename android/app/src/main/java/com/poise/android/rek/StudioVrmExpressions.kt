@@ -80,7 +80,7 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
             val springs=StudioVrmSpringParser.parse(doc)
             val toonFallback=StudioVrmMaterialFallback.apply(doc)
             if(result.isEmpty()&&springs.isEmpty()&&!toonFallback)return StudioVrmModel(bytes,emptyMap())
-            if(result.isNotEmpty()||springs.isNotEmpty())for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
+            if(result.isNotEmpty()||springs.isNotEmpty()||toonFallback)for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
             val encoded=doc.toString().toByteArray(Charsets.UTF_8)
             val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val updated=if(bytes.size>=20&&b.getInt(0)==MAGIC){
