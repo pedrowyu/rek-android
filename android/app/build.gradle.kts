@@ -165,6 +165,7 @@ dependencies {
     // Local glTF / GLB rendering; native GPU lifecycle is isolated from the classic recorder.
     implementation("com.google.android.filament:filament-android:1.56.0")
     implementation("com.google.android.filament:gltfio-android:1.56.0")
+    implementation("com.google.android.filament:filamat-android:1.56.0")
 
     // Offline QR generation and scan; existing Android camera permission.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
