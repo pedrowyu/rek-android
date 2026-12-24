@@ -928,10 +928,13 @@ class RekLiveService : Service() {
     }
 
     private fun applyStudioScene(sceneId: String?,requested: LiveTransition=LiveTransition.CUT,durationMs:Int=400) {
-        // Stinger requires its own prepared clip. Use cut until custom-scene clip import exists.
-        val transition=if(requested==LiveTransition.STINGER)LiveTransition.CUT else requested
+        val transition=requested
         val duration=transition.duration(durationMs)
         if (sceneId == null || !validStudioId(sceneId)) return
+        if(transition==LiveTransition.STINGER&&!LiveStingerAssets.studioExists(this,sceneId)){
+            state.update { it.copy(sceneIssue=true) }
+            return
+        }
         val current = state.value
         val filter = sceneFilter ?: return
         if (current.scenePending || current.sceneWidth <= 0 || current.sceneHeight <= 0) return
@@ -949,8 +952,11 @@ class RekLiveService : Service() {
             }
         }
         val worker = Thread({
+            var unsubmittedClip:LiveStingerClip?=null
             try {
                 val scene = StudioProjects.load(this).firstOrNull { it.id==sceneId } ?: error("Scene missing")
+                if(transition==LiveTransition.STINGER)unsubmittedClip=LiveStingerAssets.loadStudio(this,sceneId,w,h)
+                val firstDuration=unsubmittedClip?.durationMs ?: duration
                 StudioMediaRenderer(this,scene,RekLiveService::drawStudioSource).use { renderer ->
                     val tracks=StudioAudioDecode.prepare(this,scene)
                     var started=android.os.SystemClock.elapsedRealtime()
@@ -963,10 +969,11 @@ class RekLiveService : Service() {
                         val accepted=synchronized(studioLock) {
                             if (studioWorker!==Thread.currentThread()) { frame.recycle(); false }
                             else {
-                                if(firstFrame&&duration>0)handler.post {
+                                if(firstFrame&&firstDuration>0)handler.post {
                                     if(!finishing&&generation==id&&sceneSerial==serial)sceneGl?.setForceRender(true,20)
                                 }
-                                filter.submit(frame,if(firstFrame)transition else LiveTransition.CUT,if(firstFrame)duration else 0) {
+                                val clip=if(firstFrame)unsubmittedClip else null
+                                val submitted=filter.submit(frame,if(firstFrame)transition else LiveTransition.CUT,if(firstFrame)firstDuration else 0,clip) {
                                 if (firstFrame) {
                                     if (!finishing && generation==id && sceneSerial==serial) studioSourceLayers.values.forEach { it.setStudioComposition(scene.unified) }
                                     handler.post {
@@ -978,13 +985,15 @@ class RekLiveService : Service() {
                                     latch.countDown()
                                 }
                             }
+                                if(firstFrame)unsubmittedClip=null // filter owns submitted or rejected clips
+                                submitted
                             }
                         }
                         if (!accepted) {
                             if (studioWorker===Thread.currentThread()) failed()
                             break
                         }
-                        if (first && !latch.await(5000L+duration,java.util.concurrent.TimeUnit.MILLISECONDS)) { failed(); break }
+                        if (first && !latch.await(5000L+firstDuration,java.util.concurrent.TimeUnit.MILLISECONDS)) { failed(); break }
                         if (first) synchronized(studioLock) {
                             if (studioWorker===Thread.currentThread()) {
                                 val now=android.os.SystemClock.elapsedRealtimeNanos()
@@ -1002,6 +1011,7 @@ class RekLiveService : Service() {
             } catch (_: Exception) {
                 if (studioWorker===Thread.currentThread()) { studioAudio=null; failed() }
             } finally {
+                unsubmittedClip?.close()
                 synchronized(studioLock) { if (studioWorker===Thread.currentThread()) studioWorker=null }
             }
         },"REK studio composition")
