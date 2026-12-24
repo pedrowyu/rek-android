@@ -143,6 +143,50 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         else VideoResolution.liveDimensions(displaySize.first, displaySize.second, resolution, format)
     val editorStatus = if (state.busy) state else state.copy(sceneWidth = canvasSize.first, sceneHeight = canvasSize.second)
     val editable = !busy && !recording
+    val externalLayers = buildSet {
+        if (if (state.busy) state.avatarStatus != "off" else avatarEnabled) add(LiveEditorSource.AVATAR)
+        if (if (state.busy) state.cameraStatus != "off" else cameraEnabled) add(LiveEditorSource.CAMERA)
+        if (if (state.busy) state.browserStatus != "off" else browserEnabled) add(LiveEditorSource.WEB)
+        if (if (state.busy) state.remoteStatus != "off" else remotePeer != null) add(LiveEditorSource.REMOTE)
+    }
+    val editorOpen = page == "scenes" || page == "sources" || page == "layers"
+    val externalContent: @Composable (LiveEditorSource) -> Unit = { source ->
+        if (state.busy) {
+            when (source) {
+                LiveEditorSource.AVATAR -> LiveAvatarRuntimePanel(state,t)
+                LiveEditorSource.CAMERA -> LiveCameraRuntimePanel(state,t)
+                LiveEditorSource.WEB -> LiveBrowserRuntimePanel(state,t)
+                LiveEditorSource.REMOTE -> LiveRemoteCameraRuntimePanel(state,t)
+                else -> Unit
+            }
+        } else {
+            when (source) {
+                LiveEditorSource.AVATAR -> {
+                    LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
+                        { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
+                        { avatarConfig = it; if (avatarEnabled && it.tracking) cameraEnabled = false },
+                        { avatarAssetsReady = it }, { avatarImporting = it }, t)
+                }
+                LiveEditorSource.CAMERA -> {
+                    LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording && !(avatarEnabled && avatarConfig.tracking),
+                        { cameraEnabled = it }, { cameraConfig = it }, t)
+                    if (avatarEnabled && avatarConfig.tracking)
+                        Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
+                            color = Rek.Sub, fontSize = 12.sp)
+                }
+                LiveEditorSource.WEB -> {
+                    LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
+                        { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
+                }
+                LiveEditorSource.REMOTE -> {
+                    LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
+                        { remotePeer = it },{ remotePlacement = it },t)
+                    if (remotePeers.none { it.cameraAllowed }) ActionButton(t("Abrir Companion","Open Companion"), Modifier.fillMaxWidth(), enabled = editable) { onPage("companion") }
+                }
+                else -> Unit
+            }
+        }
+    }
     val pageTitle = when (page) {
         "destination" -> t("Destino","Destination")
         "format" -> t("Formato e qualidade","Format and quality")
@@ -179,12 +223,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         LiveCanvasPreview(canvasSize, t, state.scene)
                         LiveWorkspaceMenu(t, true, false, onPage)
                     }
-                    "scenes" -> LiveScenePanel(editorStatus, true, t)
-                    "sources" -> {
-                        LiveBrowserRuntimePanel(state, t)
-                        LiveCameraRuntimePanel(state, t)
-                        LiveAvatarRuntimePanel(state, t)
-                    }
+                    "scenes", "sources", "layers" -> Unit
                     "companion" -> {
                         LiveRemoteCameraRuntimePanel(state,t)
                         LiveProgramRuntimePanel(state,t)
@@ -312,24 +351,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         isolatedTracks,localCopy && !busy && !recording) { isolatedTracks = it }
                     LiveTracksExportPanel(state,!busy && !recording,t)
                 }
-                "scenes" -> {
-                    LiveScenePanel(editorStatus, editable, t)
-                }
-                "sources" -> {
-                    Text(t("A captura de tela é a base. Configure as fontes adicionais que aparecerão sobre a composição.",
-                        "Screen capture is the base. Configure additional sources over the composition."), color = Rek.Sub, fontSize = 12.sp)
-                    LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
-                        { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
-                        { avatarConfig = it; if (avatarEnabled && it.tracking) cameraEnabled = false },
-                        { avatarAssetsReady = it }, { avatarImporting = it }, t)
-                    LiveCameraSetup(cameraEnabled, cameraConfig, !busy && !recording && !(avatarEnabled && avatarConfig.tracking),
-                        { cameraEnabled = it }, { cameraConfig = it }, t)
-                    if (avatarEnabled && avatarConfig.tracking)
-                        Text(t("A câmera está reservada ao rastreamento do avatar.", "The camera is reserved for avatar tracking."),
-                            color = Rek.Sub, fontSize = 12.sp)
-                    LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
-                        { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
-                }
+                "scenes", "sources", "layers" -> Unit
                 "companion" -> {
                     LiveRemoteCameraSetup(remotePeers.filter { it.cameraAllowed },remotePeer,remotePlacement,!busy && !recording,
                         { remotePeer = it },{ remotePlacement = it },t)
@@ -363,6 +385,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (page == "overview") ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else t("Iniciar transmissão", "Start broadcast"),
                 Modifier.fillMaxWidth(), primary = true, enabled = dest != null && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
         }
+    }
+    if (editorOpen && (!state.busy || state.phase == "live")) {
+        LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
+            initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent)
     }
     if (confirm && dest != null && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
         AlertDialog(onDismissRequest = { confirm = false }, title = { Text(t("Iniciar transmissão?", "Start broadcast?")) },
@@ -503,9 +529,9 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
 
 @Composable
 private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit) {
-    val items = if (live) listOf("scenes" to t("Cenas","Scenes"), "audio" to t("Mixer","Mixer"),
-        "sources" to t("Fontes","Sources"), "companion" to "Companion", "files" to t("Arquivos","Files"))
-        else listOf("scenes" to t("Cenas","Scenes"), "sources" to t("Fontes","Sources"), "audio" to t("Áudio","Audio"),
+    val items = if (live) listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Mixer","Mixer"),
+        "companion" to "Companion", "files" to t("Arquivos","Files"))
+        else listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
             "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "companion" to "Companion", "files" to t("Arquivos","Files"))
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (pair in items.chunked(2)) {
