@@ -54,7 +54,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remoteStatus: String = "off", val remoteName: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
-    val chatStatus: String = "off",val remoteControls: Boolean = false) {
+    val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off") {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -95,6 +95,7 @@ class RekLiveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var stream: RtmpDisplay? = null
     private var localFile: File? = null
+    @Volatile private var isolated: LiveTrackWriter? = null
     private var voiceInput: LiveVoiceInput? = null
     private var directVoice: LiveVoiceProcessor? = null
     @Volatile private var generation = 0
@@ -343,6 +344,8 @@ class RekLiveService : Service() {
         val gameGain = intent.getFloatExtra("gameMix", .65f).coerceIn(0f, 1.5f)
         val master = intent.getFloatExtra("masterMix", 1f).coerceIn(0f, 1.5f)
         val copy = intent.getBooleanExtra("copy", false)
+        val wantTracks = copy && intent.getBooleanExtra("isolatedTracks",false)
+        val localId = System.currentTimeMillis()
         val size = intent.getIntExtra("resolution", 720).takeIf { it in listOf(480, 720, 1080) } ?: 720
         val rate = intent.getIntExtra("bitrate", 4).coerceIn(2, 8)
         // Remove credentials from the retained intent as soon as they are parsed.
@@ -401,7 +404,7 @@ class RekLiveService : Service() {
                                         "mute" -> setMuted(true)
                                         "unmute" -> setMuted(false)
                                         else -> LiveRemoteCommands.scene(command)?.let {
-                                            applyScene(LiveRemoteCommands.savedSceneIntent(this,it))
+                                            applyScene(LiveRemoteCommands.savedSceneIntent(this@RekLiveService,it))
                                         }
                                     }
                                 }
@@ -442,6 +445,7 @@ class RekLiveService : Service() {
                         if (finishing || generation != id) return@execute
                         val processor = if (wantVoice) LiveVoiceProcessor(this, model, micGain, agc, gate, strength) else null
                         acquiredProcessor = processor
+                        if (wantTracks) openTracks(localId,layout.voice,if (layout.internal) 1 else 0,layout.split)
                         val sourceAudio = ShellLiveAudio(shell, layout, processor, { state.value }, { levels ->
                             state.update { current ->
                                 if (!finishing && generation == id && current.busy) current.copy(
@@ -454,6 +458,9 @@ class RekLiveService : Service() {
                             }
                         }, {
                             handler.post { if (!finishing && generation == id) finish("shizuku_capture") }
+                        }, { voice,game,call,cfg ->
+                            isolated?.offerShell(voice,game,call,cfg.muted || cfg.voiceMuted,
+                                cfg.muted || cfg.gameMuted,cfg.muted || cfg.callMuted)
                         })
                         advancedAudio = sourceAudio
                         // The audio source now owns the shared shell and model.
@@ -482,7 +489,7 @@ class RekLiveService : Service() {
                         state.update { it.copy(phase = "connecting", splitCall = layout.split) }
                         generic.startStream(dest.publishUrl())
                         if (copy && !finishing) {
-                            val file = File(RecordingTracksStore.dir(this), System.currentTimeMillis().toString() + "_rek.mp4")
+                            val file = File(RecordingTracksStore.dir(this), localId.toString() + "_rek.mp4")
                             localFile = file
                             generic.startRecord(file.absolutePath, RecordController.Listener { })
                             state.update { it.copy(localCopy = true) }
@@ -531,15 +538,20 @@ class RekLiveService : Service() {
             val prepared = if (audio != "mic") display.prepareInternalAudio(128_000, 48000, true)
                 else display.prepareAudio(MicCapture.sourceId(source), 128_000, 48000, false, false, false)
             check(prepared)
+            if (wantTracks) openTracks(localId,audio != "device",if (audio != "mic") 2 else 0,false)
             display.setCustomAudioEffect(object : CustomAudioEffect() {
                 private var lastMeter = 0L
                 override fun process(pcmBuffer: ByteArray): ByteArray {
                     val settings = state.value
                     val levels = if (audio == "mic") {
-                        LiveAudioMix.mono(pcmBuffer, checkNotNull(processor).direct(pcmBuffer),
+                        val voice = checkNotNull(processor).direct(pcmBuffer)
+                        isolated?.offerMic(voice,pcmBuffer.size/2,settings.muted || settings.voiceMuted)
+                        LiveAudioMix.mono(pcmBuffer, voice,
                             settings.voiceGain, settings.voiceMuted, settings.gain, settings.muted)
                     } else {
                         val voice = if (audio == "mix") ring.take(pcmBuffer.size / 4) else null
+                        isolated?.offerPlayback(voice,pcmBuffer,settings.muted || settings.voiceMuted,
+                            settings.muted || settings.gameMuted)
                         LiveAudioMix.mix(pcmBuffer, voice, settings.voiceGain, settings.voiceMuted,
                             settings.gameGain, settings.gameMuted, settings.gain, settings.muted)
                     }
@@ -561,7 +573,7 @@ class RekLiveService : Service() {
             display.startStream(dest.publishUrl())
             if (copy) {
                 val dir = RecordingTracksStore.dir(this)
-                val file = File(dir, System.currentTimeMillis().toString() + "_rek.mp4")
+                val file = File(dir, localId.toString() + "_rek.mp4")
                 localFile = file
                 display.startRecord(file.absolutePath)
                 state.update { it.copy(localCopy = true) }
@@ -963,7 +975,8 @@ class RekLiveService : Service() {
                 runCatching { acquiredProcessor?.close() }
                 acquiredProcessor = null
                 val valid = finalizeLocalCopy()
-                handler.post { completeFinish(error, valid) }
+                val tracks = finalizeTracks()
+                handler.post { completeFinish(error, valid,tracks) }
                 advancedExecutor.shutdown()
             }
             return
@@ -982,7 +995,24 @@ class RekLiveService : Service() {
         voiceInput = null
         runCatching { directVoice?.close() }
         directVoice = null
-        completeFinish(error, finalizeLocalCopy())
+        val valid = finalizeLocalCopy()
+        val tracks = finalizeTracks()
+        completeFinish(error,valid,tracks)
+    }
+
+    private fun openTracks(id: Long,voice: Boolean,gameChannels: Int,call: Boolean) {
+        try {
+            isolated = LiveTrackWriter(File(RecordingTracksStore.dir(this),"live_tracks"),id,voice,gameChannels,call) {
+                state.update { it.copy(tracksStatus = "error") }
+            }
+            state.update { if (it.tracksStatus == "error") it else it.copy(tracksStatus = "recording") }
+        } catch (_: Exception) { state.update { it.copy(tracksStatus = "error") } }
+    }
+
+    private fun finalizeTracks(): String {
+        val tracks = isolated ?: return state.value.tracksStatus
+        isolated = null
+        return if (tracks.finish()) "saved" else "error"
     }
 
     private fun finalizeLocalCopy(): Boolean {
@@ -1001,8 +1031,9 @@ class RekLiveService : Service() {
         return valid
     }
 
-    private fun completeFinish(error: String?, valid: Boolean) {
-        state.value = LiveStatus(if (error == null) "idle" else "error", message = error ?: if (valid) "saved" else null)
+    private fun completeFinish(error: String?, valid: Boolean,tracks: String = "off") {
+        state.value = LiveStatus(if (error == null) "idle" else "error", message = error ?: if (valid) "saved" else null,
+            tracksStatus = tracks)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

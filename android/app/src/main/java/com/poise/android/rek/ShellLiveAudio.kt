@@ -69,7 +69,8 @@ internal object ShellLiveMix {
  * alongside the shell capture. Binder and DSP stay off the service/UI thread. */
 internal class ShellLiveAudio(private val shell: IRekShell, val layout: ShellLiveLayout,
     private val processor: LiveVoiceProcessor?, private val settings: () -> LiveStatus,
-    private val onLevels: (ShellMixLevels) -> Unit, private val onFailure: () -> Unit) : AudioSource() {
+    private val onLevels: (ShellMixLevels) -> Unit, private val onFailure: () -> Unit,
+    private val onTracks: (FloatArray?,FloatArray?,FloatArray?,LiveStatus) -> Unit = { _,_,_,_ -> }) : AudioSource() {
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val released = CountDownLatch(1)
@@ -134,8 +135,11 @@ internal class ShellLiveAudio(private val shell: IRekShell, val layout: ShellLiv
                     }
                     val cfg = settings()
                     val out = ByteArray(1920)
-                    val levels = ShellLiveMix.mix(out, if (layout.voice) voiceRing.take(480) else null,
-                        if (layout.internal) gameRing.take(480) else null, if (layout.split) callRing.take(480) else null,
+                    val voice = if (layout.voice) voiceRing.take(480) else null
+                    val game = if (layout.internal) gameRing.take(480) else null
+                    val call = if (layout.split) callRing.take(480) else null
+                    onTracks(voice,game,call,cfg)
+                    val levels = ShellLiveMix.mix(out,voice,game,call,
                         cfg.voiceGain, cfg.voiceMuted, cfg.gameGain, cfg.gameMuted, cfg.callGain, cfg.callMuted,
                         cfg.gain, cfg.muted)
                     if (!running.get()) break

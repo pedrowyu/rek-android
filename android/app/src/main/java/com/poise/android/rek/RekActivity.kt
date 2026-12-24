@@ -143,7 +143,8 @@ class RekActivity : ComponentActivity() {
                     .putExtra("browserX", request.browser?.x ?: 100f).putExtra("browserY", request.browser?.y ?: 0f)
                     .putExtra("browserSize", request.browser?.size ?: 40f).putExtra("browserGreen", request.browser?.keyGreen ?: false)
                     .putExtra("browserOpacity", request.browser?.opacity ?: 100f)
-                    .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy))
+                    .putExtra("bitrate", request.bitrate).putExtra("copy", request.localCopy)
+                    .putExtra("isolatedTracks",request.isolatedTracks))
             } catch (_: Exception) {
                 CompanionLiveHandoff.discard(companionToken)
                 RekLiveService.state.value = LiveStatus("error", message = "setup")

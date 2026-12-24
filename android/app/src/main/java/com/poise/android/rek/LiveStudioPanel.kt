@@ -40,6 +40,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var resolution by remember { mutableIntStateOf(720) }
     var bitrate by remember { mutableIntStateOf(4) }
     var localCopy by remember { mutableStateOf(false) }
+    var isolatedTracks by remember { mutableStateOf(false) }
     var avatarEnabled by remember { mutableStateOf(false) }
     var avatarConfig by remember { mutableStateOf(LiveAvatarConfig()) }
     var avatarAssetsReady by remember { mutableStateOf(false) }
@@ -91,6 +92,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
             if (state.phase == "live") {
                 Text((state.bitrate / 1000).toString() + " kbps", color = Rek.Accent, fontSize = 14.sp)
                 if (state.localCopy) Badge(t("Gravando cópia local", "Recording local copy"), Rek.Green)
+                LiveTracksStatusPanel(state,t)
                 LiveScenePanel(state, true, t)
                 LiveBrowserRuntimePanel(state, t)
                 LiveCameraRuntimePanel(state, t)
@@ -187,7 +189,12 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 Text(t("Ganho, AGC e gate vêm dos ajustes do microfone.", "Gain, AGC and gate come from microphone settings."),
                     color = Rek.Sub, fontSize = 12.sp)
             }
-            Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it }
+            Toggle(t("Salvar cópia local", "Save local copy"), t("MP4 da transmissão no REK.", "Stream MP4 in REK."), localCopy, !busy && !recording) { localCopy = it; if (!it) isolatedTracks = false }
+            Toggle(t("Salvar faixas independentes","Save isolated tracks"),
+                t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
+                    "Voice, game/media and call WAVs when available. Pre-fader, respects mutes. Consent required."),
+                isolatedTracks,localCopy && !busy && !recording) { isolatedTracks = it }
+            LiveTracksExportPanel(state,!busy && !recording,t)
             LiveScenePanel(state, !busy && !recording, t)
             LiveAvatarSetup(avatarEnabled, avatarConfig, !busy && !recording, audio != "device",
                 { avatarEnabled = it; if (it && avatarConfig.tracking) cameraEnabled = false },
@@ -214,8 +221,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 remoteControls,!busy && !recording && programPeer != null) { remoteControls = it }
             LiveBrowserSetup(browserEnabled, browserUrl, browserPlacement, !busy && !recording,
                 { browserEnabled = it }, { browserUrl = it }, { browserPlacement = it }, t)
-            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado. Stinger personalizado e faixas locais independentes ainda não disponíveis.",
-                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel. Custom stinger and isolated local tracks are not available yet."), color = Rek.Sub, fontSize = 12.sp)
+            Text(t("Beta: Shizuku pode separar call e jogo quando o aparelho permite; caso contrário, usa um canal combinado.",
+                "Beta: Shizuku can separate call and game on compatible devices; otherwise they share a channel."), color = Rek.Sub, fontSize = 12.sp)
             state.message?.let { code ->
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
@@ -249,6 +256,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     " Authorized Companion video will also be broadcast.") else "") +
                 (if (programPeer != null) t(" A composição da live, inclusive informações privadas visíveis, será compartilhada com o Companion escolhido.",
                     " The live composition, including any visible private information, will be shared with the selected Companion.") else "") +
+                (if (isolatedTracks && localCopy) t(" As faixas de áudio também serão salvas localmente; confirme o consentimento dos participantes.",
+                    " Isolated audio tracks will also be saved locally; confirm participants' consent.") else "") +
                 (if (chatConfig != null) t(" O chat será compartilhado com o Companion do monitor.",
                     " Chat will be shared with the monitor Companion.") else "") +
                 (if (remoteControls && programPeer != null) t(" O Companion poderá trocar cenas e alterar o mute master.",
@@ -262,7 +271,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(endpoint, key, audio, resolution, bitrate, localCopy, model, shellSelected, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,localCopy && isolatedTracks)
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
