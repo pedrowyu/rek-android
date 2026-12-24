@@ -47,6 +47,8 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
     var sceneId by remember { mutableStateOf(status.studioSceneId ?: scenes.firstOrNull()?.id) }
     var selected by remember { mutableStateOf<String?>(null) }
     var panel by remember { mutableStateOf(if (scenes.isEmpty()) "scenes" else "") }
+    var studioTransition by remember { mutableStateOf(LiveTransition.CUT) }
+    var studioDuration by remember { mutableStateOf(400f) }
     var error by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var pendingScene by remember { mutableStateOf<String?>(null) }
@@ -184,6 +186,10 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                         }
                         if(scene!=null) {
                             OutlinedTextField(scene.name,{v -> changeScene(scene.id){it.copy(name=v.take(80))}},label={Text(t("Nome da cena","Scene name"))},enabled=editable,singleLine=true,modifier=Modifier.fillMaxWidth())
+                            SectionTitle(t("Transição ao aplicar","Transition on apply"))
+                            SelectBox(LiveTransition.values().filter { it != LiveTransition.STINGER }.map { it to if(it==LiveTransition.CUT)t("Corte","Cut") else it.name.replace('_',' ') },studioTransition,editable&&!status.scenePending){studioTransition=it}
+                            if(studioTransition!=LiveTransition.CUT) Level(t("Duração","Duration"),"${studioDuration.toInt()} ms",studioDuration,200f..1200f,enabled=editable&&!status.scenePending){studioDuration=it}
+                            Text(t("Vale para a próxima aplicação desta cena. Stinger personalizado ainda não disponível.","Applies to the next scene switch. Custom stinger is not available yet."),color=Rek.Sub,fontSize=12.sp)
                             ActionButton(t("Duplicar cena","Duplicate scene"),Modifier.fillMaxWidth(),enabled=editable) {
                                 val duplicate=scene.duplicate().copy(name=scene.name+" "+t("(cópia)","(copy)"))
                                 scenes=scenes+duplicate; sceneId=duplicate.id; selected=null
@@ -277,8 +283,8 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                     "Tracking not authorized in this session. Save and restart capture without Facecam/2D tracking."),color=Rek.Amber,fontSize=12.sp)
                             }
                             StudioVrmPanel(layer.vrm,editable&&!layer.locked,t) { value -> changeLayer { it.copy(vrm=value) } }
-                            Text(t("Expressões VRM 0.x/1.0 por morph targets. A boca reage ao nível da voz, não reconhece fonemas. Física Spring Bones e MToon ainda não implementados.",
-                                "VRM 0.x/1.0 morph-target expressions. Mouth responds to voice level, not phoneme recognition. Spring Bones and MToon not implemented yet."),color=Rek.Sub,fontSize=12.sp)
+                            Text(t("Expressões VRM 0.x/1.0 por morph targets. A boca reage ao nível da voz, não reconhece fonemas. Física Spring Bones experimental; MToon completo ainda não disponível.",
+                                "VRM 0.x/1.0 morph-target expressions. Mouth responds to voice level, not phoneme recognition. Experimental Spring Bones; full MToon is not yet available."),color=Rek.Sub,fontSize=12.sp)
                         }
                         if(layer.mediaKind==StudioMediaKind.VIDEO) {
                             SectionTitle(t("Áudio da mídia","Media audio"))
@@ -346,7 +352,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
             }
             error?.let { Text(it,color=Rek.Amber,fontSize=12.sp,modifier=Modifier.padding(8.dp)) }
             if(status.phase=="live" && scene!=null) ActionButton(if(status.scenePending) t("Aplicando…","Applying…") else if (status.offline) t("Aplicar cena na gravação","Apply scene to recording") else t("Aplicar cena na live","Apply scene to live"),Modifier.fillMaxWidth().padding(8.dp),primary=true,enabled=editable&&!status.scenePending) {
-                if(persist()) context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.STUDIO_SCENE).putExtra("studioSceneId",scene.id))
+                if(persist()) context.startService(Intent(context,RekLiveService::class.java).setAction(RekLiveService.STUDIO_SCENE).putExtra("studioSceneId",scene.id).putExtra("sceneTransition",studioTransition.name).putExtra("sceneDuration",studioDuration.toInt()))
             }
             if(status.sceneIssue) Text(t("Não foi possível renderizar a cena.","Scene rendering failed."),color=Rek.Amber,fontSize=12.sp)
             if(status.phase!="live") Text(if (status.offline) t("Salve e aplique durante a gravação. A captura inicia em Gameplay.","Save and apply during recording. Capture starts in Gameplay.") else t("Salve e aplique durante a live. A captura inicia em Gameplay.","Save and apply during the live. Capture starts in Gameplay."),color=Rek.Sub,fontSize=11.sp,modifier=Modifier.padding(8.dp))
