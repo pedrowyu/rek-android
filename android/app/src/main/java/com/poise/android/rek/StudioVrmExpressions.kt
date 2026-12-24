@@ -7,15 +7,15 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 
-internal data class StudioVrmSettings(val expression:String="none",val strength:Float=1f,val blink:Boolean=false,val lips:Boolean=false,val lipStrength:Float=1f){
-    val animated get()=blink||lips
-    fun json()=JSONObject().put("expression",expression).put("strength",strength.toDouble()).put("blink",blink).put("lips",lips).put("lipStrength",lipStrength.toDouble())
+internal data class StudioVrmSettings(val expression:String="none",val strength:Float=1f,val blink:Boolean=false,val lips:Boolean=false,val lipStrength:Float=1f,val spring:Boolean=false,val springStrength:Float=1f){
+    val animated get()=blink||lips||spring
+    fun json()=JSONObject().put("expression",expression).put("strength",strength.toDouble()).put("blink",blink).put("lips",lips).put("lipStrength",lipStrength.toDouble()).put("spring",spring).put("springStrength",springStrength.toDouble())
     companion object{
         val EXPRESSIONS=listOf("none","happy","angry","sad","relaxed","surprised","neutral")
         fun read(o:JSONObject?):StudioVrmSettings{
             if(o==null)return StudioVrmSettings()
             fun strength(k:String)=o.optDouble(k,1.0).toFloat().let{if(it.isFinite())it.coerceIn(0f,1f)else 1f}
-            return StudioVrmSettings(o.optString("expression").takeIf{it in EXPRESSIONS}?:"none",strength("strength"),o.optBoolean("blink"),o.optBoolean("lips"),strength("lipStrength"))
+            return StudioVrmSettings(o.optString("expression").takeIf{it in EXPRESSIONS}?:"none",strength("strength"),o.optBoolean("blink"),o.optBoolean("lips"),strength("lipStrength"),o.optBoolean("spring"),strength("springStrength"))
         }
     }
 }
@@ -25,7 +25,7 @@ internal data class VrmExpression(val binds:List<VrmMorph>,val binary:Boolean=fa
 /** Read official 0.x mesh-index and 1.0 node-index morph bindings.
  * Rename nodes only in the in-memory loader copy, giving exact index-to-entity
  * mapping even for duplicate or missing original node names. Original files stay intact. */
-internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,VrmExpression>){
+internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,VrmExpression>,val springs:List<VrmSpringSpec> = emptyList()){
     companion object{
         private const val MAGIC=0x46546c67
         private const val JSON=0x4e4f534a
@@ -77,7 +77,8 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                     if(values.isNotEmpty())result[aliases[preset]?:preset]=VrmExpression(values,e.optBoolean("isBinary"))
                 }
             }
-            if(result.isEmpty())return StudioVrmModel(bytes,emptyMap())
+            val springs=StudioVrmSpringParser.parse(doc)
+            if(result.isEmpty()&&springs.isEmpty())return StudioVrmModel(bytes,emptyMap())
             for(i in 0 until nodes.length())nodes.getJSONObject(i).put("name",nodeName(i))
             val encoded=doc.toString().toByteArray(Charsets.UTF_8)
             val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -92,7 +93,7 @@ internal class StudioVrmModel(val bytes:ByteArray,val expressions:Map<String,Vrm
                 out.put(bytes,oldEnd,bytes.size-oldEnd)
                 out.array()
             }else encoded
-            return StudioVrmModel(updated,result)
+            return StudioVrmModel(updated,result,springs)
         }
     }
 }
