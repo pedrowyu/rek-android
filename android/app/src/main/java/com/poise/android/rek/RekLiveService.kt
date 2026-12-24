@@ -680,12 +680,11 @@ class RekLiveService : Service() {
             remoteLayer?.let { put(StudioSource.REMOTE,it) }
             browserLayer?.let { put(StudioSource.WEB,it) }
         }
-        val lease = remoteLease
-        if (programRequested && lease != null) {
-            val monitor = LiveProgramMonitor(lease.host)
-            programFilter = monitor
-            gl.addFilter(monitor)
-        }
+        // The same final compositor pass feeds the local preview and optional Companion.
+        // No GPU readback takes place unless a visible subscriber requests frames.
+        val monitor = LiveProgramMonitor(remoteLease?.host?.takeIf { programRequested })
+        programFilter = monitor
+        gl.addFilter(monitor)
         gl.setForceRender(true, 5)
         state.update { it.copy(sceneWidth = width, sceneHeight = height) }
     }
@@ -747,7 +746,7 @@ class RekLiveService : Service() {
             state.update { it.copy(remoteControls = false) }
             lease.host.setChatEnabled(false)
             programRequested = false
-            programFilter?.stopPreview()
+            programFilter?.stopCompanion()
             state.update { it.copy(programStatus = "disconnected") }
         }
         lease.host.revoke(id)
