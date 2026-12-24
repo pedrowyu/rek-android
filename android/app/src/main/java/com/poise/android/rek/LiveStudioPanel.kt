@@ -51,12 +51,8 @@ internal class LiveStudioDraft(initialModel: String = "Off") {
     val remotePeer = mutableStateOf<String?>(null)
     val remotePlacement = mutableStateOf(LiveLayerPlacement(x = 100f,y = 100f,size = 28f))
     val programPeer = mutableStateOf<String?>(null)
-    val chatEnabled = mutableStateOf(false)
-    val chatPlatform = mutableStateOf("youtube")
-    val twitchLogin = mutableStateOf("")
+    val chats = StudioMultiChatDraft()
     val remoteControls = mutableStateOf(false)
-    val chatVideo = mutableStateOf("")
-    val chatKey = mutableStateOf("")
     val cameraEnabled = mutableStateOf(false)
     val cameraConfig = mutableStateOf(LiveCameraConfig())
     val browserEnabled = mutableStateOf(false)
@@ -105,17 +101,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var remotePeer by activeDraft.remotePeer
     var remotePlacement by activeDraft.remotePlacement
     var programPeer by activeDraft.programPeer
-    var chatEnabled by activeDraft.chatEnabled
-    var chatPlatform by activeDraft.chatPlatform
-    var twitchLogin by activeDraft.twitchLogin
+    val chats=activeDraft.chats
     var remoteControls by activeDraft.remoteControls
-    var chatVideo by activeDraft.chatVideo
-    var chatKey by activeDraft.chatKey
-    val chatConfig: LiveChatConfig? = if (!offline && chatEnabled) {
-        if (chatPlatform == "twitch") TwitchChatConfig.parse(chatVideo,twitchLogin,chatKey)
-        else YouTubeChatConfig.parse(chatVideo,chatKey)
-    } else null
-    val chatReady = offline || !chatEnabled || chatConfig != null
+    val chatConfig: LiveChatConfig? = if(!offline) chats.config() else null
+    val chatReady = offline || !chats.enabled() || chatConfig!=null
     val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
         (programPeer == null || remotePeers.any { it.id == programPeer })
     var cameraEnabled by activeDraft.cameraEnabled
@@ -364,10 +353,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 }
                 "scenes", "sources", "layers" -> Unit
                 "chat" -> if(!offline) {
-                    LiveChatSetup(chatEnabled,chatPlatform,chatVideo,twitchLogin,chatKey,programPeer != null,!busy && !recording,
-                        { chatEnabled = it; if (!it) { chatKey = ""; chatVideo = ""; twitchLogin = "" } },
-                        { chatPlatform = it; chatKey = ""; chatVideo = ""; twitchLogin = "" },
-                        { chatVideo = it },{ twitchLogin = it },{ chatKey = it },t)
+                    StudioMultiChatSetup(chats,!busy && !recording,programPeer!=null,t)
                     Text(t("Mensagens públicas de terceiros podem aparecer na gravação/transmissão quando uma camada de chat estiver visível. Modere o chat na plataforma.","Public messages from other users may appear in the recording/broadcast when a chat layer is visible. Moderate chat on the platform."),color=Rek.Amber,fontSize=12.sp)
                 }
                 "companion" -> {
@@ -447,11 +433,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 browserEnabled = false
                 remotePeer = null
                 programPeer = null
-                chatEnabled = false
+                chats.clear()
                 remoteControls = false
-                twitchLogin = ""
-                chatVideo = ""
-                chatKey = ""
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })
