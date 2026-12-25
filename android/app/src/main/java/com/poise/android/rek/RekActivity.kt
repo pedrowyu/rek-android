@@ -137,6 +137,7 @@ class RekActivity : ComponentActivity() {
                     .putExtra("remoteX",request.remotePlacement.x).putExtra("remoteY",request.remotePlacement.y)
                     .putExtra("remoteSize",request.remotePlacement.size).putExtra("remoteOpacity",request.remotePlacement.opacity)
                     .putExtra("audio", request.audio).putExtra("resolution", request.resolution).putExtra("format", request.format)
+                    .putExtra("captureLayout",request.captureLayout.encode())
                     .putExtra("model", request.model).putExtra("micSource", audioDraft.micSource.value).putExtra("micGain", audioDraft.micGain.value)
                     .putExtra("agc", audioDraft.micAgc.value).putExtra("gate", audioDraft.micGate.value).putExtra("denoiseIntensity", audioDraft.micDenoise.value)
                     .putExtra("voiceMix", audioDraft.voiceMix.value).putExtra("gameMix", audioDraft.gameMix.value).putExtra("masterMix", audioDraft.masterMix.value)
@@ -258,11 +259,13 @@ class RekActivity : ComponentActivity() {
         liveDraft.resolution.intValue = runCatching { p.getInt("live.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
         liveDraft.bitrate.intValue = runCatching { p.getInt("live.bitrate", 4) }.getOrDefault(4).coerceIn(2,liveDraft.profile.value.maxBitrate)
         liveDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("live.format", "AUTO") }.getOrNull())
+        liveDraft.captureLayout.value=StudioCaptureLayout.read(runCatching{p.getString("live.captureLayout",null)}.getOrNull())
         liveDraft.localCopy.value = runCatching { p.getBoolean("live.localCopy", false) }.getOrDefault(false)
         liveDraft.isolatedTracks.value = liveDraft.localCopy.value && runCatching { p.getBoolean("live.isolatedTracks", false) }.getOrDefault(false)
         // Classic preferences are canonical; do not overwrite the shared mode with an old Studio value.
         recordStudioDraft.resolution.intValue = runCatching { p.getInt("studioRecord.resolution", 720) }.getOrDefault(720).takeIf { it in setOf(480,720,1080) } ?: 720
         recordStudioDraft.format.value = VideoResolution.liveFormat(runCatching { p.getString("studioRecord.format", "AUTO") }.getOrNull())
+        recordStudioDraft.captureLayout.value=StudioCaptureLayout.read(runCatching{p.getString("studioRecord.captureLayout",null)}.getOrNull())
         recordStudioDraft.bitrate.intValue = runCatching { p.getInt("studioRecord.bitrate",4) }.getOrDefault(4).coerceIn(2,8)
         recordStudioDraft.localCopy.value = true
         recordStudioDraft.isolatedTracks.value = runCatching { p.getBoolean("studioRecord.isolatedTracks",false) }.getOrDefault(false)
@@ -289,6 +292,7 @@ class RekActivity : ComponentActivity() {
             .putBoolean("live.shizuku", liveDraft.shellRequested.value)
             .putInt("live.resolution", liveDraft.resolution.intValue).putInt("live.bitrate", liveDraft.bitrate.intValue)
             .putString("live.format", liveDraft.format.value)
+            .putString("live.captureLayout",liveDraft.captureLayout.value.encode())
             .putBoolean("live.localCopy", liveDraft.localCopy.value).putBoolean("live.isolatedTracks", liveDraft.isolatedTracks.value)
             .putString("studioRecord.micPriority", recordStudioDraft.micPriority.value)
             .putString("studioRecord.micSource", recordStudioDraft.micSource.value)
@@ -305,6 +309,7 @@ class RekActivity : ComponentActivity() {
             .putBoolean("studioRecord.shizuku", recordStudioDraft.shellRequested.value)
             .putInt("studioRecord.resolution", recordStudioDraft.resolution.intValue).putInt("studioRecord.bitrate", recordStudioDraft.bitrate.intValue)
             .putString("studioRecord.format", recordStudioDraft.format.value)
+            .putString("studioRecord.captureLayout",recordStudioDraft.captureLayout.value.encode())
             .putString("studioRecord.audio",recordStudioDraft.audio.value).putInt("studioRecord.resolution",recordStudioDraft.resolution.intValue).putInt("studioRecord.bitrate",recordStudioDraft.bitrate.intValue)
             .putBoolean("studioRecord.isolatedTracks",recordStudioDraft.isolatedTracks.value).apply()
     }

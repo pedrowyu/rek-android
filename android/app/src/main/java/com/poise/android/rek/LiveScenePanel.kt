@@ -46,10 +46,10 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun LiveScenePanel(status: LiveStatus, enabled: Boolean, t: (String, String) -> String,
     externalLayers: Set<LiveEditorSource>, sourceImporting: Boolean, initialPanel: String = "",
-    onExit: () -> Unit, externalContent: @Composable (LiveEditorSource) -> Unit, onChatSetup: () -> Unit = {}) {
+    onExit: () -> Unit, externalContent: @Composable (LiveEditorSource) -> Unit, onChatSetup: () -> Unit = {},onCaptureSetup:()->Unit={}) {
     var personalized by remember { mutableStateOf(true) }
     if (personalized) {
-        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false},externalLayers=externalLayers,sourceImporting=sourceImporting,externalContent=externalContent,onChatSetup=onChatSetup,initialPanel=initialPanel)
+        StudioProjectEditor(status,enabled,t,onExit=onExit,onLegacy={personalized=false},externalLayers=externalLayers,sourceImporting=sourceImporting,externalContent=externalContent,onChatSetup=onChatSetup,initialPanel=initialPanel,onCaptureSetup=onCaptureSetup)
         return
     }
     val context = LocalContext.current

@@ -18,6 +18,8 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import com.pedro.library.generic.GenericStream
 import com.pedro.library.view.GlInterface
+import com.pedro.library.view.GlStreamInterface
+import android.content.res.Configuration
 import com.pedro.library.util.sources.video.ScreenSource
 import com.pedro.library.base.recording.RecordController
 import java.util.concurrent.Executors
@@ -56,7 +58,7 @@ internal data class LiveStatus(val phase: String = "idle", val host: String? = n
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
     val programStatus: String = "off", val programPeerName: String? = null,
     val chatStatus: String = "off",val remoteControls: Boolean = false,val tracksStatus: String = "off",
-    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null, val offline: Boolean = false, val studioTracking: Boolean = false) {
+    val controlMode: String = "MIX", val studioSceneId: String? = null, val studioSceneName: String? = null, val offline: Boolean = false, val studioTracking: Boolean = false, val captureLayout:StudioCaptureLayout=StudioCaptureLayout()) {
     val busy get() = phase in listOf("starting", "connecting", "live", "stopping")
 }
 
@@ -83,8 +85,11 @@ class RekLiveService : Service() {
         @Volatile private var studioChat = CompanionChatSnapshot("off")
         internal fun studioChatSnapshot(): CompanionChatSnapshot = studioChat
         internal fun studioMotion(): AvatarMotion = studioFaceTracker?.current(SystemClock.elapsedRealtime()) ?: AvatarMotion()
-        internal fun drawStudioSource(source: StudioSource, canvas: android.graphics.Canvas, rect: android.graphics.RectF, alpha: Int): Boolean =
-            studioSourceLayers[source]?.drawStudioFrame(canvas,rect,alpha) ?: false
+        internal fun drawStudioSource(source: StudioSource, canvas: android.graphics.Canvas, rect: android.graphics.RectF, alpha: Int, mode:StudioScaleMode): Boolean =
+            studioSourceLayers[source]?.drawStudioFrame(canvas,rect,alpha,mode) ?: false
+        internal fun setCaptureLayout(layout:StudioCaptureLayout) {
+            state.update { if(it.phase=="live")it.copy(captureLayout=layout.sanitized()) else it }
+        }
         internal fun setControlMode(value: String) { state.update { if (it.busy && it.audio != "mic") it.copy(controlMode = LiveVolumeControl.mode(value)) else it } }
         internal fun setGain(value: Float) { state.update { if (it.busy && it.controlMode != "BASIC") it.copy(gain = value.coerceIn(0f, 1.5f)) else it } }
         internal fun setMuted(muted: Boolean) { state.update { if (it.busy) it.copy(muted = muted, peakDb = if (muted) null else it.peakDb) else it } }
@@ -124,6 +129,26 @@ class RekLiveService : Service() {
     @Volatile private var studioAudio: StudioAudioBank? = null
     @Volatile private var sceneFilter: LiveSceneFilter? = null
     @Volatile private var sceneGl: GlInterface? = null
+    @Volatile private var captureContentSize=0 to 0
+    @Volatile private var captureResizeKnown=false
+
+    @Suppress("DEPRECATION")
+    private fun readDisplaySize():Pair<Int,Int> {
+        val m=DisplayMetrics()
+        getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(m)
+        return m.widthPixels.coerceAtLeast(1) to m.heightPixels.coerceAtLeast(1)
+    }
+    private fun capturedResize(width:Int,height:Int,id:Int) {
+        if(width>0&&height>0&&!finishing&&generation==id){
+            captureResizeKnown=true
+            captureContentSize=width to height
+        }
+    }
+    override fun onConfigurationChanged(newConfig:Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Android 14+ provides the shared app/display's actual content size, which takes precedence.
+        if(!captureResizeKnown&&sessionStarted&&!finishing)captureContentSize=readDisplaySize()
+    }
     private var sceneSerial = 0L
     @Volatile private var browserConfig: LiveBrowserConfig? = null
     @Volatile private var browserLayer: LiveVisualLayer? = null
@@ -382,12 +407,15 @@ class RekLiveService : Service() {
         val size = intent.getIntExtra("resolution", 720).takeIf { it in listOf(480, 720, 1080) } ?: 720
         val rate = intent.getIntExtra("bitrate", 4).coerceIn(2, 8)
         val format = VideoResolution.liveFormat(intent.getStringExtra("format"))
+        val captureLayout=StudioCaptureLayout.read(intent.getStringExtra("captureLayout"))
+        captureContentSize=readDisplaySize()
+        captureResizeKnown=false
         // Remove credentials from the retained intent as soon as they are parsed.
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
         state.value = LiveStatus("starting", host = if (offline) null else dest?.host, audio = audio, gain = master, offline = offline,
             voiceGain = voiceGain, gameGain = gameGain, aiModel = if (RecordingAudioMode.mic(audio)) model else "Off",
-            advanced = advanced, callGain = callGain, controlMode = controlMode,
+            advanced = advanced, callGain = callGain, controlMode = controlMode, captureLayout=captureLayout,
             browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
             browserPlacement = browserConfig?.placement ?: LiveLayerPlacement(),
             cameraStatus = if (cameraConfig != null) "waiting" else if (cameraRequested) "unavailable" else "off",
@@ -516,6 +544,7 @@ class RekLiveService : Service() {
                             override fun onStop() {
                                 handler.post { if (!finishing && generation == id) finish("projection") }
                             }
+                            override fun onCapturedContentResize(width:Int,height:Int){capturedResize(width,height,id)}
                         })
                         val generic = GenericStream(this, checker, screen, sourceAudio)
                         advancedStream = generic
@@ -565,6 +594,7 @@ class RekLiveService : Service() {
                 override fun onStop() {
                     handler.post { if (generation == id && !finishing) finish("projection") }
                 }
+                override fun onCapturedContentResize(width:Int,height:Int){capturedResize(width,height,id)}
             })
             @Suppress("DEPRECATION")
             val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
@@ -663,7 +693,15 @@ class RekLiveService : Service() {
     private fun refresh() = getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
 
     private fun installSceneFilter(gl: GlInterface, width: Int, height: Int) {
-        val filter = LiveSceneFilter()
+        // Width and height are already in encoded orientation. RootEncoder 2.4.5
+        // otherwise assumes rotation=0 is landscape and GenericStream rotates its input 270 degrees.
+        (gl as? GlStreamInterface)?.let {
+            it.autoHandleOrientation=false
+            it.setIsPortrait(height>width)
+        }
+        gl.setRotation(0)
+        gl.setStreamRotation(0)
+        val filter = LiveSceneFilter({state.value.captureLayout},{captureContentSize},Build.VERSION.SDK_INT>=32)
         sceneFilter = filter
         sceneGl = gl
         // Both normal and Shizuku video paths use the same single overlay on GL.

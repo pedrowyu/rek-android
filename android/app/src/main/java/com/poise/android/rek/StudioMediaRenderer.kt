@@ -70,7 +70,7 @@ internal object StudioMediaImport {
  * Video/GIF are visual sources, looped and silent; no playback is sent to Android audio.
  */
 internal class StudioMediaRenderer(private val context: Context, private val scene: StudioScene,
-    private val sourceFrame: (StudioSource,Canvas,RectF,Int)->Boolean = { _,_,_,_ -> false },
+    private val sourceFrame: (StudioSource,Canvas,RectF,Int,StudioScaleMode)->Boolean = { _,_,_,_,_ -> false },
     private val preview: Boolean = false): AutoCloseable {
     private val photos = mutableMapOf<String,Bitmap>()
     private val gifs = mutableMapOf<String,Movie>()
@@ -137,16 +137,14 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                         val image = if(dynamic) renderer.render(layer,elapsed,RekLiveService.studioMotion()) else
                             staticModels.getOrPut(layer.id) { renderer.render(layer,0L) }
                         try {
-                            val s=min(rect.width()/image.width,rect.height()/image.height)
-                            val w=image.width*s; val h=image.height*s
-                            canvas.drawBitmap(image,null,RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2),paint)
+                            StudioFraming.drawBitmap(canvas,image,rect,paint,layer.scaleMode)
                         } finally { if(dynamic) image.recycle() }
                     }
                     StudioSource.CAMERA, StudioSource.AVATAR2D, StudioSource.WEB, StudioSource.REMOTE -> {
                         val independent=if(layer.source==StudioSource.WEB)StudioWebSessions.config(layer.id) else null
                         val ready=if(independent!=null){
-                            if(preview)false else webFrames.draw(layer.id,independent,canvas,rect,paint.alpha)
-                        }else sourceFrame(layer.source,canvas,rect,paint.alpha)
+                            if(preview)false else webFrames.draw(layer.id,independent,canvas,rect,paint.alpha,layer.scaleMode)
+                        }else sourceFrame(layer.source,canvas,rect,paint.alpha,layer.scaleMode)
                         if (!ready && preview) {
                             paint.color = Color.rgb(30,40,56)
                             paint.alpha = (layer.opacity*2.55f).toInt().coerceIn(0,255)
@@ -186,9 +184,7 @@ internal class StudioMediaRenderer(private val context: Context, private val sce
                         if (pair != null) {
                             val (image,temporary) = pair
                             try {
-                                val scale = min(rect.width()/image.width,rect.height()/image.height)
-                                val w = image.width*scale; val h = image.height*scale
-                                canvas.drawBitmap(image,null,RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2),paint)
+                                StudioFraming.drawBitmap(canvas,image,rect,paint,if(layer.source==StudioSource.QR)StudioScaleMode.FIT else layer.scaleMode)
                             } finally { if (temporary) image.recycle() }
                         }
                     }
@@ -243,7 +239,7 @@ private class StudioWebFrames(private val context:Context):AutoCloseable {
         }
         main.post { slot.source?.close();slot.source=null }
     }
-    @Synchronized fun draw(id:String,config:LiveBrowserConfig,canvas:Canvas,rect:RectF,alpha:Int):Boolean{
+    @Synchronized fun draw(id:String,config:LiveBrowserConfig,canvas:Canvas,rect:RectF,alpha:Int,mode:StudioScaleMode=StudioScaleMode.FIT):Boolean{
         if(closed)return false
         val old=slots[id]
         val slot=if(old?.config===config)old else {
@@ -272,11 +268,8 @@ private class StudioWebFrames(private val context:Context):AutoCloseable {
         }
         synchronized(slot){
             val frame=slot.frame?:return false
-            val scale=min(rect.width()/frame.width,rect.height()/frame.height)
-            val w=frame.width*scale;val h=frame.height*scale
-            val target=RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2)
             val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{this.alpha=alpha}
-            canvas.drawBitmap(frame,null,target,paint)
+            StudioFraming.drawBitmap(canvas,frame,rect,paint,mode)
             return true
         }
     }

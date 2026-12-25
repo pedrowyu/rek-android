@@ -97,7 +97,7 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
      * filter remains installed to retain its upload/ready lifecycle, but can be bypassed. */
     @Synchronized fun setStudioComposition(active: Boolean) { studioComposed = active }
 
-    @Synchronized fun drawStudioFrame(canvas: android.graphics.Canvas, box: android.graphics.RectF, alpha: Int): Boolean {
+    @Synchronized fun drawStudioFrame(canvas: android.graphics.Canvas, box: android.graphics.RectF, alpha: Int, mode:StudioScaleMode=StudioScaleMode.FIT): Boolean {
         if (closed || !visible || uploadedGeneration != generation) return false
         val frame = studioBitmap ?: return false
         val image = if (!preserveAlpha && placement.keyGreen) {
@@ -116,14 +116,10 @@ internal class LiveVisualLayer(private val preserveAlpha: Boolean = false) : Bas
                 Bitmap.createBitmap(pixels,frame.width,frame.height,Bitmap.Config.ARGB_8888).also { keyedBitmap=it }
             }
         } else frame
-        val scale = minOf(box.width()/image.width,box.height()/image.height)
-        val w = image.width*scale
-        val h = image.height*scale
-        val target = android.graphics.RectF(box.centerX()-w/2,box.centerY()-h/2,box.centerX()+w/2,box.centerY()+h/2)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
             this.alpha = alpha.coerceIn(0,255)
         }
-        canvas.drawBitmap(image,null,target,paint)
+        StudioFraming.drawBitmap(canvas,image,box,paint,mode)
         return true
     }
 
