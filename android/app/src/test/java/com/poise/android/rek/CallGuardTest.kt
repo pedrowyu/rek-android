@@ -37,3 +37,32 @@ class CallGuardTest {
         assertEquals(0, MixMath.sample(10000, 9000, 1f, 1f, 0f).toInt())
     }
 }
+
+class MicCoexistenceGuardTest {
+    @Test fun ordinaryRecorderYieldsToGameEvenInNormalMode(){
+        val g=MicCoexistenceGuard(false,1000)
+        assertTrue(g.mayCapture(0,emptyMap(),false))
+        assertFalse(g.mayCapture(100,mapOf(12 to false),false))
+        assertFalse(g.mayCapture(20000,mapOf(12 to false),false))
+        assertFalse(g.mayCapture(20100,emptyMap(),false))
+        assertTrue(g.mayCapture(21100,emptyMap(),false))
+    }
+    @Test fun shellAllowsSharingOnlyIfGameIsNotSilenced(){
+        val g=MicCoexistenceGuard(true,1000)
+        assertTrue(g.mayCapture(0,emptyMap(),false))
+        assertFalse(g.mayCapture(100,mapOf(12 to false),false))
+        assertTrue(g.mayCapture(1100,mapOf(12 to false),false))
+        assertFalse(g.mayCapture(1200,mapOf(12 to true),false))
+        assertFalse(g.mayCapture(12000,mapOf(12 to false),false))
+        assertFalse(g.mayCapture(13000,emptyMap(),false))
+        assertTrue(g.mayCapture(14000,emptyMap(),false))
+    }
+    @Test fun callAlreadyActiveAndHiddenSessionsAreProtected(){
+        val g=MicCoexistenceGuard(true,1000)
+        assertFalse(g.mayCapture(0,emptyMap(),true))
+        assertFalse(g.mayCapture(20000,null,true))
+        assertFalse(g.mayCapture(21000,null,false))
+        assertFalse(g.mayCapture(22000,emptyMap(),false))
+        assertTrue(g.mayCapture(23000,emptyMap(),false))
+    }
+}

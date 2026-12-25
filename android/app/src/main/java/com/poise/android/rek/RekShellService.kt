@@ -93,10 +93,15 @@ class RekShellService() : IRekShell.Stub() {
         val realSource = micSource % 1000
         if (wantMic) {
             try {
-                val record = micRecord(context, realSource, rate, pinBuiltin = micMode == 3)
+                val safeSource=safeCaptureSource(realSource)
+                val manager=context.getSystemService(AudioManager::class.java)
+                val factory={micRecord(context,safeSource,rate,pinBuiltin=false)}
+                val record=factory()
                 micFx = if (noFx) disableHalEffects(record) else "default"
-                note("mic source=$realSource mode=$micMode fx=$micFx session=${record.audioSessionId}")
-                mic = ShellStream("mic", record, queues[0], 1, rate).also { it.start() }
+                note("mic source=$safeSource mode=$micMode fx=$micFx session=${record.audioSessionId}")
+                mic = ShellStream("mic",record,queues[0],1,rate,manager,factory).also{
+                    try{it.start()}catch(t:Throwable){it.stop();throw t}
+                }
             } catch (t: Throwable) { micError = describe(t) }
             if (micMode == 2 && mic != null) {
                 try {
@@ -177,7 +182,8 @@ class RekShellService() : IRekShell.Stub() {
         "micDb=%.1f;callDb=%.1f;gameDb=%.1f;mic=%b;call=%b;game=%b;split=%b;micRouted=%d;micFx=%s;pinDb=%.1f;pin=%b;pinRouted=%d;micMode=%d",
         mic?.lastDb ?: -120f, call?.lastDb ?: -120f, game?.lastDb ?: -120f,
         mic != null, call != null, game != null, splitInternal, mic?.routedType() ?: -1, micFx,
-        micPin?.lastDb ?: -120f, micPin != null, micPin?.routedType() ?: -1, micMode)
+        micPin?.lastDb ?: -120f, micPin != null, micPin?.routedType() ?: -1, micMode) +
+        ";micProtected=${mic?.protectingCall?:false};micYields=${mic?.guardYields?:0}"
 
     override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
@@ -411,8 +417,36 @@ internal class ByteQueue : OutputStream() {
 }
 
 /** Writes one capture to a 16-bit mono PCM stream, padded with silence to stay on the timeline. */
-internal class ShellStream(private val name: String, private val record: AudioRecord, private val out: OutputStream,
-                           private val channels: Int, private val rate: Int) {
+internal class ShellStream(private val name: String, initialRecord: AudioRecord, private val out: OutputStream,
+                           private val channels: Int, private val rate: Int,
+                           private val guardManager:AudioManager?=null,private val reopenMic:(()->AudioRecord)?=null) {
+    @Volatile private var record:AudioRecord?=initialRecord
+    private val guard=MicCoexistenceGuard(allowConcurrent=true)
+    @Volatile var protectingCall=false
+        private set
+    @Volatile var guardYields=0
+        private set
+    private fun releaseInput(){
+        val r=record?:return
+        record=null
+        runCatching{r.stop()}
+        runCatching{r.release()}
+    }
+    private fun startInput(){
+        val r=record?:checkNotNull(reopenMic).invoke().also{record=it}
+        try{r.startRecording();check(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"$name did not start"}}
+        catch(t:Throwable){releaseInput();throw t}
+    }
+    private fun allowMicrophone(now:Long):Boolean {
+        val manager=guardManager?:return true
+        val snapshot=externalMicrophones(manager,setOfNotNull(record?.audioSessionId))
+        val ownSilenced=runCatching{record?.activeRecordingConfiguration?.isClientSilenced==true}.getOrDefault(false)
+        if(snapshot.active&&ownSilenced)guard.blockUntilIdle()
+        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
+        protectingCall=!allowed
+        guardYields=guard.yields
+        return allowed
+    }
     private val running = AtomicBoolean(false)
     @Volatile var muted = false
     @Volatile var lastDb = -120f
@@ -433,7 +467,7 @@ internal class ShellStream(private val name: String, private val record: AudioRe
 
     fun paddedMs() = aligner.padded * 1000 / rate
     /** Beta14 diagnostic only (no pin): which device type Android routed this record to. */
-    fun routedType(): Int = runCatching { record.routedDevice?.type ?: -1 }.getOrDefault(-1)
+    fun routedType(): Int = runCatching { record?.routedDevice?.type ?: -1 }.getOrDefault(-1)
 
     @Synchronized fun setPaused(value: Boolean) {
         if (paused == value) return
@@ -443,8 +477,7 @@ internal class ShellStream(private val name: String, private val record: AudioRe
     }
 
     fun start() {
-        record.startRecording()
-        check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "$name did not start" }
+        if(allowMicrophone(SystemClock.elapsedRealtime()))startInput()else releaseInput()
         startNs = SystemClock.elapsedRealtimeNanos()
         val startMs = SystemClock.elapsedRealtime()
         running.set(true)
@@ -454,10 +487,25 @@ internal class ShellStream(private val name: String, private val record: AudioRe
             val bytes = ByteBuffer.allocate(input.size * 2).order(ByteOrder.LITTLE_ENDIAN)
             val silence = ByteArray(rate / 10 * 2)
             var nextAlign = 0L
+            var nextGuard=0L
+            var nextRetry=0L
             try {
                 while (running.get()) {
-                    val n = record.read(input, 0, input.size, AudioRecord.READ_NON_BLOCKING)
-                    if (n < 0) { error = "read $n"; break }
+                    val clock=SystemClock.elapsedRealtime()
+                    if(guardManager!=null&&clock>=nextGuard){
+                        nextGuard=clock+80
+                        if(!allowMicrophone(clock)){releaseInput();lastDb=-120f}
+                        else if(record==null&&clock>=nextRetry){
+                            try{startInput()}catch(t:Throwable){error="mic reopen "+t.javaClass.simpleName;nextRetry=clock+1500}
+                        }
+                    }
+                    val n = record?.read(input,0,input.size,AudioRecord.READ_NON_BLOCKING)?:0
+                    if(n<0){
+                        error="read $n"
+                        if(guardManager==null)break
+                        releaseInput();lastDb=-120f
+                        guard.blockUntilIdle();nextRetry=clock+1500
+                    }
                     if (n > 0) {
                         val frames = n / channels
                         bytes.clear()
@@ -491,7 +539,7 @@ internal class ShellStream(private val name: String, private val record: AudioRe
     fun stop() {
         running.set(false)
         runCatching { thread?.join(2000) }
-        runCatching { record.stop() }; runCatching { record.release() }
+        releaseInput()
         runCatching { out.flush() }; runCatching { out.close() }
     }
 }

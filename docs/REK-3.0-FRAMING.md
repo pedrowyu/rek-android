@@ -1,9 +1,0 @@
-# REK Studio capture framing
-
-The encoder canvas is independent of the captured content and each source. RootEncoder 2.4.5 uses an explicit portrait flag for encoder viewport calculation and GenericStream also applies a camera rotation for rotation=0. REK sets the flag from the actual output dimensions and resets camera/stream rotation before filters start. This keeps screen sources upright without applying the camera-specific rotation to screen capture.
-
-Format (before start): Auto / 16:9 / 9:16 / 1:1, resolution and bitrate. Enquadramento (before and during capture): Fit preserves aspect, Fill crops, Stretch intentionally changes aspect, rotation 0/90/180/270, separate width/height and placement. Android 12L+ virtual display is aspect fitted; the base shader maps that content region into the chosen destination. Android 14+ captured-content resize callbacks supply the actual shared window size; display configuration is the fallback. Output resolution does not change mid-file. The base screen changes before compositing overlays; the program monitor reads the same final image. Legacy capture engines before 12L may use different platform scaling and require physical testing.
-
-Each custom media/camera/web/avatar layer saves Fit/Fill/Stretch and independent size/position. Text, frames, QR and chat get size/position; QR preserves its aspect for readability. Existing scenes default to Fit. Layer changes take effect on Apply scene. Separate capture framing defaults for local Studio and Live persist in preferences.
-
-Device tests: record upright in portrait and landscape output with both normal and Shizuku routes; rotate the device mid-session; compare preview and exported MP4; test fit/fill/stretch, rotation, square format, app-only capture resize, resizing media and facecam, and verify no overlay rotation. Do not infer physical rendering correctness from successful compilation.

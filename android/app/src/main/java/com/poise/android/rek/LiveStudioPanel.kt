@@ -31,7 +31,7 @@ internal class LiveRequest(val endpoint: String, val key: String, val audio: Str
     val browser: LiveBrowserConfig? = null, val camera: LiveCameraConfig? = null,
     val avatar: LiveAvatarConfig? = null, val remotePeer: String? = null,
     val remotePlacement: LiveLayerPlacement = LiveLayerPlacement(x = 100f,y = 100f,size = 28f),
-    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO", val offline: Boolean = false, val track3D: Boolean = false, val captureLayout:StudioCaptureLayout=StudioCaptureLayout())
+    val programPeer: String? = null, val chat: LiveChatConfig? = null, val remoteControls: Boolean = false, val isolatedTracks: Boolean = false, val format: String = "AUTO", val offline: Boolean = false, val track3D: Boolean = false)
 
 /** In-memory workspace: switching tabs must not discard an in-progress live setup.
  * Stream credentials stay in memory only; audio defaults are saved separately by RekActivity.
@@ -74,7 +74,6 @@ internal class LiveStudioDraft(initialModel: String = "Off") {
     val masterMix = mutableStateOf(1f)
     val controlMode = mutableStateOf("MIX")
     val format = mutableStateOf("AUTO")
-    val captureLayout=mutableStateOf(StudioCaptureLayout())
 }
 
 @Composable
@@ -99,7 +98,6 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var resolution by activeDraft.resolution
     var bitrate by activeDraft.bitrate
     var format by activeDraft.format
-    var captureLayout by activeDraft.captureLayout
     var localCopy by activeDraft.localCopy
     var isolatedTracks by activeDraft.isolatedTracks
     var avatarEnabled by activeDraft.avatarEnabled
@@ -194,7 +192,6 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     val pageTitle = when (page) {
         "destination" -> t("Destino","Destination")
         "format" -> t("Formato e qualidade","Format and quality")
-        "capture" -> t("Enquadramento da tela","Screen framing")
         "scenes" -> t("Editor de cenas","Scene editor")
         "sources" -> t("Fontes e camadas","Sources and layers")
         "audio" -> t("Áudio e mixer","Audio and mixer")
@@ -241,14 +238,6 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         if(state.chatStatus=="off") Text(t("Chat desligado. Configure antes da próxima transmissão.","Chat is off. Configure before the next broadcast."),color=Rek.Sub,fontSize=12.sp)
                     }
                     "files" -> LiveTracksStatusPanel(state,t)
-                    "capture" -> {
-                        LiveCanvasPreview(canvasSize,t,state.scene,active=true)
-                        StudioCapturePanel(state.captureLayout,true,t){layout->
-                            captureLayout=layout
-                            RekLiveService.setCaptureLayout(layout)
-                        }
-                        Text(t("Os ajustes alteram a saída do vídeo em tempo real. Para mudar a resolução ou proporção do arquivo, encerre e reinicie a captura.","These controls change video output in real time. Stop and restart capture to change file resolution or aspect ratio."),color=Rek.Sub,fontSize=12.sp)
-                    }
                     "audio" -> {
                         SectionTitle(if(offline)t("Áudio da gravação","Recording audio") else t("Áudio da transmissão", "Broadcast audio"))
                         if(state.audio=="none") Text(t("Gravação sem áudio. Nenhum microfone ou áudio interno está sendo capturado.","Silent recording. No microphone or device audio is being captured."),color=Rek.Sub,fontSize=13.sp)
@@ -365,10 +354,9 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 "format" -> {
                     LiveCanvasPreview(canvasSize,t)
                     SectionTitle(if (offline) t("Proporção da gravação","Recording aspect ratio") else t("Proporção da transmissão","Broadcast aspect ratio"))
-                    SelectBox(listOf("AUTO" to t("Automática · formato da tela","Auto · display aspect"), "LANDSCAPE" to t("16:9 · Deitado","16:9 · Landscape"), "PORTRAIT" to t("9:16 · Em pé","9:16 · Portrait"), "SQUARE" to t("1:1 · Quadrado","1:1 · Square")), format, editable) { format = it }
-                    Text(t("Escolha a proporção do arquivo. O enquadramento da captura é independente e pode ser ajustado durante a gravação.",
-                        "Choose the file aspect ratio. Screen framing is independent and can be adjusted during recording."), color = Rek.Sub, fontSize = 12.sp)
-                    ActionButton(t("Ajustar enquadramento da tela","Adjust screen framing"),Modifier.fillMaxWidth(),enabled=editable){onPage("capture")}
+                    Segmented(listOf("AUTO" to t("Automática","Auto"), "LANDSCAPE" to "16:9", "PORTRAIT" to "9:16"), format, editable) { format = it }
+                    Text(t("16:9 = vídeo deitado; 9:16 = vídeo em pé; automático = formato da tela. Para evitar cortes, posicione o celular antes de iniciar.",
+                        "Encoder output format. For best framing, orient your phone before starting. Capture cropping and scaling depend on Android."), color = Rek.Sub, fontSize = 12.sp)
                     SectionTitle(t("Qualidade", "Quality"))
                     Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), resolution, !busy && !recording) {
                         resolution = it; bitrate = profile.bitrateFor(it)
@@ -377,11 +365,6 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         enabled = !busy && !recording, steps = profile.maxBitrate - 3) { bitrate = it.toInt() }
                     Text("H.264 · AAC · 30 FPS", color = Rek.Sub, fontSize = 12.sp)
                     Text(t("Resolução aumenta a nitidez. Bitrate maior aumenta a qualidade e o tamanho do vídeo. O Studio usa seu próprio formato de saída.","Resolution increases detail. Higher bitrate improves quality and increases file size. Studio uses its own output format."),color=Rek.Sub,fontSize=12.sp)
-                }
-                "capture" -> {
-                    LiveCanvasPreview(canvasSize,t)
-                    StudioCapturePanel(captureLayout,editable,t){captureLayout=it}
-                    Text(t("A prévia de enquadramento é um guia antes de iniciar. Durante a captura, você verá o resultado real.","Before capture this is a framing guide. During capture you see the real output."),color=Rek.Sub,fontSize=12.sp)
                 }
                 "audio" -> {
                     SectionTitle(t("O que gravar no áudio", "Audio sources"))
@@ -454,7 +437,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     }
     if (editorOpen && (!state.busy || state.phase == "live")) {
         LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
-            initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent, onChatSetup = { onPage("chat") },onCaptureSetup={onPage("capture")})
+            initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent, onChatSetup = { onPage("chat") })
     }
     if (confirm && (offline || dest != null) && audioReady && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
         AlertDialog(onDismissRequest = { confirm = false;skipShellForSession=false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
@@ -494,7 +477,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 confirm = false
                 val request = LiveRequest(if (offline) "" else endpoint, if (offline) "" else key, audio, resolution, bitrate, offline || localCopy, model, sessionShell, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer.takeUnless{offline},remotePlacement.sanitized(),programPeer.takeUnless{offline},chatConfig,!offline&&remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks&&audio!="none",format,offline,track3D,captureLayout)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer.takeUnless{offline},remotePlacement.sanitized(),programPeer.takeUnless{offline},chatConfig,!offline&&remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks&&audio!="none",format,offline,track3D)
                 skipShellForSession=false
                 key = ""
                 browserUrl = ""
@@ -599,7 +582,7 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
             else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(if (scene == null) t("Captura de tela","Screen capture") else LiveSceneKind.from(scene).label(t("pt","en") == "pt"),
                     fontWeight = FontWeight.Bold, color = Rek.Text, fontSize = 15.sp, textAlign = TextAlign.Center)
-                Text(size.first.toString() + " × " + size.second,
+                Text(if (ratio < 1f) "9:16 / " + size.first + " × " + size.second else size.first.toString() + " × " + size.second,
                     color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
@@ -610,16 +593,15 @@ private fun LiveCanvasPreview(size: Pair<Int,Int>, t: (String,String) -> String,
 
 @Composable
 private fun LiveWorkspaceMenu(t: (String,String) -> String, live: Boolean, importing: Boolean, onPage: (String) -> Unit, offline: Boolean = false) {
-    val items = if (live) listOf("capture" to t("Enquadramento","Screen framing"),"scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Mixer","Mixer"),
+    val items = if (live) listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Mixer","Mixer"),
         "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
-        else listOf("capture" to t("Enquadramento","Screen framing"),"scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
+        else listOf("scenes" to t("Editar cenas","Edit scenes"), "audio" to t("Áudio","Audio"),
             "format" to t("Formato","Format"), "destination" to t("Destino","Destination"), "chat" to "Chat", "companion" to "Companion", "files" to t("Arquivos","Files"))
     val available=items.filterNot { offline && it.first in setOf("destination","companion","chat") }.let { list ->
-        if(offline) list.sortedBy { when(it.first){"capture"->0;"audio"->1;"scenes"->2;else->3} } else list
+        if(offline) list.sortedBy { if(it.first=="audio") 0 else if(it.first=="scenes") 1 else 2 } else list
     }
     fun description(id:String)=when(id) {
         "scenes"->t("Organizar fontes e camadas","Arrange sources and layers")
-        "capture"->t("Ajustar, preencher, esticar e girar","Fit, fill, stretch and rotate")
         "audio"->t("Microfone, volumes e calls","Microphone, volume and calls")
         "format"->t("Deitado, em pé e qualidade","Landscape, portrait and quality")
         "destination"->t("Conta ou chave RTMP","Account or RTMP key")

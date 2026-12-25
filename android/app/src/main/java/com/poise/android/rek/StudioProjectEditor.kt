@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (String,String) -> String,
     onExit: () -> Unit, onLegacy: () -> Unit, externalLayers: Set<LiveEditorSource> = emptySet(),
-    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {},onChatSetup: ()->Unit = {},initialPanel:String="",onCaptureSetup:()->Unit={}) {
+    sourceImporting: Boolean = false, externalContent: @Composable (LiveEditorSource)->Unit = {},onChatSetup: ()->Unit = {},initialPanel:String="") {
     val context = LocalContext.current
     val initial = remember { runCatching { StudioProjects.load(context) } }
     var scenes by remember { mutableStateOf(initial.getOrDefault(emptyList())) }
@@ -286,7 +286,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                 }
                             }
                         }
-                        ActionButton(t("Captura de tela · ajustar enquadramento","Screen capture · adjust framing"),Modifier.fillMaxWidth(),enabled=navigationEnabled){if(persist())onCaptureSetup()}
+                        Text(t("Captura de tela · base fixa","Screen capture · locked base"),color=Rek.Sub,fontSize=13.sp)
                     }
                     "properties" -> if(layer!=null) {
                         TextButton(onClick={panel="layers"}) { Text(t("‹ Camadas","‹ Layers")) }
@@ -355,13 +355,7 @@ internal fun StudioProjectEditor(status: LiveStatus, enabled: Boolean, t: (Strin
                                 "Audio is mixed into the master output. Save and apply the scene to hear it in the recording/broadcast."),
                                 color=Rek.Sub,fontSize=12.sp)
                         }
-                        SectionTitle(t("Tamanho e posição","Size and position"))
-                        StudioRectPanel(layer.rect,editable&&!layer.locked,t){rect->changeLayer{it.copy(rect=rect)}}
-                        if(layer.source in setOf(StudioSource.MEDIA,StudioSource.CAMERA,StudioSource.AVATAR2D,StudioSource.AVATAR3D,StudioSource.WEB,StudioSource.REMOTE)) {
-                            StudioScaleSelector(layer.scaleMode,editable&&!layer.locked,t){mode->changeLayer{it.copy(scaleMode=mode)}}
-                        }
-                        ActionButton(t("Ocupar toda a composição","Use entire canvas"),Modifier.fillMaxWidth(),enabled=editable&&!layer.locked){changeLayer{it.copy(rect=StudioFraming.full)}}
-                        Text(t("Toque para selecionar; arraste ou use dois dedos na prévia. Largura e altura podem ser ajustadas separadamente.","Tap to select; drag or pinch in the preview. Width and height can be adjusted independently."),color=Rek.Sub,fontSize=12.sp)
+                        Text(t("Toque para selecionar; arraste e use dois dedos para redimensionar na prévia.","Tap to select; drag and pinch to resize in the preview."),color=Rek.Sub,fontSize=12.sp)
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             ActionButton("↑",Modifier.weight(1f),enabled=editable&&!layer.locked) { changeScene(sceneId){it.move(layer.id,1)} }
                             ActionButton("↓",Modifier.weight(1f),enabled=editable&&!layer.locked) { changeScene(sceneId){it.move(layer.id,-1)} }

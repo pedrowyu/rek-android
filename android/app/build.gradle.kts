@@ -117,6 +117,7 @@ android {
             all {
                 it.systemProperty("rek.screens", System.getProperty("rek.screens") ?: "false")
                 it.systemProperty("roborazzi.test.record", "true")
+                it.systemProperty("robolectric.dependency.repo.url","https://repo.maven.apache.org/maven2")
             }
         }
     }

@@ -275,10 +275,6 @@ class MicService : Service() {
         if (intent?.action == PAUSE) { togglePause(); refreshNotification(state.value, force = true); return START_NOT_STICKY }
         if (intent?.action == MUTE) { toggleMute(); return START_NOT_STICKY }
         if (intent?.action == PANEL) { togglePanel(); return START_NOT_STICKY }
-        if (intent?.action == START && RekLiveService.state.value.busy && worker == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         if (intent?.action != START || worker != null || !running.compareAndSet(false, true)) return START_NOT_STICKY
         @Suppress("DEPRECATION")
         val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("projection", Intent::class.java) else intent.getParcelableExtra<Intent>("projection")
@@ -383,10 +379,12 @@ class MicService : Service() {
         var micStartMs = 0L
         var micPausedMs = 0L
         var reopenAt = -1L
-        val guard = CallGuard()
-        var wasInCall = false
-        // Input device the call app is using; REK's own record prefers the same one during calls.
-        var callDevice: AudioDeviceInfo? = null
+        val guard = MicCoexistenceGuard(allowConcurrent=RekControlAccessibilityService.isEnabled(this))
+        var guardPermits=true
+        var externalMicActive=false
+        var nextGuardPoll=0L
+        var shellProtected=false
+        var shellYields=0
         var lastTick = 0L
         var tickRead = 0L
         var tickNonZero = 0L
@@ -470,8 +468,8 @@ class MicService : Service() {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
                         val gf = if (playbackEnabled) File(dir, "${id}_shell_game.wav").also { WavFiles.placeholder(it) } else null
-                        val micModeCode = when { micPriority == "CALL" -> 3000; micNoFx -> 1000; else -> 0 } // beta17: no dual mic
-                        val result = try { sh.start(MicCapture.sourceId(preferredSource) + micModeCode, rate, mf != null, cf != null) }
+                        val micModeCode = if(micPriority=="CALL")4000 else 0 // unpinned voice-chat-safe path
+                        val result = try { sh.start(safeCaptureSource(MicCapture.sourceId(preferredSource)) + micModeCode, rate, mf != null, cf != null) }
                             catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName + ": " + (e.message ?: "").replace(';', ',').replace('=', ':') }
                         diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
                         val r = kv(result)
@@ -512,7 +510,7 @@ class MicService : Service() {
                                 var wasPinned = false; var switches = 0
                                 fun process(srcIn: FloatArray, usePinned: Boolean, n: Int = fs) {
                                     if (usePinned != wasPinned) { switches++; wasPinned = usePinned }
-                                    voiceTrackLabel = if (usePinned) "call(pinned)" else "solo"
+                                    voiceTrackLabel = if (usePinned) "call(compatible)" else "solo"
                                     // Beta10: +8 dB headroom only on pinned track in call.
                                     val inCall = am.mode == AudioManager.MODE_IN_COMMUNICATION || am.mode == AudioManager.MODE_IN_CALL
                                     gainProc.maxDb = liveGain + if (usePinned && inCall) 8f else 0f
@@ -556,7 +554,7 @@ class MicService : Service() {
                                         val solo = soloQ.removeFirst()
                                         val pin = if (pinQ.isNotEmpty()) pinQ.removeFirst() else null
                                         val usePin = when {
-                                            micPriority == "CALL" -> true // stream0 itself is pinned
+                                            micPriority == "CALL" -> true // call-compatible gain; no forced input route
                                             dual && inCall && pin != null -> true
                                             else -> false
                                         }
@@ -632,25 +630,30 @@ class MicService : Service() {
             } else if (micEnabled) {
                 val m = MicCapture(rate, frameSize, echoReduce, micNoFx)
                 mic = m
-                var opened = false
-                while (!opened) {
-                    try { m.open(recovery.source, if (micPriority == "CALL") builtinMic(getSystemService(AudioManager::class.java)) else null); opened = true }
-                    catch (e: Exception) {
+                val snapshot=externalMicrophones(manager,setOfNotNull(playback?.sessionId))
+                guardPermits=guard.mayCapture(SystemClock.elapsedRealtime(),snapshot.others,snapshot.inCall)
+                externalMicActive=snapshot.active
+                var opened=false
+                if(guardPermits) while(!opened) {
+                    try { m.open(safeCaptureName(recovery.source)); opened=true }
+                    catch(e:Exception) {
                         diagnostic.note("open ${recovery.source} failed: ${e.javaClass.simpleName}")
-                        if (recovery.onFailure("open failed") == null) break
+                        if(recovery.onFailure("open failed")==null)break
                     }
                 }
-                if (opened) {
-                    micStartMs = SystemClock.elapsedRealtime()
-                    micOffset = screen?.let { ((SystemClock.elapsedRealtimeNanos() - it.startedNs) / 1000L).coerceAtLeast(0L) } ?: 0
-                    val rf = File(dir, "${id}_original.wav"); raw = rf; rawWriter = WavWriter(rf, rate)
-                    val tf = File(dir, "${id}_treated.wav"); treated = tf; treatedWriter = WavWriter(tf, rate)
-                    aligner = TimelineAligner(rate)
-                    if (micStatus == "Starting") micStatus = "Capturing"
+                // Keep a silent, aligned voice track even if the game already owns the microphone.
+                if(opened||!guardPermits) {
+                    micStartMs=SystemClock.elapsedRealtime()
+                    micOffset=screen?.let { ((SystemClock.elapsedRealtimeNanos()-it.startedNs)/1000L).coerceAtLeast(0L) }?:0
+                    val rf=File(dir,"${id}_original.wav");raw=rf;rawWriter=WavWriter(rf,rate)
+                    val tf=File(dir,"${id}_treated.wav");treated=tf;treatedWriter=WavWriter(tf,rate)
+                    aligner=TimelineAligner(rate)
+                    if(!guardPermits){reopenAt=micStartMs;micStatus="Voice chat priority: microphone released"}
+                    else if(micStatus=="Starting")micStatus="Capturing"
                 } else {
-                    m.shutdown(); mic = null
-                    micStatus = "Unavailable: microphone could not be opened"
-                    if (screen == null) throw IllegalStateException(micStatus)
+                    m.shutdown();mic=null
+                    micStatus="Unavailable: microphone could not be opened"
+                    if(screen==null)throw IllegalStateException(micStatus)
                 }
             }
             val started = SystemClock.elapsedRealtime()
@@ -732,9 +735,26 @@ class MicService : Service() {
                 }
                 val m = mic
                 if (m != null) {
-                    // Reopen after a failure or silencing, with backoff; the gap is padded below.
-                    if (m.record == null && reopenAt in 0..now) {
-                        reopenAt = try { m.open(recovery.source); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
+                    // Inspect ALL physical microphone sessions, including games that stay in MODE_NORMAL.
+                    if(now>=nextGuardPoll) {
+                        nextGuardPoll=now+100
+                        val snapshot=externalMicrophones(manager,setOfNotNull(m.record?.audioSessionId,playback?.sessionId))
+                        externalMicActive=snapshot.active
+                        recovery.setCall(snapshot.inCall||snapshot.active)
+                        if(externalMicActive&&m.silenced()==true)guard.blockUntilIdle()
+                        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
+                        if(!allowed) {
+                            if(m.record!=null) {
+                                m.close();pos=0;input=-120f;output=-120f;appVoicePeakDb=-120f
+                                diagnostic.note("Voice chat priority: app microphone released")
+                            }
+                            reopenAt=now
+                            micStatus="Voice chat priority: microphone released"
+                        } else if(!guardPermits) {reopenAt=now;micStatus="Reconnecting"}
+                        guardPermits=allowed
+                    }
+                    if (guardPermits && m.record == null && reopenAt in 0..now) {
+                        reopenAt = try { m.open(safeCaptureName(recovery.source)); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
                         catch (e: Exception) {
                             diagnostic.note("reopen ${recovery.source} failed: ${e.javaClass.simpleName}")
                             if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
@@ -752,7 +772,8 @@ class MicService : Service() {
                         else if (n < 0 || now - lastRead > 3000) {
                             val reason = if (n < 0) "read error $n" else "no frames for 3 s"
                             m.close(); pos = 0
-                            reopenAt = if (recovery.onFailure(reason) == null) { micStatus = "Unavailable: $reason"; -1L } else now + recovery.backoffMs()
+                            if(externalMicActive){guard.blockUntilIdle();guardPermits=false;reopenAt=now;micStatus="Voice chat priority: microphone released"}
+                            else reopenAt = if (recovery.onFailure(reason) == null) { micStatus = "Unavailable: $reason"; -1L } else now + recovery.backoffMs()
                             if (reopenAt >= 0) micStatus = "Reconnecting ($reason)"
                         } else Thread.sleep(3)
                         if (pos == frame.size) {
@@ -820,28 +841,7 @@ treatedWriter?.write(processed)
                     val config = mic?.configuration()
                     silenced = mic?.silenced()
                     val inCall = manager.mode == AudioManager.MODE_IN_COMMUNICATION || manager.mode == AudioManager.MODE_IN_CALL
-                    // Call guard: let Discord/WhatsApp open the microphone first and never keep it silenced.
-                    if (m != null) {
-                        val ours = setOfNotNull(m.record?.audioSessionId, playback?.sessionId)
-                        val configs = runCatching { manager.activeRecordingConfigurations }.getOrDefault(emptyList())
-                            .filter { it.clientAudioSessionId !in ours && it.clientAudioSource in CallGuard.USER_SOURCES }
-                        val others = configs.associate { it.clientAudioSessionId to it.isClientSilenced }
-                        callDevice = if (!inCall) null else configs.firstOrNull { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION }?.audioDevice
-                            ?: configs.firstOrNull()?.audioDevice ?: communicationInput(manager)
-                        val callChanged = recovery.setCall(inCall)
-                        val release = guard.evaluate(now, others, m.record != null, inCall && !wasInCall)
-                        if (release != null) {
-                            val why = if (others.values.any { it == true }) "call app silenced" else "call app opened mic"
-                            diagnostic.note("guard: $why; REK mic released" + if (release == Long.MAX_VALUE) " until call ends" else " for ${release - now} ms")
-                            m.close(); pos = 0; reopenAt = release
-                            micStatus = if (release == Long.MAX_VALUE) "Off for this call (protecting call mic)" else "Waiting for call app"
-                        } else if (m.record == null && guard.mayRelease(others)) { reopenAt = now; micStatus = "Reconnecting" }
-                        else if (m.record != null && callChanged) {
-                            diagnostic.note("reopen on ${recovery.source} (call=$inCall, call app device ${callDevice?.type ?: "?"})")
-                            m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to ${recovery.source}"
-                        }
-                    }
-                    wasInCall = inCall
+                    // The capture loop protects games even outside MODE_IN_COMMUNICATION.
                     // "Dead" audio: Android reports silencing inconsistently, so exact-zero frames or
                     // fewer than half the expected samples during a call count as silenced too.
                     val tickMs = (now - lastTick).coerceAtLeast(1)
@@ -851,7 +851,7 @@ treatedWriter?.write(processed)
                     if (key != segKey) { flushSegment(now); segKey = key; segStart = now; segRead = 0; segNonZero = 0; segSilenced = 0; segTicks = 0 }
                     segRead += tickRead; segNonZero += tickNonZero; segTicks++; if (dead) segSilenced++
                     tickRead = 0; tickNonZero = 0; lastTick = now
-                    if (m != null && m.record != null && !paused && !muteWanted.get()) {
+                    if (m != null && m.record != null && guardPermits && !externalMicActive && !paused && !muteWanted.get()) {
                         recovery.onSilenced(dead, now, inCall)?.let { next ->
                             diagnostic.note("audio dead during call; trying $next")
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
@@ -859,12 +859,18 @@ treatedWriter?.write(processed)
                     }
                     shell?.let { sh ->
                         val st = kv(runCatching { sh.status() }.getOrDefault(""))
+                        shellProtected=st["micProtected"]=="true"
+                        shellYields=st["micYields"]?.toIntOrNull()?:0
                         shellMicDb = st["micDb"]?.toFloatOrNull() ?: -120f
                         shellCallDb = if (shellCallFile != null) st["callDb"]?.toFloatOrNull() else null
                         shellGameDb = if (shellGameFile != null) st["gameDb"]?.toFloatOrNull() else null
                     }
                     val route = config?.audioDevice ?: m?.record?.routedDevice
-                    val status = if (silenced == true) "Silenced by Android" else micStatus
+                    val status = when {
+                        shellProtected||!guardPermits -> "Voice chat priority: microphone released"
+                        silenced==true -> "Silenced by Android"
+                        else -> micStatus
+                    }
                     if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
                     val levelsNow = _mixerLevels.value
                     val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellOutDb else output, route = route?.productName?.toString() ?: "-",
@@ -876,7 +882,7 @@ treatedWriter?.write(processed)
                         screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: if (shellMicFile != null) "SHIZUKU" else "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
                         micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
-                        guardYields = guard.yields + guard.steals, callBlocked = guard.blocked, shizuku = shellLabel,
+                        guardYields = guard.yields + shellYields, callBlocked = !guardPermits||shellProtected, shizuku = shellLabel,
                         hasPlayback = playback != null || shellCallFile != null,
                         voicePeakDb = levelsNow.voicePeakDb,
                         playbackPeakDb = levelsNow.gamePeakDb,
@@ -1066,7 +1072,7 @@ treatedWriter?.write(processed)
                     duckDb = duckDb, autoBalance = autoBalance, gainDb = gain, agc = agc, gateMode = gateMode,
                     exact = true))
             }
-            diagnostic.note("Call guard: ${guard.yields} yields, ${guard.steals} silenced-call releases, blocked=${guard.blocked}")
+            diagnostic.note("Voice chat guard: app yields=${guard.yields}, shell yields=$shellYields, blocked=${guard.blocked||shellProtected}")
             recovery.proven?.let { getSharedPreferences("rek_runtime", MODE_PRIVATE).edit().putString("callSource", it).apply() }
             diagnostic.note("Source that worked in this call: ${recovery.proven ?: "none"}")
             recovery.log.forEach { diagnostic.note(it) }

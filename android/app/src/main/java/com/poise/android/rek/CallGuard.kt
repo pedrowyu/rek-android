@@ -51,3 +51,39 @@ class CallGuard(private val graceMs: Long = 2500, private val stealBackoffMs: Lo
         return false
     }
 }
+
+/** Game voice chat takes precedence over recording. Normal apps do not retry
+ * while another physical microphone is active. A privileged/accessible capture
+ * may share after a short grace period, but stops retrying after any conflict.
+ * Only anonymous session IDs and silenced flags are examined, never app names.
+ */
+internal class MicCoexistenceGuard(private val allowConcurrent:Boolean,private val graceMs:Long=1200L) {
+    private var known=emptySet<Int>()
+    private var wasInCall=false
+    private var resumeAt=0L
+    var blocked=false
+        private set
+    var yields=0
+        private set
+    fun blockUntilIdle(){
+        if(!blocked)yields++
+        blocked=true
+    }
+    fun mayCapture(now:Long,others:Map<Int,Boolean>?,inCall:Boolean):Boolean {
+        val sessions=others?.keys.orEmpty()
+        val active=sessions.isNotEmpty()||inCall
+        val fresh=sessions.any{it !in known}||(inCall&&!wasInCall)
+        if(others!=null)known=sessions
+        wasInCall=inCall
+        if((!allowConcurrent&&active)||others?.values?.any{it}==true||(inCall&&sessions.isEmpty()))blockUntilIdle()
+        if(blocked){
+            if(active||others==null)return false
+            blocked=false
+            resumeAt=now+graceMs
+        }else if(fresh){
+            yields++
+            resumeAt=now+graceMs
+        }
+        return now>=resumeAt
+    }
+}

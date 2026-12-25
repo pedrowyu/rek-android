@@ -200,11 +200,7 @@ internal enum class LiveTransition {
 /** Two persistent textures, interpolated on the GL thread. Android bitmaps use
  * premultiplied alpha. Blend each full composition (gameplay + artwork), then
  * interpolate between them. No repeated bitmap allocations during an animation. */
-internal class LiveSceneFilter(
-    private val captureLayout:()->StudioCaptureLayout={StudioCaptureLayout()},
-    private val captureContentSize:()->Pair<Int,Int>={0 to 0},
-    private val letterboxedInput:Boolean=false
-) : BaseFilterRender() {
+internal class LiveSceneFilter : BaseFilterRender() {
     private data class Change(val bitmap: Bitmap, val transition: LiveTransition, val duration: Int,
         val stinger: LiveStingerClip?,val applied: () -> Unit)
     private var pending: Change? = null
@@ -228,10 +224,6 @@ internal class LiveSceneFilter(
     private var next = -1
     private var progressUniform = -1
     private var modeUniform = -1
-    private var captureInputUniform=-1
-    private var captureTargetUniform=-1
-    private var captureCropUniform=-1
-    private var captureRotationUniform=-1
 
     init {
         val vertices = floatArrayOf(-1f,-1f,0f,0f, 1f,-1f,1f,0f, -1f,1f,0f,1f, 1f,1f,1f,1f)
@@ -265,27 +257,13 @@ internal class LiveSceneFilter(
             uniform sampler2D uStinger;
             uniform float uProgress;
             uniform int uMode;
-            uniform vec4 uCaptureInput;
-            uniform vec4 uCaptureTarget;
-            uniform vec4 uCaptureCrop;
-            uniform int uCaptureRotation;
             varying vec2 vUv;
             vec3 composite(vec4 overlay, vec3 video) {
                 return overlay.rgb + video * (1.0 - overlay.a);
             }
             void main() {
+                vec3 video = texture2D(uBase, vUv).rgb;
                 vec2 artUv = vec2(vUv.x, 1.0 - vUv.y);
-                // Coordinates are top-left normalized; only the base screen is transformed.
-                vec2 q = (artUv - uCaptureTarget.xy) / uCaptureTarget.zw;
-                vec3 video = vec3(0.0);
-                if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0) {
-                    q = uCaptureCrop.xy + q * uCaptureCrop.zw;
-                    if (uCaptureRotation == 90) q = vec2(q.y, 1.0-q.x);
-                    else if (uCaptureRotation == 180) q = vec2(1.0-q.x,1.0-q.y);
-                    else if (uCaptureRotation == 270) q = vec2(1.0-q.y,q.x);
-                    q = uCaptureInput.xy + q * uCaptureInput.zw;
-                    video = texture2D(uBase, vec2(q.x,1.0-q.y)).rgb;
-                }
                 vec3 a = composite(texture2D(uOld, artUv), video);
                 vec3 b = composite(texture2D(uNew, artUv), video);
                 float p = clamp(uProgress, 0.0, 1.0);
@@ -306,10 +284,6 @@ internal class LiveSceneFilter(
         next = GLES20.glGetUniformLocation(program, "uNew")
         progressUniform = GLES20.glGetUniformLocation(program, "uProgress")
         modeUniform = GLES20.glGetUniformLocation(program, "uMode")
-        captureInputUniform=GLES20.glGetUniformLocation(program,"uCaptureInput")
-        captureTargetUniform=GLES20.glGetUniformLocation(program,"uCaptureTarget")
-        captureCropUniform=GLES20.glGetUniformLocation(program,"uCaptureCrop")
-        captureRotationUniform=GLES20.glGetUniformLocation(program,"uCaptureRotation")
         stingerUniform = GLES20.glGetUniformLocation(program,"uStinger")
         GLES20.glGenTextures(textures.size, textures, 0)
         val blank = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
@@ -372,13 +346,6 @@ internal class LiveSceneFilter(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,textures[2])
         GLES20.glUniform1f(progressUniform, progress)
         GLES20.glUniform1i(modeUniform, if (progress >= 1f) 0 else mode.ordinal)
-        val content=captureContentSize()
-        val plan=StudioFraming.capturePlan(getWidth(),getHeight(),content.first,content.second,captureLayout(),letterboxedInput)
-        fun rectUniform(location:Int,r:StudioRect){GLES20.glUniform4f(location,r.x,r.y,r.w,r.h)}
-        rectUniform(captureInputUniform,plan.input)
-        rectUniform(captureTargetUniform,plan.target)
-        rectUniform(captureCropUniform,plan.crop)
-        GLES20.glUniform1i(captureRotationUniform,plan.rotation)
         if (progress >= 1f) {
             activeStinger?.close(); activeStinger = null
             afterDraw = applied

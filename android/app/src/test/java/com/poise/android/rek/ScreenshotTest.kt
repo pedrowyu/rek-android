@@ -7,6 +7,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -48,7 +50,7 @@ class ScreenshotTest {
     }
 
     @Test fun f_gallery() {
-        open("Galeria")
+        compose.onNode(hasText("Galeria") and hasAnyAncestor(isSelectable())).performClick()
         shot("06_gallery")
     }
 
@@ -58,14 +60,17 @@ class ScreenshotTest {
     }
 
     @Test fun e_diagnostics() {
-        open("Opções")
+        open("Ajustes")
         compose.onAllNodesWithText("Diagnóstico", substring = true).onFirst().performScrollTo().performClick()
         shot("05_diagnostics")
     }
 
-    @Test fun h_studio() {
-        open("Live")
-        shot("08_studio")
+    @Test fun h_recordingOnlyNavigation() {
+        compose.onNodeWithText("Live").assertDoesNotExist()
+        compose.onNodeWithText("Studio").assertDoesNotExist()
+        open("Gravação")
+        compose.onNodeWithText("Studio").assertDoesNotExist()
+        shot("08_recording")
     }
 
     @Test fun c_recording() {

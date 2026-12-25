@@ -115,3 +115,26 @@ class MicCapture(private val rate: Int, private val frameSize: Int, private val 
 
     fun shutdown() { close(); callbacks.shutdown() }
 }
+
+/** Avoid privacy-sensitive sources and device pinning when another app may need
+ * the same microphone. This does not alter any other app's audio routing. */
+internal fun safeCaptureSource(source:Int):Int=when(source){
+    MediaRecorder.AudioSource.CAMCORDER,MediaRecorder.AudioSource.VOICE_COMMUNICATION->MediaRecorder.AudioSource.MIC
+    else->source
+}
+internal fun safeCaptureName(source:String):String=when(source){
+    "CAMCORDER","VOICE_COMMUNICATION"->"MIC"
+    else->source
+}
+internal data class ExternalMicrophones(val others:Map<Int,Boolean>?,val inCall:Boolean){
+    val active get()=inCall||others?.isNotEmpty()==true
+}
+internal fun externalMicrophones(manager:AudioManager,own:Set<Int>):ExternalMicrophones {
+    val mode=runCatching{manager.mode}.getOrDefault(AudioManager.MODE_NORMAL)
+    val inCall=mode==AudioManager.MODE_IN_COMMUNICATION||mode==AudioManager.MODE_IN_CALL
+    val others=runCatching{
+        manager.activeRecordingConfigurations.filter{it.clientAudioSessionId !in own && it.clientAudioSource in CallGuard.USER_SOURCES}
+            .groupBy{it.clientAudioSessionId}.mapValues{(_,items)->items.any{it.isClientSilenced}}
+    }.getOrNull()
+    return ExternalMicrophones(others,inCall)
+}

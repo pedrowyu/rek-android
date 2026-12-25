@@ -26,9 +26,18 @@ jobs:
           fi
           test -x "$sdkmanager_bin"
           "$sdkmanager_bin" "platforms;android-34" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
-      - name: Build and unit test
+      - name: Build APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug testDebugUnitTest
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rek-alpha-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest
       - name: Render screens for design review
         working-directory: android
         continue-on-error: true
@@ -39,10 +48,4 @@ jobs:
           name: rek-screens
           path: android/app/build/outputs/roborazzi/*.png
           if-no-files-found: warn
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rek-alpha-debug
-          path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
           retention-days: 7
