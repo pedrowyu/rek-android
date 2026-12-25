@@ -11,6 +11,15 @@ class RecordingAudioModeTest {
             assertEquals(device,RecordingAudioMode.device(mode))
         }
     }
+    @Test fun silentRecordingDoesNotRequireAudioOrShell() {
+        assertTrue(RecordingAudioMode.valid("none",true))
+        assertFalse(RecordingAudioMode.valid("none",false))
+        assertFalse(RecordingAudioMode.needsAudioPermission("none"))
+        assertFalse(RecordingAudioMode.useShell("none",true,true))
+        assertFalse(RecordingAudioMode.useShell("mic",true,true))
+        assertTrue(RecordingAudioMode.useShell("mix",true,true))
+        assertTrue(RecordingAudioMode.needsAudioPermission("device"))
+    }
     @Test fun disablingMicrophoneNeverReenablesIt() {
         assertEquals("device",RecordingAudioMode.from(false,true))
         assertEquals("none",RecordingAudioMode.from(false,false))

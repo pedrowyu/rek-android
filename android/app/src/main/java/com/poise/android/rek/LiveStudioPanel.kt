@@ -90,8 +90,11 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var model by activeDraft.model
     val shellStatus by ShizukuBridge.status.collectAsState()
     var shellRequested by activeDraft.shellRequested
-    val shellSelected = shellRequested && RecordingAudioMode.device(audio) && Build.VERSION.SDK_INT >= 34
-    val shellReady = !shellSelected || shellStatus == ShizukuBridge.Status.READY
+    val shellSelected = RecordingAudioMode.useShell(audio,shellRequested,Build.VERSION.SDK_INT>=34)
+    var skipShellForSession by remember { mutableStateOf(false) }
+    val sessionShell= shellSelected && !skipShellForSession
+    val shellReady = !sessionShell || shellStatus == ShizukuBridge.Status.READY
+    val audioReady = RecordingAudioMode.valid(audio,offline)
     var resolution by activeDraft.resolution
     var bitrate by activeDraft.bitrate
     var format by activeDraft.format
@@ -109,8 +112,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
     var remoteControls by activeDraft.remoteControls
     val chatConfig: LiveChatConfig? = if(!offline) chats.config() else null
     val chatReady = offline || !chats.enabled() || chatConfig!=null
-    val remoteReady = (remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
-        (programPeer == null || remotePeers.any { it.id == programPeer })
+    val remoteReady = offline || ((remotePeer == null || remotePeers.any { it.id == remotePeer && it.cameraAllowed }) &&
+        (programPeer == null || remotePeers.any { it.id == programPeer }))
     var cameraEnabled by activeDraft.cameraEnabled
     var cameraConfig by activeDraft.cameraConfig
     var browserEnabled by activeDraft.browserEnabled
@@ -237,6 +240,8 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     "files" -> LiveTracksStatusPanel(state,t)
                     "audio" -> {
                         SectionTitle(if(offline)t("Áudio da gravação","Recording audio") else t("Áudio da transmissão", "Broadcast audio"))
+                        if(state.audio=="none") Text(t("Gravação sem áudio. Nenhum microfone ou áudio interno está sendo capturado.","Silent recording. No microphone or device audio is being captured."),color=Rek.Sub,fontSize=13.sp)
+                        else {
                         if (state.audio != "mic") LiveVolumeModeSelector(state.controlMode, true, t) {
                             activeDraft.controlMode.value = it; RekLiveService.setControlMode(it)
                         }
@@ -269,7 +274,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                         }
                         ActionButton(if (state.muted) t("Ativar áudio", "Unmute audio") else t("Mutar áudio", "Mute audio"),
                             Modifier.fillMaxWidth(), primary = state.muted) { RekLiveService.setMuted(!state.muted) }
-        
+                        }
                     }
                     else -> Text(t("Ajuste o destino e o formato antes de iniciar a próxima live.",
                         "Set the destination and format before starting the next broadcast."), color = Rek.Sub, fontSize = 12.sp)
@@ -284,13 +289,32 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     LiveCanvasPreview(canvasSize, t)
                     Text((if (offline) "MP4" else profile.label) + "  ·  " + resolution + "p  ·  " + bitrate + " Mbps", color = Rek.Sub, fontSize = 13.sp)
                     if(offline) {
-                        Text(when(audio){"mix"->t("Áudio: voz + jogo/call","Audio: voice + game/call");"mic"->t("Áudio: só voz","Audio: voice only");"device"->t("Áudio: só jogo/call","Audio: game/call only");else->t("Áudio desativado","Audio disabled")},color=Rek.Sub,fontSize=13.sp)
-                        if(audio=="none") ActionButton(t("Escolher áudio para gravar","Choose recording audio"),Modifier.fillMaxWidth()){onPage("audio")}
+                        Text(when(audio){"mix"->t("Áudio: voz + jogo/call","Audio: voice + game/call");"mic"->t("Áudio: só voz","Audio: voice only");"device"->t("Áudio: só jogo/call","Audio: game/call only");else->t("Somente vídeo · sem áudio","Video only · no audio")},color=Rek.Sub,fontSize=13.sp)
+                        if(audio=="none") TextButton(onClick={onPage("audio")}) {Text(t("Adicionar áudio","Add audio"))}
                         Text(t("Microfone e mixer usam os ajustes da gravação clássica.","Microphone and mixer use Classic recording settings."),color=Rek.Sub,fontSize=12.sp)
                     }
                     if (!offline && dest == null) Text(t("Configure o destino para liberar a transmissão.","Configure a destination to enable streaming."), color = Rek.Sub, fontSize = 12.sp)
+                    // Never leave a disabled Start button with no explanation.
+                    if(!busy && !recording) {
+                        if(shellSelected && (shellStatus!=ShizukuBridge.Status.READY || (offline&&state.message in setOf("shizuku_capture","shizuku_unavailable")))) {
+                            Text(t("O Shizuku está indisponível ou falhou. Você pode gravar sem ele nesta sessão; a preferência compartilhada será preservada.","Shizuku is unavailable or failed. You can record without it for this session; the shared preference is preserved."),color=Rek.Amber,fontSize=12.sp)
+                            if(shellStatus==ShizukuBridge.Status.NEEDS_PERMISSION) ActionButton(t("Autorizar Shizuku","Authorize Shizuku"),Modifier.fillMaxWidth()){ShizukuBridge.requestPermission()}
+                            if(offline) ActionButton(t("Gravar sem Shizuku desta vez","Record without Shizuku this time"),Modifier.fillMaxWidth(),enabled=audioReady&&browserReady&&avatarReady){skipShellForSession=true;confirm=true}
+                            TextButton(onClick={onPage("audio")}) {Text(t("Revisar áudio e Shizuku","Review audio and Shizuku"))}
+                        }
+                        if(!avatarReady) {
+                            Text(if(avatarImporting)t("Aguarde a importação do avatar.","Wait for avatar import.") else t("O avatar ativado não possui arquivos válidos.","The enabled avatar has no valid assets."),color=Rek.Amber,fontSize=12.sp)
+                            if(!avatarImporting) TextButton(onClick={avatarEnabled=false}){Text(t("Desativar avatar 2D","Disable 2D avatar"))}
+                        }
+                        if(!browserReady) {
+                            Text(t("A fonte Web está sem uma URL válida.","The browser source has no valid URL."),color=Rek.Amber,fontSize=12.sp)
+                            TextButton(onClick={browserEnabled=false}){Text(t("Desativar fonte Web","Disable browser source"))}
+                        }
+                        if(!remoteReady) TextButton(onClick={onPage("companion")}){Text(t("Revisar conexão Companion","Review Companion connection"))}
+                        if(!chatReady) TextButton(onClick={onPage("chat")}){Text(t("Revisar chat","Review chat"))}
+                    }
                     ActionButton(if (pending) t("Aguardando permissão…", "Waiting for permission…") else if (offline) t("Iniciar gravação Studio","Start Studio recording") else t("Iniciar transmissão", "Start broadcast"),
-                        Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && audio != "none" && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { confirm = true }
+                        Modifier.fillMaxWidth(), primary = true, enabled = (offline || dest != null) && audioReady && !busy && !recording && shellReady && browserReady && avatarReady && remoteReady && chatReady) { skipShellForSession=false;confirm = true }
                     LiveWorkspaceMenu(t, false, avatarImporting, onPage, offline)
                 }
                 "destination" -> {
@@ -345,9 +369,9 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 "audio" -> {
                     SectionTitle(t("O que gravar no áudio", "Audio sources"))
                     Text(if(offline)t("Sua seleção também vale na gravação clássica. Voz é seu microfone; jogo é o áudio interno do aparelho.","Your selection also applies to Classic. Voice is your microphone; game is device audio.") else t("Escolha o áudio enviado para a live.","Choose the audio sent to the broadcast."),color=Rek.Sub,fontSize=12.sp)
-                    Segmented(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Voz", "Voice"),
-                        "device" to t("Jogo", "Game")), audio, !busy && !recording) { audio = it }
-                    if (audio == "none") Text(t("O áudio está desativado na gravação clássica. Escolha uma fonte de áudio para iniciar o Studio.","Audio is disabled in Classic. Choose an audio source to start Studio."),color=Rek.Amber,fontSize=12.sp)
+                    SelectBox(listOf("mix" to t("Voz + jogo", "Voice + game"), "mic" to t("Só microfone", "Microphone only"),
+                        "device" to t("Só jogo", "Device audio only")) + if(offline)listOf("none" to t("Somente vídeo (sem áudio)","Video only (no audio)")) else emptyList(), audio, !busy && !recording) { audio = it }
+                    if (audio == "none") Text(t("Somente vídeo: o microfone, o áudio interno e o áudio de mídias não serão gravados.","Video only: microphone, device and media audio will not be recorded."),color=Rek.Sub,fontSize=12.sp)
                     if (audio != "mic" && audio != "none") {
                         Toggle(t("Incluir áudio de calls (Shizuku)", "Include call audio (Shizuku)"),
                             t("Android 14+. Capture só com autorização dos participantes. A separação depende do dispositivo.",
@@ -369,7 +393,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                     Toggle(t("Salvar faixas independentes","Save isolated tracks"),
                         t("WAV de voz, jogo/mídia e call quando disponível. Antes do ganho do mixer, respeita mutes. Só com consentimento.",
                             "Voice, game/media and call WAVs when available. Pre-fader, respects mutes. Consent required."),
-                        isolatedTracks,(offline || localCopy) && !busy && !recording) { isolatedTracks = it }
+                        isolatedTracks,(offline || localCopy) && audio!="none" && !busy && !recording) { isolatedTracks = it }
                     LiveTracksExportPanel(state,!busy && !recording,t)
                 }
                 "scenes", "sources", "layers" -> Unit
@@ -394,13 +418,18 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 Text(when (code) {
                     "saved" -> t("Cópia salva na galeria do REK.", "Copy saved in REK gallery.")
                     "auth" -> t("O servidor recusou a autorização.", "Server authorization failed.")
-                    "connection", "disconnected", "timeout" -> t("Conexão encerrada ou indisponível.", "Connection ended or unavailable.")
-                    "projection" -> t("Captura encerrada pelo Android.", "Capture stopped by Android.")
+                    "connection", "disconnected", "timeout" -> if(offline)t("A captura foi encerrada ou não produziu vídeo a tempo. Tente 720p/30 FPS e confira as permissões.","Capture stopped or did not produce video in time. Try 720p/30 FPS and check permissions.") else t("Conexão encerrada ou indisponível.", "Connection ended or unavailable.")
+                    "projection" -> t("Captura de tela cancelada ou encerrada pelo Android. Autorize novamente.","Screen capture cancelled or stopped by Android. Authorize it again.")
+                    "permission_audio" -> t("Permita áudio/microfone nas configurações do REK, ou selecione Somente vídeo.","Allow audio/microphone in REK settings, or select Video only.")
+                    "permission_camera" -> t("Permita a câmera ou desative as fontes que a utilizam.","Allow camera or disable camera sources.")
+                    "video_setup" -> t("O encoder de vídeo não aceitou o formato. Tente 720p e formato automático.","Video encoder rejected the format. Try 720p and Auto.")
+                    "audio_setup" -> t("Não foi possível preparar o áudio. Verifique a fonte e se outro app está usando o microfone.","Could not prepare audio. Check the source and other apps using the microphone.")
+                    "record_setup" -> t("Não foi possível iniciar o arquivo MP4. Verifique o armazenamento e as permissões de captura.","Could not start the MP4 file. Check storage and capture permissions.")
                     "remote_unavailable" -> t("Câmera remota desconectada. Pareie novamente ou desative a fonte.","Remote camera disconnected. Pair again or disable the source.")
-                    "shizuku_unavailable" -> t("Shizuku indisponível. Ative e autorize antes da live.", "Shizuku unavailable. Start and authorize it before streaming.")
+                    "shizuku_unavailable" -> t("Shizuku indisponível. Ative e autorize ou use a captura normal.", "Shizuku unavailable. Start and authorize it or use normal capture.")
                     "shizuku_capture" -> t("Não foi possível capturar calls neste aparelho. Revise o Shizuku ou use o modo normal.",
                         "Unable to capture calls on this device. Check Shizuku or use normal mode.")
-                    else -> t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
+                    else -> if(offline)t("Não foi possível iniciar a gravação. Revise permissões, áudio e qualidade.","Unable to start recording. Check permissions, audio and quality.") else t("Não foi possível iniciar. Revise a qualidade, permissões e destino.", "Unable to start. Check quality, permissions and destination.")
                 }, color = if (code == "saved") Rek.Green else Rek.Amber, fontSize = 13.sp)
             }
 
@@ -410,12 +439,13 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
         LiveScenePanel(editorStatus, editable || state.phase == "live", t, externalLayers, avatarImporting,
             initialPanel = if (page == "scenes") "" else page, onExit = { onPage("overview") }, externalContent = externalContent, onChatSetup = { onPage("chat") })
     }
-    if (confirm && (offline || dest != null) && audio != "none" && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
-        AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
+    if (confirm && (offline || dest != null) && audioReady && !busy && shellReady && browserReady && avatarReady && remoteReady && chatReady) {
+        AlertDialog(onDismissRequest = { confirm = false;skipShellForSession=false }, title = { Text(if (offline) t("Iniciar gravação Studio?","Start Studio recording?") else t("Iniciar transmissão?", "Start broadcast?")) },
             text = { Text((if (offline) t("Sua tela e áudio serão gravados em MP4 no aparelho, sem conexão RTMP","Your screen and audio will be recorded to local MP4, without RTMP") else t("Sua tela e a fonte de áudio escolhida serão enviadas a ", "Your screen and selected audio will be sent to ") + dest?.host.orEmpty()) +
                 t(". Avise outras pessoas e não exiba dados privados.", ". Tell other people and avoid showing private information.") +
-                (if (shellSelected) t(" A live incluirá áudio de calls; confirme que todos os participantes autorizaram.",
-                    " The broadcast includes call audio; confirm that all participants have consented.") else "") +
+                (if (sessionShell) t(" A captura incluirá áudio de calls; confirme que todos os participantes autorizaram.",
+                    " Capture includes call audio; confirm that all participants have consented.") else if(skipShellForSession)t(" Nesta sessão o Shizuku ficará desligado; suas preferências não serão alteradas."," Shizuku is disabled for this session only; your preferences will not change.") else "") +
+                (if(audio=="none")t(" O MP4 terá somente vídeo, sem faixa de áudio."," The MP4 will be video only, with no audio track.") else "") +
                 (if (avatarEnabled) t(" O avatar também fará parte do vídeo.",
                     " The avatar will also appear in the video.") else "") +
                 (if (avatarEnabled && avatarConfig.tracking) t(" A câmera frontal será usada para rastreamento local; apenas o avatar será composto.",
@@ -445,9 +475,10 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 (if (offline || dest?.secure == true) "" else t(" A conexão não é criptografada.", " The connection is unencrypted."))) },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val request = LiveRequest(if (offline) "" else endpoint, if (offline) "" else key, audio, resolution, bitrate, offline || localCopy, model, shellSelected, browserConfig,
+                val request = LiveRequest(if (offline) "" else endpoint, if (offline) "" else key, audio, resolution, bitrate, offline || localCopy, model, sessionShell, browserConfig,
                     cameraConfig.takeIf { cameraEnabled && !(avatarEnabled && avatarConfig.tracking) && Build.VERSION.SDK_INT >= 30 },
-                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer,remotePlacement.sanitized(),programPeer,chatConfig,remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks,format,offline,track3D)
+                    avatarConfig.sanitized().takeIf { avatarEnabled },remotePeer.takeUnless{offline},remotePlacement.sanitized(),programPeer.takeUnless{offline},chatConfig,!offline&&remoteControls && programPeer != null,(offline || localCopy) && isolatedTracks&&audio!="none",format,offline,track3D)
+                skipShellForSession=false
                 key = ""
                 browserUrl = ""
                 browserEnabled = false
@@ -457,7 +488,7 @@ internal fun LiveStudioPanel(recording: Boolean, pending: Boolean, initialModel:
                 remoteControls = false
                 onStart(request)
             }) { Text(t("Continuar", "Continue")) } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(t("Cancelar", "Cancel")) } })
+            dismissButton = { TextButton(onClick = { confirm = false;skipShellForSession=false }) { Text(t("Cancelar", "Cancel")) } })
     }
 }
 

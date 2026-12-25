@@ -349,7 +349,11 @@ class RekLiveService : Service() {
             intent.getFloatExtra("browserX", 100f), intent.getFloatExtra("browserY", 0f),
             intent.getFloatExtra("browserSize", 40f), intent.getBooleanExtra("browserGreen", false),
             intent.getFloatExtra("browserOpacity", 100f)) else null
-        val audio = intent.getStringExtra("audio")?.takeIf { it in setOf("mic", "device", "mix") } ?: "mic"
+        val audio = intent.getStringExtra("audio")?.takeIf { RecordingAudioMode.valid(it,offline) }
+        if(audio==null) {
+            finish("invalid")
+            return START_NOT_STICKY
+        }
         avatarEnabled = intent.getBooleanExtra("avatar",false)
         val avatarConfig = LiveAvatarConfig(
             LiveLayerPlacement(x = intent.getFloatExtra("avatarX",0f), y = intent.getFloatExtra("avatarY",100f),
@@ -358,9 +362,9 @@ class RekLiveService : Service() {
             trackingRequested, intent.getFloatExtra("avatarMotionStrength",.7f)).sanitized()
         val model = intent.getStringExtra("model")?.takeIf { it in setOf("Off", "DF3", "GTCRN") } ?: "Off"
         val source = intent.getStringExtra("micSource") ?: "MIC"
-        advanced = intent.getBooleanExtra("shizuku", false) && audio != "mic"
+        advanced = RecordingAudioMode.useShell(audio,intent.getBooleanExtra("shizuku",false),Build.VERSION.SDK_INT>=34)
         val pinnedMic = intent.getStringExtra("micPriority") == "CALL"
-        val controlMode = if (audio == "mic") "MIX" else LiveVolumeControl.mode(intent.getStringExtra("controlMode"))
+        val controlMode = if (!RecordingAudioMode.device(audio)) "MIX" else LiveVolumeControl.mode(intent.getStringExtra("controlMode"))
         val audioManager = getSystemService(AudioManager::class.java)
         val phoneVolume = LivePhoneVolume(audioManager)
         val callGain = intent.getFloatExtra("callMix", .65f).coerceIn(0f, 1.5f)
@@ -373,7 +377,7 @@ class RekLiveService : Service() {
         val gameGain = intent.getFloatExtra("gameMix", .65f).coerceIn(0f, 1.5f)
         val master = intent.getFloatExtra("masterMix", 1f).coerceIn(0f, 1.5f)
         val copy = offline || intent.getBooleanExtra("copy", false)
-        val wantTracks = copy && intent.getBooleanExtra("isolatedTracks",false)
+        val wantTracks = copy && audio!="none" && intent.getBooleanExtra("isolatedTracks",false)
         val localId = System.currentTimeMillis()
         val size = intent.getIntExtra("resolution", 720).takeIf { it in listOf(480, 720, 1080) } ?: 720
         val rate = intent.getIntExtra("bitrate", 4).coerceIn(2, 8)
@@ -382,7 +386,7 @@ class RekLiveService : Service() {
         intent.removeExtra("key")
         intent.removeExtra("endpoint")
         state.value = LiveStatus("starting", host = if (offline) null else dest?.host, audio = audio, gain = master, offline = offline,
-            voiceGain = voiceGain, gameGain = gameGain, aiModel = if (audio == "device") "Off" else model,
+            voiceGain = voiceGain, gameGain = gameGain, aiModel = if (RecordingAudioMode.mic(audio)) model else "Off",
             advanced = advanced, callGain = callGain, controlMode = controlMode,
             browserStatus = if (browserConfig != null) "waiting" else if (widgetUrl.isNotBlank()) "invalid" else "off",
             browserPlacement = browserConfig?.placement ?: LiveLayerPlacement(),
@@ -396,11 +400,12 @@ class RekLiveService : Service() {
             programStatus = if (programRequested) (if (remoteLease != null) "waiting" else "unavailable") else "off",
             programPeerName = remoteLease?.programPeer?.name,
             chatStatus = if (pendingChat != null) "waiting" else "off")
+        var setupStage="setup"
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "REK Live", NotificationManager.IMPORTANCE_LOW))
             val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                (if (audio != "device") ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+                (if (RecordingAudioMode.mic(audio)) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
                 (if (cameraAllowed || avatarCameraAllowed || track3DAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
             startForeground(NOTIFICATION, notification(), type)
             val id = ++generation
@@ -529,12 +534,13 @@ class RekLiveService : Service() {
                         if (copy && !finishing) {
                             val file = File(RecordingTracksStore.dir(this), localId.toString() + "_rek.mp4")
                             localFile = file
-                            generic.startRecord(file.absolutePath, RecordController.Listener { })
+                            generic.startRecord(file.absolutePath, RecordController.Listener { status ->
+                                if(offline&&status==RecordController.Status.RECORDING)checker.onConnectionSuccess()
+                            })
                             state.update { it.copy(localCopy = true) }
                         }
                         handler.post {
                             if (generation == id && !finishing) {
-                                if (offline) checker.onConnectionSuccess()
                                 refresh()
                                 handler.postDelayed({
                                     if (generation == id && state.value.phase == "connecting") finish("timeout")
@@ -563,9 +569,11 @@ class RekLiveService : Service() {
             @Suppress("DEPRECATION")
             val metrics = DisplayMetrics().also { getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
             val (w, h) = VideoResolution.liveDimensions(metrics.widthPixels, metrics.heightPixels, size, format)
+            setupStage="video_setup"
             check(display.prepareVideo(w, h, 30, rate * 1_000_000, 0, metrics.densityDpi))
+            setupStage="audio_setup"
             val ring = LiveVoiceRing()
-            val processor = if (audio == "device") null else LiveVoiceProcessor(this, model, micGain, agc, gate, strength)
+            val processor = if (RecordingAudioMode.mic(audio)) LiveVoiceProcessor(this, model, micGain, agc, gate, strength) else null
             if (audio == "mix") {
                 val preferred = if (pinnedMic) runCatching { audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
                     .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC } }.getOrNull() else null
@@ -575,6 +583,9 @@ class RekLiveService : Service() {
                 voiceInput = input
                 input.start()
             } else directVoice = processor
+            // RootEncoder's DisplayBase supports video-only MP4 when prepareAudio is omitted.
+            // Do not open an audio source or synthesize a microphone permission for silent capture.
+            if(audio!="none") {
             display.setAudioMaxInputSize(if (audio == "mic") checkNotNull(processor).directSamples * 2 else 1920)
             val prepared = if (audio != "mic") display.prepareInternalAudio(128_000, 48000, true)
                 else display.prepareAudio(MicCapture.sourceId(source), 128_000, 48000, false, false, false)
@@ -609,6 +620,8 @@ class RekLiveService : Service() {
                     return pcmBuffer
                 }
             })
+            }
+            setupStage="record_setup"
             installSceneFilter(display.getGlInterface(), w, h)
             state.update { it.copy(phase = "connecting") }
             if (!offline) display.startStream(checkNotNull(dest).publishUrl())
@@ -616,18 +629,19 @@ class RekLiveService : Service() {
                 val dir = RecordingTracksStore.dir(this)
                 val file = File(dir, localId.toString() + "_rek.mp4")
                 localFile = file
-                display.startRecord(file.absolutePath)
+                display.startRecord(file.absolutePath,RecordController.Listener { status ->
+                    if(offline&&status==RecordController.Status.RECORDING)checker.onConnectionSuccess()
+                })
                 state.update { it.copy(localCopy = true) }
             }
-            if (offline) checker.onConnectionSuccess()
             refresh()
             handler.postDelayed({
                 if (generation == id && state.value.phase == "connecting") finish("timeout")
             }, 35_000)
         } catch (_: Exception) {
-            finish("setup")
+            finish(setupStage)
         } catch (_: LinkageError) {
-            finish("setup")
+            finish(setupStage)
         }
         return START_NOT_STICKY
     }
@@ -1214,8 +1228,9 @@ class RekLiveService : Service() {
     }
 
     private fun completeFinish(error: String?, valid: Boolean,tracks: String = "off") {
+        val offline=state.value.offline
         state.value = LiveStatus(if (error == null) "idle" else "error", message = error ?: if (valid) "saved" else null,
-            tracksStatus = tracks)
+            tracksStatus = tracks,offline=offline)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

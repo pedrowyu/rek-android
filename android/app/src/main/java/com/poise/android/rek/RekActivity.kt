@@ -162,16 +162,26 @@ class RekActivity : ComponentActivity() {
             } catch (_: Exception) {
                 StudioChatHandoff.discard(chatToken)
                 CompanionLiveHandoff.discard(companionToken)
-                RekLiveService.state.value = LiveStatus("error", message = "setup")
+                RekLiveService.state.value = LiveStatus("error", message = "setup",offline=request.offline)
             }
         } else {
             CompanionLiveHandoff.discard(companionToken)
-            RekLiveService.state.value = LiveStatus("error", message = "projection")
+            if(request!=null&&!RekLiveService.state.value.busy)RekLiveService.state.value = LiveStatus("error", message = "projection",offline=request.offline)
         }
     }
-    private val livePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants.values.all { it } && pendingLive != null) requestLiveProjection()
-        else { pendingLive = null; discardPendingCompanion(); RekLiveService.state.value = LiveStatus("error", message = "setup") }
+    private val livePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val request=pendingLive
+        if(request!=null) {
+            val audioDenied=RecordingAudioMode.needsAudioPermission(request.audio)&&ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED
+            val cameraDenied=(request.camera!=null||request.avatar?.tracking==true||request.track3D)&&ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED
+            // POST_NOTIFICATIONS is optional for an Android foreground service.
+            if(!audioDenied&&!cameraDenied) requestLiveProjection()
+            else {
+                pendingLive=null
+                discardPendingCompanion()
+                RekLiveService.state.value=LiveStatus("error",message=if(audioDenied)"permission_audio" else "permission_camera",offline=request.offline)
+            }
+        }
     }
     private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { galleryVersion++ }
     private val videoPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { galleryVersion++ }
@@ -1121,14 +1131,14 @@ class RekActivity : ComponentActivity() {
     private fun beginLive(request: LiveRequest) {
         if (MicService.state.value.active || MicService.state.value.finalizing || RekLiveService.state.value.busy || pendingLive != null) return
         if (request.shizuku && (Build.VERSION.SDK_INT < 34 || ShizukuBridge.refresh() != ShizukuBridge.Status.READY)) {
-            RekLiveService.state.value = LiveStatus("error", message = "shizuku_unavailable")
+            RekLiveService.state.value = LiveStatus("error", message = "shizuku_unavailable",offline=request.offline)
             return
         }
         discardPendingCompanion()
         if (request.remotePeer != null || request.programPeer != null) {
             val lease = companionWorkspace.detachHostForLive(request.remotePeer,request.programPeer)
             if (lease == null) {
-                RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable")
+                RekLiveService.state.value = LiveStatus("error", message = "remote_unavailable",offline=request.offline)
                 return
             }
             lease.remoteControls = request.remoteControls
@@ -1140,7 +1150,7 @@ class RekActivity : ComponentActivity() {
             if ((request.camera != null || request.avatar?.tracking == true || request.track3D) &&
                 ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.CAMERA)
-            if (ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            if (RecordingAudioMode.needsAudioPermission(request.audio)&&ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@RekActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -1149,13 +1159,13 @@ class RekActivity : ComponentActivity() {
     }
 
     private fun requestLiveProjection() {
-        if (pendingLive == null) return
+        val request=pendingLive?:return
         try {
             liveProjection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
         } catch (_: Exception) {
             pendingLive = null
             discardPendingCompanion()
-            RekLiveService.state.value = LiveStatus("error", message = "setup")
+            RekLiveService.state.value = LiveStatus("error", message = "projection",offline=request.offline)
         }
     }
 

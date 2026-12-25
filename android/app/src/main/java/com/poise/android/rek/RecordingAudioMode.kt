@@ -10,4 +10,7 @@ internal object RecordingAudioMode {
     }
     fun mic(mode:String)=mode=="mix"||mode=="mic"
     fun device(mode:String)=mode=="mix"||mode=="device"
+    fun valid(mode:String,offline:Boolean)=mic(mode)||device(mode)||(offline&&mode=="none")
+    fun needsAudioPermission(mode:String)=mic(mode)||device(mode)
+    fun useShell(mode:String,requested:Boolean,supported:Boolean)=requested&&supported&&device(mode)
 }
