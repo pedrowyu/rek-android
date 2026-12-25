@@ -20,19 +20,26 @@ object ShizukuBridge {
     val status = MutableStateFlow(Status.NOT_RUNNING)
     @Volatile var shell: IRekShell? = null
         private set
-    private var latch = CountDownLatch(1)
+    @Volatile private var latch = CountDownLatch(1)
+    @Volatile var connectionDetail = "not requested"
+        private set
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName("com.rek.android", RekShellService::class.java.name))
-            .daemon(false).processNameSuffix("rekshell").debuggable(false).version(47).tag("rek-shell")
+            .daemon(false).processNameSuffix("rekshell").debuggable(false).version(49).tag("rek-shell")
     }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            shell = if (binder != null && binder.pingBinder()) IRekShell.Stub.asInterface(binder) else null
+            shell = if (binder != null && runCatching { binder.pingBinder() }.getOrDefault(false)) IRekShell.Stub.asInterface(binder) else null
+            connectionDetail = if (shell != null) "connected" else "callback delivered no live binder"
             latch.countDown()
         }
-        override fun onServiceDisconnected(name: ComponentName?) { shell = null }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            shell = null
+            connectionDetail = "user service disconnected"
+            latch.countDown()
+        }
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { code, result ->
@@ -40,7 +47,12 @@ object ShizukuBridge {
         if (code == REQUEST_CODE && result != PackageManager.PERMISSION_GRANTED) status.value = Status.DENIED
     }
     private val binderListener = Shizuku.OnBinderReceivedListener { refresh() }
-    private val deadListener = Shizuku.OnBinderDeadListener { shell = null; refresh() }
+    private val deadListener = Shizuku.OnBinderDeadListener {
+        shell = null
+        connectionDetail = "Shizuku binder died"
+        latch.countDown()
+        refresh()
+    }
     private var listening = false
 
     fun init() {
@@ -75,19 +87,41 @@ object ShizukuBridge {
 
     /** Must be called on the main thread. */
     fun bind() {
-        if (refresh() != Status.READY || shell != null) return
+        val current = refresh()
+        if (current != Status.READY) {
+            connectionDetail = "bind unavailable: $current"
+            latch.countDown()
+            return
+        }
+        if (shell?.let { runCatching { it.asBinder().pingBinder() }.getOrDefault(false) } == true) {
+            connectionDetail = "connected"
+            return
+        }
+        shell = null
         latch = CountDownLatch(1)
-        runCatching { Shizuku.bindUserService(args, connection) }.onFailure { latch.countDown() }
+        connectionDetail = "binding user service"
+        runCatching { Shizuku.bindUserService(args, connection) }.onFailure {
+            connectionDetail = "bind failed: " + it.javaClass.simpleName
+            latch.countDown()
+        }
     }
 
     /** Waits for [bind] (call from a worker thread). */
     fun await(timeoutMs: Long): IRekShell? {
-        if (shell == null) runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
-        return shell
+        if (shell == null) {
+            val completed = try { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt(); connectionDetail = "bind interrupted"; return null }
+            if (!completed && shell == null) connectionDetail = "user service callback timeout (${timeoutMs}ms)"
+        }
+        val connected = shell?.takeIf { runCatching { it.asBinder().pingBinder() }.getOrDefault(false) }
+        if (shell != null && connected == null) connectionDetail = "user service binder not alive"
+        return connected
     }
 
     fun unbind() {
         runCatching { Shizuku.unbindUserService(args, connection, true) }
         shell = null
+        connectionDetail = "unbound"
+        latch.countDown()
     }
 }

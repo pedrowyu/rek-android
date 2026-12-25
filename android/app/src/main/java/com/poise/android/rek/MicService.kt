@@ -309,7 +309,7 @@ class MicService : Service() {
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
-        shizukuNote = "Shizuku: wanted=${intent.getBooleanExtra("shizukuWanted", false)}, status=${intent.getStringExtra("shizukuStatus") ?: "?"}, used=$useShizuku"
+        shizukuNote = "Shizuku: wanted=${intent.getBooleanExtra("shizukuWanted", false)}, status=${intent.getStringExtra("shizukuStatus") ?: "?"}, connectionRequested=$useShizuku"
         if (useShizuku) ShizukuBridge.bind()
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
         panelOpen = false; floatingHiddenWanted = intent.getBooleanExtra("floatingHidden", false)
@@ -439,6 +439,7 @@ class MicService : Service() {
         fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note(shizukuNote)
+        diagnostic.note("App version: " + runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty())
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
         try {
@@ -459,11 +460,21 @@ class MicService : Service() {
                 val mp = getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)
                 projection = mp
                 mp.registerCallback(object : MediaProjection.Callback() { override fun onStop() { running.set(false) } }, main)
+                // Bind before starting the video so a slow shell process does not create
+                // a silent opening in the recording. READY means permission, not a live service.
+                val sh = if (useShizuku) ShizukuBridge.await(12000) else null
+                if (useShizuku) {
+                    diagnostic.note("Shizuku connection: ${ShizukuBridge.connectionDetail}; uid=${ShizukuBridge.uid()}; connected=${sh != null}")
+                    if (sh == null) {
+                        shellLabel = "unavailable"
+                        diagnostic.note("Shizuku: service not connected (status ${ShizukuBridge.status.value}); normal mode")
+                    }
+                }
+                check(running.get()) { "Recording cancelled before capture" }
                 val sc = ScreenCapture(this, mp, File(dir, "${id}_screen.mp4"), settings)
                 screen = sc; sc.start(); setTimelineOrigin(sc.startedNs)
                 if (useShizuku) {
-                    val sh = ShizukuBridge.await(4000)
-                    if (sh == null) { shellLabel = "unavailable"; diagnostic.note("Shizuku: service not connected (status ${ShizukuBridge.status.value}); normal mode") }
+                    if (sh == null) { shellLabel = "unavailable" }
                     else {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
@@ -479,6 +490,7 @@ class MicService : Service() {
                         // Split is only real with both internal streams running; anything
                         // else is the combined channel on stream 1, exactly as before.
                         shellSplit = r["split"] == "1" && shellCallStartNs > 0 && shellGameStartNs > 0
+                        diagnostic.note("Shizuku capture: used=${shellMicStartNs > 0 || shellCallStartNs > 0}; microphone=${shellMicStartNs > 0}; playback=${shellCallStartNs > 0}")
                         if (shellMicStartNs > 0) shellMicFile = mf else mf?.delete()
                         if (shellCallStartNs > 0) shellCallFile = cf else cf?.delete()
                         if (shellSplit) shellGameFile = gf else gf?.delete()
