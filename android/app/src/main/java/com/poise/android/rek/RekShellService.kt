@@ -96,10 +96,12 @@ class RekShellService() : IRekShell.Stub() {
                 val safeSource=safeCaptureSource(realSource)
                 val manager=context.getSystemService(AudioManager::class.java)
                 val factory={micRecord(context,safeSource,rate,pinBuiltin=false)}
+                val alternate=if(safeSource==android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION) android.media.MediaRecorder.AudioSource.MIC else android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION
+                val alternateFactory={micRecord(context,alternate,rate,pinBuiltin=false)}
                 val record=factory()
                 micFx = if (noFx) disableHalEffects(record) else "default"
                 note("mic source=$safeSource mode=$micMode fx=$micFx session=${record.audioSessionId}")
-                mic = ShellStream("mic",record,queues[0],1,rate,manager,factory).also{
+                mic = ShellStream("mic",record,queues[0],1,rate,manager,factory,alternateFactory,::note).also{
                     try{it.start()}catch(t:Throwable){it.stop();throw t}
                 }
             } catch (t: Throwable) { micError = describe(t) }
@@ -183,7 +185,7 @@ class RekShellService() : IRekShell.Stub() {
         mic?.lastDb ?: -120f, call?.lastDb ?: -120f, game?.lastDb ?: -120f,
         mic != null, call != null, game != null, splitInternal, mic?.routedType() ?: -1, micFx,
         micPin?.lastDb ?: -120f, micPin != null, micPin?.routedType() ?: -1, micMode) +
-        ";micProtected=${mic?.protectingCall?:false};micYields=${mic?.guardYields?:0}"
+        ";micProtected=${mic?.protectingCall?:false};micYields=${mic?.guardYields?:0};micPadMs=${mic?.paddedMs()?:0};micSilenced=${mic?.lastSilenced?: "unknown"};micGuardReason=${mic?.guardReason.orEmpty()}"
 
     override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
@@ -419,9 +421,15 @@ internal class ByteQueue : OutputStream() {
 /** Writes one capture to a 16-bit mono PCM stream, padded with silence to stay on the timeline. */
 internal class ShellStream(private val name: String, initialRecord: AudioRecord, private val out: OutputStream,
                            private val channels: Int, private val rate: Int,
-                           private val guardManager:AudioManager?=null,private val reopenMic:(()->AudioRecord)?=null) {
+                           private val guardManager:AudioManager?=null,private val reopenMic:(()->AudioRecord)?=null,
+                           private val alternateMic:(()->AudioRecord)?=null,private val guardNote:((String)->Unit)?=null) {
     @Volatile private var record:AudioRecord?=initialRecord
     private val guard=MicCoexistenceGuard(allowConcurrent=true)
+    private var activeFactory=reopenMic
+    @Volatile var guardReason="ready"
+        private set
+    @Volatile var lastSilenced:Boolean?=null
+        private set
     @Volatile var protectingCall=false
         private set
     @Volatile var guardYields=0
@@ -433,18 +441,28 @@ internal class ShellStream(private val name: String, initialRecord: AudioRecord,
         runCatching{r.release()}
     }
     private fun startInput(){
-        val r=record?:checkNotNull(reopenMic).invoke().also{record=it}
+        val r=record?:checkNotNull(activeFactory).invoke().also{record=it}
         try{r.startRecording();check(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"$name did not start"}}
         catch(t:Throwable){releaseInput();throw t}
     }
     private fun allowMicrophone(now:Long):Boolean {
         val manager=guardManager?:return true
         val snapshot=externalMicrophones(manager,setOfNotNull(record?.audioSessionId))
-        val ownSilenced=runCatching{record?.activeRecordingConfiguration?.isClientSilenced==true}.getOrDefault(false)
-        if(snapshot.active&&ownSilenced)guard.blockUntilIdle()
+        val ownSilenced=runCatching{record?.activeRecordingConfiguration?.isClientSilenced}.getOrNull()
+        lastSilenced=ownSilenced
+        if(snapshot.active&&ownSilenced==true){
+            if(alternateMic!=null&&activeFactory!==alternateMic&&guard.retrySelfSilenced(now,snapshot.others)){
+                activeFactory=alternateMic
+                guardNote?.invoke("REK mic silenced; attempting safe alternate source once")
+            }else guard.blockUntilIdle("REK mic silenced; protecting game input")
+        }
         val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
         protectingCall=!allowed
         guardYields=guard.yields
+        if(guardReason!=guard.reason){
+            guardReason=guard.reason
+            guardNote?.invoke("guard $guardReason, inCall=${snapshot.inCall}, external=${snapshot.others?.size?:-1}, selfSilenced=$ownSilenced")
+        }
         return allowed
     }
     private val running = AtomicBoolean(false)

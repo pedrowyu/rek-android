@@ -57,6 +57,20 @@ class MicCoexistenceGuardTest {
         assertFalse(g.mayCapture(13000,emptyMap(),false))
         assertTrue(g.mayCapture(14000,emptyMap(),false))
     }
+    @Test fun alternateSourceOnlyOnceAndNeverWhenGameSilenced(){
+        val g=MicCoexistenceGuard(true,1000)
+        assertTrue(g.mayCapture(0,emptyMap(),false))
+        assertFalse(g.mayCapture(100,mapOf(12 to false),true))
+        assertTrue(g.mayCapture(1100,mapOf(12 to false),true))
+        assertTrue(g.retrySelfSilenced(1200,mapOf(12 to false)))
+        assertFalse(g.mayCapture(1200,mapOf(12 to false),true))
+        assertTrue(g.mayCapture(2200,mapOf(12 to false),true))
+        assertFalse(g.retrySelfSilenced(2300,mapOf(12 to false)))
+        assertFalse(g.mayCapture(2400,mapOf(12 to true),true))
+        assertFalse(g.retrySelfSilenced(2500,mapOf(12 to false)))
+        assertFalse(MicCoexistenceGuard(true).retrySelfSilenced(0,null))
+        assertFalse(MicCoexistenceGuard(true).retrySelfSilenced(0,mapOf(12 to true)))
+    }
     @Test fun callAlreadyActiveAndHiddenSessionsAreProtected(){
         val g=MicCoexistenceGuard(true,1000)
         assertFalse(g.mayCapture(0,emptyMap(),true))

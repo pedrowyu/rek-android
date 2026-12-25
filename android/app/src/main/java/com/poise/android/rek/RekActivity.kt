@@ -78,6 +78,7 @@ class RekActivity : ComponentActivity() {
     private var resolution by mutableStateOf(1080)
     private var fps by mutableStateOf(30)
     private var bitrate by mutableStateOf(8)
+    private var autoRotate by mutableStateOf(true)
     private var voiceMix by mutableStateOf(1f)
     private var callMix by mutableStateOf(.65f)
     private var gameMix by mutableStateOf(.65f)
@@ -135,6 +136,7 @@ class RekActivity : ComponentActivity() {
         resolution = p.getInt("resolution", 1080).takeIf { it in listOf(480, 720, 1080, 1440) } ?: 1080
         fps = p.getInt("fps", 30).takeIf { it in listOf(24, 30, 60) } ?: 30
         bitrate = p.getInt("bitrate", 8).coerceIn(2, 24)
+        autoRotate = p.getBoolean("autoRotate", true)
         voiceMix = p.getFloat("voiceMix", 1f).coerceIn(0f, 1.5f); callMix = p.getFloat("callMix", 0.65f).coerceIn(0f, 1.5f); gameMix = p.getFloat("gameMix", 0.65f).coerceIn(0f, 1.5f)
         masterMix = p.getFloat("masterMix", 1f).coerceIn(0f, 1.5f)
         duck = p.getFloat("duck", 6f).coerceIn(0f, 12f)
@@ -157,7 +159,7 @@ class RekActivity : ComponentActivity() {
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
-            .putInt("bitrate", bitrate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putString("controlMode", controlMode).putBoolean("echoReduce", echoReduce).putBoolean("micNoFx", micNoFx).putString("micPriority", micPriority)
+            .putInt("bitrate", bitrate).putBoolean("autoRotate", autoRotate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putString("controlMode", controlMode).putBoolean("echoReduce", echoReduce).putBoolean("micNoFx", micNoFx).putString("micPriority", micPriority)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model).putString("gateMode", gateMode).putFloat("denoiseIntensity", denoiseIntensity).putBoolean("monitorEnabled", monitorEnabled).putFloat("monitorVolume", monitorVolume)
             .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku)
             .apply()
@@ -875,6 +877,7 @@ class RekActivity : ComponentActivity() {
 
     @Composable private fun VideoDrawer(s: ProbeState) {
         Drawer("video", t("Vídeo", "Video"), "${resolution}p · $fps FPS · $codec · $bitrate Mbps") {
+            Toggle(t("Rotação automática", "Automatic rotation"),t("Salva um novo trecho em resolução nativa ao girar a tela. Os vídeos ficam separados na galeria.", "Saves a new native-resolution clip when the screen rotates. Videos remain separate in the gallery."),autoRotate,!s.active){autoRotate=it}
             SectionTitle(t("Resolução", "Resolution"))
             Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p", 1440 to "1440p"), resolution, !s.active) { resolution = it }
             SectionTitle(t("Quadros por segundo", "Frame rate"))
@@ -1018,7 +1021,7 @@ class RekActivity : ComponentActivity() {
             ContextCompat.startForegroundService(this, Intent(this, MicService::class.java).setAction(MicService.START)
                 .putExtra("projection", data).putExtra("gain", gain).putExtra("agc", agc).putExtra("model", model).putExtra("source", source)
                 .putExtra("gateMode", gateMode).putExtra("denoiseIntensity", denoiseIntensity).putExtra("monitorEnabled", monitorEnabled).putExtra("monitorVolume", monitorVolume).putExtra("micEnabled", micEnabled).putExtra("floating", floating && (RekControlAccessibilityService.instance != null || Settings.canDrawOverlays(this)))
-                .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate)
+                .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("autoRotate", autoRotate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("callMix", callMix).putExtra("gameMix", gameMix)
                 .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("controlMode", controlMode).putExtra("echoReduce", echoReduce).putExtra("micNoFx", micNoFx).putExtra("micPriority", micPriority).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)

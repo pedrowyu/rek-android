@@ -11,7 +11,7 @@ permissions:
 jobs:
   release:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release: REK 3.0 APK') || startsWith(github.event.head_commit.message, 'fix: REK 3.0.1 signed test') }}
+      ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release: REK 3.0 APK') || startsWith(github.event.head_commit.message, 'fix: REK 3.0.1 signed test') || startsWith(github.event.head_commit.message, 'fix: REK 3.1 signed test') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -66,13 +66,15 @@ jobs:
             test -n "$previous" && test "$previous" = "$current"
             "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | grep -E "^package: name='com.rek.android' versionCode='48' versionName='3.0'"
           fi
-          if [[ "$version" == "3.0.1" ]]; then
+          if [[ "$version" == "3.0.1" || "$version" == "3.1" ]]; then
             curl --fail --silent --show-error --location --retry 3 https://github.com/pedrowyu/rek-android/releases/download/v3.0/rek-3.0.apk -o "$RUNNER_TEMP/rek-3.0.apk"
             printf '%s  %s\n' '627313e2727f9f28294c48e48b39cf687a71bd3722a788149993d13e5a3ee57c' "$RUNNER_TEMP/rek-3.0.apk" | sha256sum -c -
             previous="$("$signer" verify --print-certs "$RUNNER_TEMP/rek-3.0.apk" | grep 'certificate SHA-256 digest:' | sort)"
             current="$("$signer" verify --print-certs "$apk" | grep 'certificate SHA-256 digest:' | sort)"
             test -n "$previous" && test "$previous" = "$current"
-            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | grep -E "^package: name='com.rek.android' versionCode='49' versionName='3.0.1'"
+            expected_code=49
+            if [[ "$version" == "3.1" ]]; then expected_code=50; fi
+            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | grep -F "package: name='com.rek.android' versionCode='$expected_code' versionName='$version'"
             # Ensure the reflectively instantiated service survives release minification.
             grep -F 'com.poise.android.rek.RekShellService -> com.poise.android.rek.RekShellService:' android/app/build/outputs/mapping/release/mapping.txt
           fi

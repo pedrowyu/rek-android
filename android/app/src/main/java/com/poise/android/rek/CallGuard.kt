@@ -65,9 +65,22 @@ internal class MicCoexistenceGuard(private val allowConcurrent:Boolean,private v
         private set
     var yields=0
         private set
-    fun blockUntilIdle(){
+    var reason="ready"
+        private set
+    private var selfRetryUsed=false
+    fun blockUntilIdle(why:String="microphone unavailable"){
         if(!blocked)yields++
         blocked=true
+        reason=why
+    }
+    /** One non-privacy-sensitive alternate input; never retry if the game was silenced. */
+    fun retrySelfSilenced(now:Long,others:Map<Int,Boolean>?):Boolean{
+        if(!allowConcurrent||blocked||selfRetryUsed||others.isNullOrEmpty()||others.values.any{it})return false
+        selfRetryUsed=true
+        yields++
+        resumeAt=now+graceMs
+        reason="REK silenced: one alternate source attempt"
+        return true
     }
     fun mayCapture(now:Long,others:Map<Int,Boolean>?,inCall:Boolean):Boolean {
         val sessions=others?.keys.orEmpty()
@@ -75,15 +88,24 @@ internal class MicCoexistenceGuard(private val allowConcurrent:Boolean,private v
         val fresh=sessions.any{it !in known}||(inCall&&!wasInCall)
         if(others!=null)known=sessions
         wasInCall=inCall
-        if((!allowConcurrent&&active)||others?.values?.any{it}==true||(inCall&&sessions.isEmpty()))blockUntilIdle()
+        when{
+            others?.values?.any{it}==true->blockUntilIdle("another microphone reported silenced")
+            !allowConcurrent&&active->blockUntilIdle("ordinary capture: game has priority")
+            inCall&&sessions.isEmpty()->blockUntilIdle("call mode without visible external input")
+        }
         if(blocked){
             if(active||others==null)return false
             blocked=false
+            selfRetryUsed=false
             resumeAt=now+graceMs
+            reason="external microphone ended; recovery grace"
         }else if(fresh){
             yields++
-            resumeAt=now+graceMs
-        }
-        return now>=resumeAt
+            resumeAt=maxOf(resumeAt,now+graceMs)
+            reason="new external microphone; grace"
+        }else if(!active&&others!=null)selfRetryUsed=false
+        val allowed=now>=resumeAt
+        if(allowed)reason="capture permitted"
+        return allowed
     }
 }

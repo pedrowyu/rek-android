@@ -284,7 +284,7 @@ class MicService : Service() {
         val agc = intent.getBooleanExtra("agc", true)
         val model = intent.getStringExtra("model") ?: "Off"
         val source = intent.getStringExtra("source")?.takeIf { it in MicSources.ALL } ?: "MIC"
-        val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264")
+        val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264", intent.getBooleanExtra("autoRotate", true))
         voiceLevel = intent.getFloatExtra("voiceMix", 1f)
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
         callLevel = intent.getFloatExtra("callMix", gameLevel)
@@ -385,6 +385,10 @@ class MicService : Service() {
         var nextGuardPoll=0L
         var shellProtected=false
         var shellYields=0
+        var shellPadMs=0L
+        var shellSilenced:Boolean?=null
+        var shellRoute:Int?=null
+        var shellGuardReason=""
         var lastTick = 0L
         var tickRead = 0L
         var tickNonZero = 0L
@@ -542,6 +546,7 @@ class MicService : Service() {
                                     if (monitorEnabled) monitor?.let { it.volume = monitorVolume; it.write(out, n) }
                                     val ri = AudioMath.rms(src); val ro = AudioMath.rms(out)
                                     inEnergy += ri * ri; outEnergy += ro * ro; frames++
+                                    if(!muteWanted.get())diagnostic.observe(AudioMath.db(ri),AudioMath.db(ro),n)
                                     if (AudioMath.db(ri) > -60f) active++
                                     shellOutDb = AudioMath.db(ro)
                                     val pk = AudioMath.db(AudioMath.peak(out.copyOf(n.coerceAtMost(out.size)))); shellVoicePeakDb.updateAndGet { maxOf(it, pk) }
@@ -745,6 +750,7 @@ class MicService : Service() {
                     }
                     pos = 0
                 }
+                if (!paused) sc?.pollRotation(now)?.let { diagnostic.note(it) }
                 val m = mic
                 if (m != null) {
                     // Inspect ALL physical microphone sessions, including games that stay in MODE_NORMAL.
@@ -873,6 +879,12 @@ treatedWriter?.write(processed)
                         val st = kv(runCatching { sh.status() }.getOrDefault(""))
                         shellProtected=st["micProtected"]=="true"
                         shellYields=st["micYields"]?.toIntOrNull()?:0
+                        shellPadMs=st["micPadMs"]?.toLongOrNull()?:0L
+                        shellSilenced=st["micSilenced"]?.toBooleanStrictOrNull()
+                        shellRoute=st["micRouted"]?.toIntOrNull()?.takeIf{it>=0}
+                        val reason=st["micGuardReason"].orEmpty()
+                        if(reason!=shellGuardReason&&reason.isNotBlank())diagnostic.note("Shizuku guard: $reason")
+                        shellGuardReason=reason
                         shellMicDb = st["micDb"]?.toFloatOrNull() ?: -120f
                         shellCallDb = if (shellCallFile != null) st["callDb"]?.toFloatOrNull() else null
                         shellGameDb = if (shellGameFile != null) st["gameDb"]?.toFloatOrNull() else null
@@ -880,20 +892,23 @@ treatedWriter?.write(processed)
                     val route = config?.audioDevice ?: m?.record?.routedDevice
                     val status = when {
                         shellProtected||!guardPermits -> "Voice chat priority: microphone released"
-                        silenced==true -> "Silenced by Android"
+                        silenced==true || shellSilenced==true -> "Silenced by Android"
                         else -> micStatus
                     }
-                    if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode, silenced, route?.type, playback?.lastDb)
+                    if (!paused && !muteWanted.get()) diagnostic.observeSystem(manager.mode,
+                        if(shellMicFile!=null)shellSilenced else silenced,
+                        shellRoute ?: route?.type,
+                        if(shellCallFile!=null)maxOf(shellCallDb?:-120f,shellGameDb?:-120f) else playback?.lastDb)
                     val levelsNow = _mixerLevels.value
                     val s = ProbeState(active = true, inputDb = maxOf(input, shellMicDb), outputDb = if (shellMicFile != null && output <= -119f) shellOutDb else output, route = route?.productName?.toString() ?: "-",
-                        silenced = silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
+                        silenced = if(shellMicFile!=null)shellSilenced else silenced, seconds = elapsed.coerceAtLeast(0) / 1000,
                         message = if (paused) "Paused" else "Recording", audioMode = modeName(manager.mode),
                         playbackStatus = if (shellCallFile != null) "Shizuku: ${shellLabel}" else playbackStatus,
                         playbackDb = if (shellSplit) shellGameDb else shellCallDb ?: playback?.lastDb,
                         micStatus = status, paused = paused,
                         screenReady = sc != null, micMuted = muteWanted.get(), micSource = m?.sourceName ?: if (shellMicFile != null) "SHIZUKU" else "-",
                         micRestarts = recovery.restarts, inCall = inCall, accessibility = RekControlAccessibilityService.instance != null,
-                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate, hasMic = micEnabled,
+                        micPaddedMs = (aligner?.padded ?: 0) * 1000 / rate + shellPadMs, hasMic = micEnabled,
                         guardYields = guard.yields + shellYields, callBlocked = !guardPermits||shellProtected, shizuku = shellLabel,
                         hasPlayback = playback != null || shellCallFile != null,
                         voicePeakDb = levelsNow.voicePeakDb,
@@ -916,7 +931,10 @@ treatedWriter?.write(processed)
             state.value = state.value.copy(finalizing = true, screenReady = false, message = "Finalizing")
             main.post { overlay?.close(); overlay = null }
             flushSegment(SystemClock.elapsedRealtime())
-            val screenFile = screen?.finish()
+            val screenClips = screen?.finishSegments().orEmpty()
+            screen?.rotationWarning?.let { diagnostic.note(it) }
+            val rotated = screenClips.size > 1 || screenClips.any { it.startUs > 0L }
+            val screenFile = screenClips.singleOrNull()?.takeIf { !rotated }?.file
             internal = playback?.finish()
             runCatching { projection?.stop() }
             var shellSummary = ""
@@ -1004,7 +1022,18 @@ treatedWriter?.write(processed)
                 diagnostic.note("Media volume automation: ${gameGainAutomation.size} points, last gain %.2f".format(java.util.Locale.US, gameGainAutomation.last().gain))
             if (voiceMutes.isNotEmpty() || gameMutes.isNotEmpty() || callMutes.isNotEmpty())
                 diagnostic.note("Mixer mute stretches: voice=${voiceMutes.size} game=${gameMutes.size} call=${callMutes.size}")
-            if (screenFile != null) {
+            if (rotated) {
+                val parts=RotationExport.save(this,screenClips,id,
+                    RotationSources(if(saved)raw else null,if(saved)treated else null,internalTrack,callTrack,micOffset,internalOffset,callOffset,delay,rate),
+                    RotationMix(voiceLevel,gameLevel,callLevel,masterLevel,duckDb,autoBalance,gain,agc,gateMode,maxMediaFraction>0.8f,
+                        voiceMutes,gameMutes,callMutes,gameGainAutomation,callGainAutomation),
+                    autoGallery,{diagnostic.note(it)},{state.value=state.value.copy(saveProgress=it)})
+                val lastPart=parts.lastOrNull()
+                video=lastPart?.file;galleryUri=lastPart?.uri
+                galleryStatus=if(galleryUri!=null)"saved" else if(autoGallery)"kept in app" else null
+                raw=lastPart?.raw;treated=lastPart?.treated;internal=lastPart?.game;saved=raw!=null
+                message=if(parts.all{it.success})"Saved (${parts.size} orientation clips)" else "Saved clips; some export failed"
+            } else if (screenFile != null) {
                 if (saved || internalTrack != null || callTrack != null) {
                     val final = File(dir, "${id}_rek.mp4")
                     val started0 = SystemClock.elapsedRealtime()
@@ -1065,13 +1094,13 @@ treatedWriter?.write(processed)
                 } else { video = screenFile; message = "Video saved without audio" }
             }
             val finished = video
-            if (autoGallery && finished != null && galleryUri == null) {
+            if (!rotated && autoGallery && finished != null && galleryUri == null) {
                 try { galleryUri = GalleryExport.saveVideo(this, finished).toString(); galleryStatus = "saved" }
                 catch (e: Exception) { galleryStatus = "failed: " + e.javaClass.simpleName }
             }
             // Beta 21: remember the separate tracks + mix settings so "Limpar ruído (IA)" can
             // later clean only the microphone track and remix with internal audio untouched.
-            if (saved && raw != null) {
+            if (!rotated && saved && raw != null) {
                 RecordingTracksStore.write(this, RecordingTracks(
                     id = id, rawVoice = raw!!, treatedVoice = treated, internal = internalTrack,
                     call = callTrack,
@@ -1088,7 +1117,7 @@ treatedWriter?.write(processed)
             recovery.proven?.let { getSharedPreferences("rek_runtime", MODE_PRIVATE).edit().putString("callSource", it).apply() }
             diagnostic.note("Source that worked in this call: ${recovery.proven ?: "none"}")
             recovery.log.forEach { diagnostic.note(it) }
-            diagnostic.note("Mic padded total: ${(aligner?.padded ?: 0) * 1000 / rate} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: false}")
+            diagnostic.note("Mic padded total: app=${(aligner?.padded ?: 0) * 1000 / rate} ms, shell=${kv(shellSummary)["micPadMs"] ?: shellPadMs} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: (kv(shellSummary)["gameSignal"]=="true" || kv(shellSummary)["callSignal"]=="true")}")
             diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
             val last = state.value
             val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
