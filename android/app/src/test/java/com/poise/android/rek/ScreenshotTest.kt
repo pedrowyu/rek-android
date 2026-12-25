@@ -7,8 +7,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,7 +39,12 @@ class ScreenshotTest {
             .recoverCatching { compose.onAllNodesWithText(t, substring = true).onFirst().performClick() }
     }
 
-    @Test fun a_home() = shot("01_home")
+    @Test fun a_home() {
+        compose.onNodeWithText("Galeria").assertExists()
+        compose.onNodeWithText("Ajustes").assertExists()
+        compose.onNodeWithText("Nova gravação").assertExists()
+        shot("01_home")
+    }
 
     @Test fun b_settings() {
         open("Gravação")
@@ -50,7 +53,7 @@ class ScreenshotTest {
     }
 
     @Test fun f_gallery() {
-        compose.onNode(hasText("Galeria") and hasAnyAncestor(isSelectable())).performClick()
+        open("Galeria")
         shot("06_gallery")
     }
 

@@ -121,6 +121,7 @@ class RekActivity : ComponentActivity() {
         super.onResume()
         accessibilityEnabled = RekControlAccessibilityService.isEnabled(this)
         ShizukuBridge.refresh()
+        galleryVersion++
         updater.check(false)
     }
     override fun onPause() { super.onPause(); saveSettings() }
@@ -170,20 +171,21 @@ class RekActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.BLACK
         setContent {
             val s by MicService.state.collectAsState()
+            var homeVideo by remember { mutableStateOf<RekVideo?>(null) }
             var tab by remember { mutableIntStateOf(0) } // beta9: never restore saved tab on startup
             MaterialTheme(colorScheme = darkColorScheme(primary = Rek.Primary, onPrimary = Color.Black, secondary = Rek.Accent, background = Rek.Black,
                 onBackground = Rek.Text, surface = Rek.Card, onSurface = Rek.Text, surfaceVariant = Rek.CardHigh,
                 onSurfaceVariant = Rek.Sub, error = Rek.Red, outline = Rek.Line)) {
                 Scaffold(containerColor = Rek.Black, contentColor = Rek.Text,
                     topBar = { Column { Header(s); HorizontalDividerCompat() } },
-                    bottomBar = { BottomBar(tab) { tab = it } }) { pad ->
+                    bottomBar = { BottomBar(tab) { homeVideo=null;tab = it } }) { pad ->
                     key(tab) {
                         val pageScroll = rememberScrollState()
                         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(pageScroll)
                             .padding(horizontal = 18.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             when (tab) {
-                                0 -> HomeTab(s,{tab=5},{tab=1},{tab=2})
-                                1 -> GalleryTab(s)
+                                0 -> HomeTab(s,{tab=5}) { video -> homeVideo=video;tab=1 }
+                                1 -> GalleryTab(s,homeVideo) { homeVideo=null }
                                 5 -> {
                                     PageHeading(t("Gravação", "Recording"), t("Configure e grave sua tela.", "Set up and record your screen."))
                                     Hero(s)
@@ -259,36 +261,85 @@ class RekActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun HomeTab(s:ProbeState,onRecord:()->Unit,onGallery:()->Unit,onSettings:()->Unit) {
-        PageHeading(t("Início","Home"),t("Grave hoje. Reviva amanhã.","Record today. Relive tomorrow."))
-        if(s.active||s.finalizing) {
-            Hero(s)
-            ActionButton(t("Abrir gravação","Open recording"),Modifier.fillMaxWidth(),primary=true,onClick=onRecord)
-        } else {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-                .background(Brush.verticalGradient(listOf(Rek.PrimaryDark.copy(alpha=.23f),Rek.Card,Rek.Card)))
-                .border(1.dp,Rek.Primary.copy(alpha=.32f),RoundedCornerShape(26.dp)).padding(20.dp),
-                verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).background(Rek.Primary.copy(alpha=.16f)),contentAlignment=Alignment.Center){WorkspaceIcon(5,Rek.Primary)}
-                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                        Text(t("Pronto para gravar","Ready to record"),fontSize=22.sp,fontWeight=FontWeight.Bold,color=Rek.Text)
-                        Text(t("Tela, jogos e suas conversas.","Screen, games and your conversations."),color=Rek.Sub,fontSize=13.sp)
-                    }
-                }
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    StatCard(t("Resolução","Resolution"),"${resolution}p",Modifier.weight(1f))
-                    StatCard(t("Fluidez","Frame rate"),"$fps FPS",Modifier.weight(1f))
-                }
-                Text(listOfNotNull(if(micEnabled)t("Microfone ligado","Microphone on")else null,
-                    if(playbackEnabled)t("Áudio interno","Device audio")else null,
-                    if(useShizuku)"Shizuku"else null).joinToString(" · ").ifBlank{t("Somente vídeo","Video only")},color=Rek.Sub,fontSize=12.sp)
-                ActionButton(t("Abrir gravador","Open recorder"),Modifier.fillMaxWidth(),primary=true,onClick=onRecord)
+    /** Home is a small activity feed, not another copy of the navigation or recorder. */
+    @Composable private fun HomeTab(s:ProbeState,onRecord:()->Unit,onRecent:(RekVideo)->Unit) {
+        val busy=s.active||s.finalizing
+        val recent by produceState<List<RekVideo>?>(null,galleryVersion,s.video,s.galleryUri,busy) {
+            if(!busy) value=withContext(Dispatchers.IO) {
+                GalleryRepo.list(this@RekActivity).filter{it.durationMs>0&&it.bytes>0}.take(1)
             }
         }
-        WorkspaceShortcut(t("Galeria","Gallery"),t("Assista, compartilhe e organize seus vídeos.","Watch, share and organize your videos."),1,Modifier.fillMaxWidth(),onGallery)
-        WorkspaceShortcut(t("Ajustes","Settings"),t("Atualizações e diagnóstico do REK.","REK updates and diagnostics."),2,Modifier.fillMaxWidth(),onSettings)
-        if(!s.active&&!s.finalizing) Result(s)
+        PageHeading(t("Início","Home"),t("Seus momentos, em replay.","Your moments, on replay."))
+        if(busy) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Rek.Card)
+                .border(1.dp,Rek.Primary.copy(alpha=.4f),RoundedCornerShape(24.dp)).padding(18.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if(s.paused)Rek.Amber else Rek.Primary))
+                    Text(when{ s.finalizing->t("Salvando gravação","Saving recording");s.paused->t("Gravação pausada","Recording paused");else->t("Gravação em andamento","Recording in progress") },color=Rek.Text,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
+                }
+                Text(clock(s.seconds),fontFamily=Rek.Display,fontWeight=FontWeight.Bold,fontSize=38.sp,color=Rek.Text)
+                s.saveProgress?.takeIf{s.finalizing}?.let{progress->
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Rek.Line)){
+                        Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(Rek.Primary))
+                    }
+                }
+                ActionButton(t("Acompanhar gravação","View recording"),Modifier.fillMaxWidth(),primary=true){onRecord()}
+            }
+        }else {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                .background(Brush.horizontalGradient(listOf(Rek.PrimaryDark.copy(alpha=.28f),Rek.Card)))
+                .border(1.dp,Rek.Primary.copy(alpha=.25f),RoundedCornerShape(22.dp))
+                .clickable(role=Role.Button,onClick=onRecord).padding(16.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                Box(Modifier.size(48.dp).clip(CircleShape).background(Rek.Primary.copy(alpha=.14f)),contentAlignment=Alignment.Center){
+                    WorkspaceIcon(5,Rek.Primary)
+                }
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    Text(t("Nova gravação","New recording"),color=Rek.Text,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                    Text("${resolution}p · $fps FPS · $codec",color=Rek.Sub,fontSize=12.sp)
+                }
+                Text("›",color=Rek.Primary,fontSize=28.sp)
+            }
+        }
+        SectionTitle(t("Último momento","Last moment"))
+        val video=recent?.firstOrNull()
+        when {
+            video!=null -> {
+                val thumb by produceState<android.graphics.Bitmap?>(null,video.uri,video.dateMs) {
+                    value=withContext(Dispatchers.IO){GalleryRepo.thumbnail(this@RekActivity,video)}
+                }
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Rek.Card)
+                    .border(1.dp,Rek.Line,RoundedCornerShape(22.dp))
+                    .clickable(enabled=!busy,role=Role.Button,onClickLabel=t("Reproduzir gravação","Play recording")){onRecent(video)},
+                    verticalArrangement=Arrangement.spacedBy(0.dp)){
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Rek.CardHigh),contentAlignment=Alignment.Center){
+                        thumb?.let{Image(it.asImageBitmap(),contentDescription=null,contentScale=ContentScale.Fit,modifier=Modifier.fillMaxSize())}
+                        Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha=.65f)),contentAlignment=Alignment.Center){
+                            Icon(Icons.Default.PlayArrow,contentDescription=t("Reproduzir","Play"),tint=Color.White,modifier=Modifier.size(30.dp))
+                        }
+                        Text(clock(video.durationMs/1000),color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,
+                            modifier=Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha=.7f)).padding(horizontal=8.dp,vertical=4.dp))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Text(t("Última gravação","Latest recording"),fontWeight=FontWeight.SemiBold,fontSize=15.sp,color=Rek.Text)
+                            Text(SimpleDateFormat(if(pt)"dd/MM · HH:mm" else "MMM d · HH:mm",Locale.getDefault()).format(Date(video.dateMs))+" · "+GalleryRepo.sizeLabel(video.bytes),color=Rek.Sub,fontSize=12.sp)
+                        }
+                        Text("›",color=Rek.Accent,fontSize=22.sp)
+                    }
+                }
+            }
+            busy -> Text(t("O próximo vídeo aparecerá aqui ao terminar.","Your next video will appear here when it finishes."),color=Rek.Sub,fontSize=13.sp)
+            recent==null -> Box(Modifier.fillMaxWidth().height(124.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(Modifier.size(24.dp),color=Rek.Primary,strokeWidth=2.dp)}
+            else -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Rek.Card)
+                .border(1.dp,Rek.Line,RoundedCornerShape(22.dp)).padding(22.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
+                WorkspaceIcon(1,Rek.Sub)
+                Text(t("Seu primeiro replay começa aqui","Your first replay starts here"),color=Rek.Text,fontSize=16.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+                Text(t("Quando você salvar um vídeo, poderá revê-lo direto desta tela.","After saving a video, you can replay it right here."),color=Rek.Sub,fontSize=13.sp,textAlign=TextAlign.Center)
+            }
+        }
     }
 
     @Composable private fun HorizontalDividerCompat() {
@@ -590,9 +641,10 @@ class RekActivity : ComponentActivity() {
     }
 
     /** In-app gallery (Beta 20): REK recordings from Movies/REK and videos kept only in the app. */
-    @Composable private fun GalleryTab(s: ProbeState) {
+    @Composable private fun GalleryTab(s: ProbeState, initialVideo:RekVideo?=null, onInitialConsumed:()->Unit={}) {
         var items by remember { mutableStateOf<List<RekVideo>?>(null) }
-        var playing by remember { mutableStateOf<RekVideo?>(null) }
+        var playing by remember { mutableStateOf(initialVideo) }
+        LaunchedEffect(initialVideo) { if(initialVideo!=null)onInitialConsumed() }
         var confirmDelete by remember { mutableStateOf<RekVideo?>(null) }
         var cleaning by remember { mutableStateOf<RekVideo?>(null) }
         var filter by rememberSaveable { mutableIntStateOf(0) }
