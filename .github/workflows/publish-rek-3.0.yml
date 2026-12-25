@@ -1,0 +1,58 @@
+name: Publish approved REK 3.0
+on:
+  push:
+    branches: [feature/rek-3.0-live-studio]
+    paths: ['.github/workflows/publish-rek-3.0.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-rek-3-0
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'release REK 3.0 public APK'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publish the exact tested and signed APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: 7c6b181ea9c4d7e65df418041c7ced13173e91c6
+          RUN_ID: '51746971431'
+          ARTIFACT_ID: '17833212962'
+          ZIP_SHA256: 27cf6a23985a317b7ab46c3337b78d86c9deaad00f4944d549cb655720ce1986
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$SOURCE_SHA" '.status == "completed" and .conclusion == "success" and .head_sha == $sha' run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          jq -e --arg sha "$SOURCE_SHA" --arg digest "sha256:$ZIP_SHA256" --argjson run "$RUN_ID" '.name == "rek-release-apk" and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha and .digest == $digest' artifact.json
+          curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" -o artifact.zip
+          printf '%s  %s\n' "$ZIP_SHA256" artifact.zip | sha256sum -c -
+          unzip -Z1 artifact.zip
+          unzip -p artifact.zip rek-3.0.apk > rek-3.0.apk
+          test -s rek-3.0.apk
+          sha256sum rek-3.0.apk > rek-3.0.apk.sha256
+          if gh release view v3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v3.0 already exists; refusing to overwrite."
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v3.0" >/dev/null 2>&1; then
+            echo "v3.0 tag already exists; refusing to overwrite."
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          # REK 3.0 — Record. Relive. Repeat.
+
+          - Interface renovada em vermelho e preto, com foco na gravação.
+          - Quatro abas: Início, Gravação, Galeria e Ajustes.
+          - Abas de transmissão e estúdio removidas da navegação.
+          - Verificação de atualizações integrada ao aplicativo.
+
+          **Instalação:** baixe o arquivo rek-3.0.apk. Requer Android 10 ou superior.
+          APK assinado com a mesma chave da versão 2.0. Compilação e testes unitários aprovados; a validação em dispositivos físicos ainda está pendente.
+          NOTES
+          gh release create v3.0 rek-3.0.apk rek-3.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "REK 3.0 — Record. Relive. Repeat." --notes-file notes.md --latest
