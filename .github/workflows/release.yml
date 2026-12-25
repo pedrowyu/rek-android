@@ -1,12 +1,16 @@
 name: REK release
-# Manual only: builds the signed public APK from Secrets. Publishing the GitHub
-# Release (tag + notes + APK) stays a human decision.
+# Manual builds, plus the explicitly requested REK 3.0 release candidate.
+# Publishing the GitHub Release stays a human decision.
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/rek-3.0-live-studio]
+    paths: ['android/app/build.gradle.kts']
 permissions:
   contents: read
 jobs:
   release:
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'release: REK 3.0 APK'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -50,11 +54,21 @@ jobs:
         run: |
           set -euo pipefail
           apk="$(ls android/app/build/outputs/apk/release/*.apk | head -n1)"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk"
-          cp "$apk" "REK-$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2).apk"
+          signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          "$signer" verify --print-certs "$apk"
+          version="$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)"
+          if [[ "$version" == "3.0" ]]; then
+            curl --fail --silent --show-error --location --retry 3 https://github.com/pedrowyu/rek-android/releases/download/v2.0/rek-2.0.apk -o "$RUNNER_TEMP/rek-2.0.apk"
+            printf '%s  %s\n' '115ecaf7160fdade20d0cc44dfe625357c837cb69a4457f23400453a2b208bfa' "$RUNNER_TEMP/rek-2.0.apk" | sha256sum -c -
+            previous="$("$signer" verify --print-certs "$RUNNER_TEMP/rek-2.0.apk" | grep 'certificate SHA-256 digest:' | sort)"
+            current="$("$signer" verify --print-certs "$apk" | grep 'certificate SHA-256 digest:' | sort)"
+            test -n "$previous" && test "$previous" = "$current"
+            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | grep -E "^package: name='com.rek.android' versionCode='48' versionName='3.0'"
+          fi
+          cp "$apk" "rek-$version.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: rek-release-apk
-          path: REK-*.apk
+          path: rek-*.apk
           if-no-files-found: error
           retention-days: 7
