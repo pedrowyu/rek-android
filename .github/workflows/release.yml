@@ -10,7 +10,8 @@ permissions:
   contents: read
 jobs:
   release:
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release: REK 3.0 APK') }}
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release: REK 3.0 APK') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
