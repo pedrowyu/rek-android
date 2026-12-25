@@ -5,12 +5,12 @@ on:
   workflow_dispatch:
   push:
     branches: [feature/rek-3.0-live-studio]
-    paths: ['android/app/build.gradle.kts']
+    paths: ['android/app/build.gradle.kts', '.github/workflows/release.yml']
 permissions:
   contents: read
 jobs:
   release:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'release: REK 3.0 APK'
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release: REK 3.0 APK') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
