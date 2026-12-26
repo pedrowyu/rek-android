@@ -135,3 +135,12 @@ internal class SmartMicMode(private val idleGraceMs:Long=1200L){
         return communication
     }
 }
+
+
+/** Optional per-recording backend selection. No privilege elevation or dual input. */
+internal object HybridMicPolicy {
+    fun select(requested:Boolean,mic:Boolean,playback:Boolean,shellConnected:Boolean,accessibilityConnected:Boolean,visibleControls:Boolean):Boolean =
+        requested && mic && playback && shellConnected && accessibilityConnected && visibleControls
+    fun share(authorizedControls:Boolean,telephony:Boolean,configurationKnown:Boolean):Boolean =
+        authorizedControls && !telephony && configurationKnown
+}

@@ -99,6 +99,7 @@ class RekActivity : ComponentActivity() {
     private var monitorVolume by mutableStateOf(0.5f)
     private var autoGallery by mutableStateOf(true)
     private var useShizuku by mutableStateOf(false)
+    private var hybridMic by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
     private var gallerySaving by mutableStateOf(false)
     private var galleryVersion by mutableIntStateOf(0)
@@ -155,13 +156,14 @@ class RekActivity : ComponentActivity() {
         monitorVolume = runCatching { p.getFloat("monitorVolume", 0.5f) }.getOrDefault(0.5f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f }
         autoGallery = p.getBoolean("autoGallery", true)
         useShizuku = p.getBoolean("shizuku", false)
+        hybridMic = p.getBoolean("hybridMic", false)
     }
     private fun saveSettings() {
         prefs.edit().putBoolean("screen", screen).putBoolean("mic", micEnabled).putBoolean("floating", floating).putBoolean("floatingHidden", floatingHidden)
             .putString("codec", codec).putBoolean("playback", playbackEnabled).putInt("resolution", resolution).putInt("fps", fps)
             .putInt("bitrate", bitrate).putBoolean("autoRotate", autoRotate).putFloat("voiceMix", voiceMix).putFloat("callMix", callMix).putFloat("gameMix", gameMix).putFloat("masterMix", masterMix).putFloat("duck", duck).putBoolean("autoBalance", autoBalance).putString("controlMode", controlMode).putBoolean("echoReduce", echoReduce).putBoolean("micNoFx", micNoFx).putString("micPriority", micPriority)
             .putString("source", source).putFloat("gain", gain).putBoolean("agc", agc).putString("model", model).putString("gateMode", gateMode).putFloat("denoiseIntensity", denoiseIntensity).putBoolean("monitorEnabled", monitorEnabled).putFloat("monitorVolume", monitorVolume)
-            .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku)
+            .putBoolean("autoGallery", autoGallery).putBoolean("shizuku", useShizuku).putBoolean("hybridMic", hybridMic)
             .apply()
     }
 
@@ -889,7 +891,12 @@ class RekActivity : ComponentActivity() {
                 ActionButton(t("Verificar", "Check"), Modifier.weight(1f)) { ShizukuBridge.refresh() }
             }
             if (ready) Text(t("Avise todos na call antes de gravar.", "Tell everyone on the call before recording."), color = Rek.Amber, fontSize = 12.sp)
-            SectionTitle(t("Alternativa sem Shizuku", "Without Shizuku"))
+            SectionTitle(t("Compatibilidade avançada", "Advanced compatibility"))
+            Toggle(t("Smart Mic híbrido (experimental)", "Hybrid Smart Mic (experimental)"),
+                t("Usa o microfone do próprio REK e o Shizuku só para áudio interno. Desligado, mantém a captura da 3.2.", "Uses REK microphone and Shizuku for internal audio only. Off keeps 3.2 capture."),
+                hybridMic, !s.active) { hybridMic = it }
+            if(hybridMic) Text(t("Requer microfone, áudio interno, Shizuku autorizado, REK Control conectado e painel flutuante visível. Se não estiverem prontos, usa o caminho normal. Em conflito, a chamada tem prioridade. Não garante compartilhamento em todos os jogos.", "Requires mic, internal audio, authorized Shizuku, connected REK Control and visible floating controls. If not ready, uses the normal path. In conflicts, the call takes priority. Sharing is not guaranteed in every game."),color=Rek.Amber,fontSize=12.sp)
+            SectionTitle(t("REK Control", "REK Control"))
             Toggle("REK Control", t("Acessibilidade: painel flutuante e, em alguns celulares, sua voz na call", "Accessibility: floating panel and, on some phones, your voice in calls"),
                 accessibilityEnabled, !s.active) { if (accessibilityEnabled) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) else accessibilityConsent = true }
             if (!accessibilityEnabled) TextButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }, enabled = !s.active) {
@@ -1060,6 +1067,7 @@ class RekActivity : ComponentActivity() {
                 .putExtra("codec", codec).putExtra("resolution", resolution).putExtra("fps", fps).putExtra("bitrate", bitrate).putExtra("autoRotate", autoRotate)
                 .putExtra("playbackEnabled", playbackEnabled).putExtra("voiceMix", voiceMix).putExtra("callMix", callMix).putExtra("gameMix", gameMix)
                 .putExtra("masterMix", masterMix).putExtra("duck", duck).putExtra("autoBalance", autoBalance).putExtra("controlMode", controlMode).putExtra("echoReduce", echoReduce).putExtra("micNoFx", micNoFx).putExtra("micPriority", micPriority).putExtra("autoGallery", autoGallery).putExtra("floatingHidden", floatingHidden)
+                .putExtra("hybridMic", hybridMic)
                 .putExtra("shizuku", useShizuku && ShizukuBridge.refresh() == ShizukuBridge.Status.READY)
                 .putExtra("shizukuWanted", useShizuku).putExtra("shizukuStatus", ShizukuBridge.status.value.name))
         } catch (e: Exception) { permissionError = e.javaClass.simpleName }

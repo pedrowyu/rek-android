@@ -198,6 +198,7 @@ class MicService : Service() {
     private var hasScreen = false
     private var worker: Thread? = null
     private var overlay: FloatingControls? = null
+    @Volatile private var hybridControlsVisible = false
     private var lastNotified: Triple<Boolean, Boolean, Boolean>? = null
     private var panelOpen = false
     private var floatingHiddenWanted = false
@@ -309,6 +310,8 @@ class MicService : Service() {
         liveGain = gain
         val autoGallery = intent.getBooleanExtra("autoGallery", true)
         val useShizuku = intent.getBooleanExtra("shizuku", false) && data != null
+        val hybridRequested = intent.getBooleanExtra("hybridMic", false)
+        hybridControlsVisible = false
         shizukuNote = "Shizuku: wanted=${intent.getBooleanExtra("shizukuWanted", false)}, status=${intent.getStringExtra("shizukuStatus") ?: "?"}, connectionRequested=$useShizuku"
         if (useShizuku) ShizukuBridge.bind()
         pauseWanted.set(false); muteWanted.set(false); hasMic = mic; hasScreen = data != null; lastNotified = null
@@ -326,12 +329,14 @@ class MicService : Service() {
                     intent.getBooleanExtra("floatingHidden", false))
                 runCatching { overlay?.show() }.onFailure { overlay = null }
                 panelOpen = overlay?.isPanelOpen() ?: false
+                hybridControlsVisible = overlay?.isVisibleAccessibilityControls() == true
+                main.post { hybridControlsVisible = overlay?.isVisibleAccessibilityControls() == true }
                 refreshNotification(state.value, force = true)
             }
         } catch (e: Exception) {
             running.set(false); state.value = ProbeState(message = "Start failed: " + e.javaClass.simpleName); stopSelf(); return START_NOT_STICKY
         }
-        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, autoGallery, useShizuku) }, "REK capture").also {
+        worker = Thread({ capture(data, mic, playback, source, model, gain, agc, settings, autoGallery, useShizuku, hybridRequested) }, "REK capture").also {
             it.priority = Thread.MAX_PRIORITY; it.start()
         }
         return START_NOT_STICKY
@@ -344,7 +349,7 @@ class MicService : Service() {
     }
 
     private fun capture(data: Intent?, micEnabled: Boolean, playbackEnabled: Boolean, preferredSource: String, model: String,
-                        gain: Float, agc: Boolean, settings: VideoSettings, autoGallery: Boolean, useShizuku: Boolean) {
+                        gain: Float, agc: Boolean, settings: VideoSettings, autoGallery: Boolean, useShizuku: Boolean, hybridRequested: Boolean) {
         var projection: MediaProjection? = null
         var screen: ScreenCapture? = null
         var playback: PlaybackCapture? = null
@@ -380,6 +385,10 @@ class MicService : Service() {
         var micPausedMs = 0L
         var reopenAt = -1L
         val guard = MicCoexistenceGuard(allowConcurrent=RekControlAccessibilityService.instance!=null)
+        var hybridActive = false
+        var hybridGuardReason = ""
+        fun selectedInput() = if (hybridActive) "VOICE_RECOGNITION" else safeCaptureName(recovery.source)
+        fun hybridControlsAuthorized() = RekControlAccessibilityService.instance != null && hybridControlsVisible
         val appSmartMode=SmartMicMode()
         val smartCommunication=AtomicBoolean(false)
         var previousSmartMode:Boolean?=null
@@ -447,6 +456,7 @@ class MicService : Service() {
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note(shizukuNote)
         diagnostic.note("Smart Mic: AUTO (all visible microphone sessions; no app allowlist)")
+        diagnostic.note("Hybrid Mic: requested=$hybridRequested")
         diagnostic.note("App version: " + runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty())
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
@@ -478,13 +488,17 @@ class MicService : Service() {
                         diagnostic.note("Shizuku: service not connected (status ${ShizukuBridge.status.value}); normal mode")
                     }
                 }
+                hybridActive = HybridMicPolicy.select(hybridRequested, micEnabled, playbackEnabled, sh != null,
+                    RekControlAccessibilityService.instance != null, hybridControlsVisible)
+                if (hybridRequested) diagnostic.note("Hybrid Mic: active=$hybridActive; connected=${RekControlAccessibilityService.instance != null}; visibleControls=$hybridControlsVisible; shizuku=${sh != null}; mic=$micEnabled; playback=$playbackEnabled")
                 check(running.get()) { "Recording cancelled before capture" }
                 val sc = ScreenCapture(this, mp, File(dir, "${id}_screen.mp4"), settings)
                 screen = sc; sc.start(); setTimelineOrigin(sc.startedNs)
                 if (useShizuku) {
                     if (sh == null) { shellLabel = "unavailable" }
                     else {
-                        val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
+                        val mf = if (micEnabled && !hybridActive) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
+                        if (hybridActive) diagnostic.note("Hybrid Mic: Shizuku playback only; app owns the single microphone")
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
                         val gf = if (playbackEnabled) File(dir, "${id}_shell_game.wav").also { WavFiles.placeholder(it) } else null
                         val micModeCode = 5000 // Smart Mic: one unpinned, non-private input
@@ -653,15 +667,19 @@ class MicService : Service() {
                 mic = m
                 val snapshot=externalMicrophones(manager,setOfNotNull(playback?.sessionId))
                 if(snapshot.telephony)guard.blockUntilIdle("telephone call has priority")
-                guardPermits=guard.mayCapture(SystemClock.elapsedRealtime(),snapshot.others,snapshot.inCall)
+                if(hybridActive && snapshot.active && !HybridMicPolicy.share(hybridControlsAuthorized(), snapshot.telephony, snapshot.others != null))
+                    guard.blockUntilIdle("Hybrid: control or recording configuration unavailable")
+                guardPermits=guard.mayCapture(SystemClock.elapsedRealtime(),snapshot.others,snapshot.inCall,
+                    authorizedVoip=hybridActive && snapshot.communication && hybridControlsAuthorized())
                 externalMicActive=snapshot.active
                 smartCommunication.set(appSmartMode.observe(SystemClock.elapsedRealtime(),snapshot.activity))
                 recovery.setCall(snapshot.active)
                 var opened=false
                 if(guardPermits) while(!opened) {
-                    try { m.open(safeCaptureName(recovery.source)); opened=true }
+                    try { m.open(selectedInput()); opened=true }
                     catch(e:Exception) {
-                        diagnostic.note("open ${recovery.source} failed: ${e.javaClass.simpleName}")
+                        diagnostic.note("open ${selectedInput()} failed: ${e.javaClass.simpleName}")
+                        if(hybridActive){ guard.blockUntilIdle("Hybrid input open failed"); guardPermits=false; break }
                         if(recovery.onFailure("open failed")==null)break
                     }
                 }
@@ -673,7 +691,8 @@ class MicService : Service() {
                     val tf=File(dir,"${id}_treated.wav");treated=tf;treatedWriter=WavWriter(tf,rate)
                     aligner=TimelineAligner(rate)
                     if(!guardPermits){reopenAt=micStartMs;micStatus="Voice chat priority: microphone released"}
-                    else if(micStatus=="Starting")micStatus="Capturing"
+                    else if(micStatus=="Starting")micStatus=if (hybridActive) "Capturing via REK Control (Hybrid)" else "Capturing"
+                    if(hybridActive)diagnostic.note("Hybrid Mic: app input=${selectedInput()}; Shizuku mic disabled")
                 } else {
                     m.shutdown();mic=null
                     micStatus="Unavailable: microphone could not be opened"
@@ -768,8 +787,17 @@ class MicService : Service() {
                         smartCommunication.set(appSmartMode.observe(now,snapshot.activity))
                         recovery.setCall(snapshot.active)
                         if(snapshot.telephony)guard.blockUntilIdle("telephone call has priority")
-                        if(externalMicActive&&m.silenced()==true)guard.blockUntilIdle()
-                        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
+                        val ownSilenced=m.silenced()
+                        if(externalMicActive&&ownSilenced==true)guard.blockUntilIdle("REK microphone silenced by Android")
+                        if(hybridActive && snapshot.active && !HybridMicPolicy.share(hybridControlsAuthorized(),snapshot.telephony,snapshot.others!=null))
+                            guard.blockUntilIdle("Hybrid: control or recording configuration unavailable")
+                        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall,
+                            authorizedVoip=hybridActive && snapshot.communication && hybridControlsAuthorized(),
+                            healthyInput=hybridActive && m.record!=null && ownSilenced==false && now-lastRead<=1000L)
+                        if(hybridActive && guard.reason!=hybridGuardReason){
+                            hybridGuardReason=guard.reason
+                            diagnostic.note("Hybrid guard: ${guard.reason}; external=${snapshot.others?.size?:-1}; silenced=$ownSilenced; controls=${hybridControlsAuthorized()}")
+                        }
                         if(!allowed) {
                             if(m.record!=null) {
                                 m.close();pos=0;input=-120f;output=-120f;appVoicePeakDb=-120f
@@ -781,10 +809,13 @@ class MicService : Service() {
                         guardPermits=allowed
                     }
                     if (guardPermits && m.record == null && reopenAt in 0..now) {
-                        reopenAt = try { m.open(safeCaptureName(recovery.source)); micStatus = "Capturing"; lastRead = now; pos = 0; -1L }
+                        reopenAt = try { m.open(selectedInput()); micStatus = if(hybridActive) "Capturing via REK Control (Hybrid)" else "Capturing"; lastRead = now; pos = 0; -1L }
                         catch (e: Exception) {
-                            diagnostic.note("reopen ${recovery.source} failed: ${e.javaClass.simpleName}")
-                            if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
+                            diagnostic.note("reopen ${selectedInput()} failed: ${e.javaClass.simpleName}")
+                            if(hybridActive){
+                                if(externalMicActive){guard.blockUntilIdle("Hybrid input reopen failed");guardPermits=false;now}
+                                else {micStatus="Unavailable: hybrid microphone";-1L}
+                            }else if (recovery.onFailure("reopen failed") == null) { micStatus = "Unavailable: microphone lost"; -1L } else now + recovery.backoffMs()
                         }
                     }
                     if (m.record != null) {
@@ -800,7 +831,7 @@ class MicService : Service() {
                             val reason = if (n < 0) "read error $n" else "no frames for 3 s"
                             m.close(); pos = 0
                             if(externalMicActive){guard.blockUntilIdle();guardPermits=false;reopenAt=now;micStatus="Voice chat priority: microphone released"}
-                            else reopenAt = if (recovery.onFailure(reason) == null) { micStatus = "Unavailable: $reason"; -1L } else now + recovery.backoffMs()
+                            else reopenAt = if (hybridActive || recovery.onFailure(reason) == null) { micStatus = "Unavailable: $reason"; -1L } else now + recovery.backoffMs()
                             if (reopenAt >= 0) micStatus = "Reconnecting ($reason)"
                         } else Thread.sleep(3)
                         if (pos == frame.size) {
@@ -878,7 +909,7 @@ treatedWriter?.write(processed)
                     if (key != segKey) { flushSegment(now); segKey = key; segStart = now; segRead = 0; segNonZero = 0; segSilenced = 0; segTicks = 0 }
                     segRead += tickRead; segNonZero += tickNonZero; segTicks++; if (dead) segSilenced++
                     tickRead = 0; tickNonZero = 0; lastTick = now
-                    if (m != null && m.record != null && guardPermits && !externalMicActive && !paused && !muteWanted.get()) {
+                    if (!hybridActive && m != null && m.record != null && guardPermits && !externalMicActive && !paused && !muteWanted.get()) {
                         recovery.onSilenced(dead, now, smartCommunication.get())?.let { next ->
                             diagnostic.note("audio dead during call; trying $next")
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
@@ -935,7 +966,7 @@ treatedWriter?.write(processed)
                         callMuted = callMuted,
                         mediaGain = currentMediaGain, followMediaVolume = followMediaVolume, callGain = currentCallGain, controlMode = controlMode)
                     state.value = s
-                    main.post { overlay?.render(s); refreshNotification(s) }
+                    main.post { overlay?.render(s); hybridControlsVisible = overlay?.isVisibleAccessibilityControls() == true; refreshNotification(s) }
                     nextUpdate = now + 250
                 }
             }
@@ -944,7 +975,7 @@ treatedWriter?.write(processed)
             running.set(false)
             _mixerLevels.value = MixerLevels(null, null, null, SystemClock.elapsedRealtime())
             state.value = state.value.copy(finalizing = true, screenReady = false, message = "Finalizing")
-            main.post { overlay?.close(); overlay = null }
+            main.post { hybridControlsVisible = false; overlay?.close(); overlay = null }
             flushSegment(SystemClock.elapsedRealtime())
             val screenClips = screen?.finishSegments().orEmpty()
             screen?.rotationWarning?.let { diagnostic.note(it) }
@@ -1135,7 +1166,7 @@ treatedWriter?.write(processed)
             diagnostic.note("Mic padded total: app=${(aligner?.padded ?: 0) * 1000 / rate} ms, shell=${kv(shellSummary)["micPadMs"] ?: shellPadMs} ms | Playback padded: ${playback?.paddedMs ?: 0} ms | Playback had signal: ${playback?.hadSignal ?: (kv(shellSummary)["gameSignal"]=="true" || kv(shellSummary)["callSignal"]=="true")}")
             diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
             val last = state.value
-            val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
+            val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(if(hybridActive) "VOICE_RECOGNITION" else preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
             runCatching { DiagnosticHistory.save(this,report) }
             main.post {
                 worker = null

@@ -110,3 +110,24 @@ class MicCoexistenceGuardTest {
         assertTrue(g.mayCapture(23000,emptyMap(),false))
     }
 }
+
+
+class HybridMicPolicyTest {
+    @Test fun defaultRetainsExistingBackend(){
+        assertFalse(HybridMicPolicy.select(false,true,true,true,true,true))
+    }
+    @Test fun hybridRequiresAllUserGrantedPaths(){
+        assertTrue(HybridMicPolicy.select(true,true,true,true,true,true))
+        assertFalse(HybridMicPolicy.select(true,false,true,true,true,true))
+        assertFalse(HybridMicPolicy.select(true,true,false,true,true,true))
+        assertFalse(HybridMicPolicy.select(true,true,true,false,true,true))
+        assertFalse(HybridMicPolicy.select(true,true,true,true,false,true))
+        assertFalse(HybridMicPolicy.select(true,true,true,true,true,false))
+    }
+    @Test fun relinquishOnRevocationOrUnknownConfiguration(){
+        assertTrue(HybridMicPolicy.share(true,false,true))
+        assertFalse(HybridMicPolicy.share(false,false,true))
+        assertFalse(HybridMicPolicy.share(true,true,true))
+        assertFalse(HybridMicPolicy.share(true,false,false))
+    }
+}

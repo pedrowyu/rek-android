@@ -129,6 +129,8 @@ class FloatingControls(private val context: Context, private val accessibilityOv
      *  recording untouched. Opening restores the strip visible (not minimized/hidden). */
     private var panelClosed = false
     fun isPanelOpen() = root != null && !panelClosed && !minimized && !hidden
+    /** Existing user-visible assistive controls; never treat an invisible overlay as authorization. Main thread only. */
+    fun isVisibleAccessibilityControls() = accessibilityOverlay && !panelClosed && !hidden && root?.isShown == true && root?.alpha == 1f
     /** Notification action: returns the new open state. */
     fun togglePanelFromNotification(): Boolean {
         if (root == null) return false
