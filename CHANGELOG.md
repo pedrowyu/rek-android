@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0
+- Smart Mic automatic Solo/Call, with optional REK Control microphone + Shizuku playback hybrid mode.
+- Recording orientation: Auto (native clips), Portrait, Landscape.
+- Persistent recording diagnostic history.
+- Existing microphone processing and volume controls preserved.
+
 ## 2.0
 - Volume modes Básico/Mix/Avançado: recording follows the phone media and call
   volumes, the REK mixer, or both. Proportional curve, zero silences the game.

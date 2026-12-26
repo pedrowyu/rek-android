@@ -26,7 +26,7 @@ object ShizukuBridge {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName("com.rek.android", RekShellService::class.java.name))
-            .daemon(false).processNameSuffix("rekshell").debuggable(false).version(51).tag("rek-shell")
+            .daemon(false).processNameSuffix("rekshell").debuggable(false).version(54).tag("rek-shell")
     }
 
     private val connection = object : ServiceConnection {

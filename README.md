@@ -3,9 +3,10 @@
 Gravador de tela Android feito para gameplay e chamadas: grava o jogo, a call e a sua voz
 em trilhas separadas, com mixer ao vivo e limpeza de ruído por IA — tudo no aparelho.
 
-> **Estado: versão 2.0**, validada no Samsung Galaxy A54 (Android 16) com
-> Discord em modo Shizuku. Em outros aparelhos o comportamento pode variar — veja
-> [Limitações](#limitações-honestas).
+> **Versão 4.0:** Smart Mic automático, modo híbrido opcional e orientação de gravação selecionável.
+> Captura híbrida de voz validada pelo usuário no Roblox em um Galaxy A54 (Android 16); Discord funciona no modo normal. Em outros aparelhos o comportamento pode variar — veja [Limitações](#limitações-honestas).
+>
+> Site oficial: https://rek.pages.dev/
 
 ## Baixar e instalar
 
@@ -16,9 +17,7 @@ em trilhas separadas, com mixer ao vivo e limpeza de ruído por IA — tudo no a
 
 Requer **Android 10 ou mais novo** e processador **arm64** (a maioria dos celulares atuais).
 
-> Se você já usava uma beta de teste do REK, desinstale a antiga antes de instalar a versão
-> pública: a chave de assinatura mudou (é uma única vez). Suas gravações na galeria
-> (Filmes › REK) não são apagadas.
+> Atualize sobre a versão oficial anterior (mesma assinatura). Betas assinadas com outra chave podem exigir reinstalação; faça backup antes.
 
 ## Recursos
 
@@ -33,7 +32,9 @@ Requer **Android 10 ou mais novo** e processador **arm64** (a maioria dos celula
   de ~15 s antes/depois. O original nunca é alterado; gera uma cópia `_limpo`.
 - **IA de voz ao vivo** (DeepFilterNet3 / GTCRN, do Poise) e balanceamento automático
   voz × call.
-- Galeria própria com player, português e inglês, tema AMOLED preto/azul/ciano.
+- Galeria própria com player, português e inglês, tema vermelho e preto.
+- Smart Mic automático; modo híbrido opcional com REK Control para a voz e Shizuku para áudio interno permitido.
+- Orientação Automática (trechos nativos), Retrato ou Paisagem.
 
 ## Requisitos e Shizuku
 
