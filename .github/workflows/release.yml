@@ -93,7 +93,8 @@ jobs:
 
   publish-4:
     needs: release
-    if: github.event_name == 'push' && github.event.head_commit.message == 'release: REK 4.0 official APK'
+    if: >-
+      ${{ github.event_name == 'push' && github.event.head_commit.message == 'release: REK 4.0 official APK' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
