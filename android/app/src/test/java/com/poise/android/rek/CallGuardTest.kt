@@ -71,6 +71,36 @@ class MicCoexistenceGuardTest {
         assertFalse(MicCoexistenceGuard(true).retrySelfSilenced(0,null))
         assertFalse(MicCoexistenceGuard(true).retrySelfSilenced(0,mapOf(12 to true)))
     }
+    @Test fun authorizedVoipKeepsHealthyInputButYieldsOnConflict(){
+        val g=MicCoexistenceGuard(true,1000)
+        assertTrue(g.mayCapture(0,emptyMap(),false))
+        assertTrue(g.mayCapture(100,emptyMap(),true,true,true))
+        assertFalse(g.mayCapture(200,mapOf(7 to true),true,true,true))
+        assertFalse(g.mayCapture(2000,emptyMap(),true,true,true))
+        assertFalse(g.mayCapture(3000,emptyMap(),false))
+        assertTrue(g.mayCapture(4000,emptyMap(),false))
+    }
+    @Test fun authorizedColdVoipWaitsBeforeTrying(){
+        val g=MicCoexistenceGuard(true,1000)
+        assertFalse(g.mayCapture(0,emptyMap(),true,true,false))
+        assertTrue(g.mayCapture(1000,emptyMap(),true,true,false))
+        g.blockUntilIdle("no frames")
+        assertFalse(g.mayCapture(5000,emptyMap(),true,true,false))
+    }
+    @Test fun noPermissionOrUnknownSessionListRemainsProtected(){
+        assertFalse(MicCoexistenceGuard(false).mayCapture(0,emptyMap(),true,true,true))
+        assertFalse(MicCoexistenceGuard(true).mayCapture(0,null,true,true,true))
+    }
+    @Test fun smartMicAutomaticallyFollowsActivityAndStableIdle(){
+        val mode=SmartMicMode(1000)
+        assertFalse(mode.observe(0,false))
+        assertTrue(mode.observe(100,true))
+        assertTrue(mode.observe(200,false))
+        assertTrue(mode.observe(900,null))
+        assertTrue(mode.observe(1500,false))
+        assertFalse(mode.observe(2500,false))
+        assertTrue(mode.observe(2600,true))
+    }
     @Test fun callAlreadyActiveAndHiddenSessionsAreProtected(){
         val g=MicCoexistenceGuard(true,1000)
         assertFalse(g.mayCapture(0,emptyMap(),true))

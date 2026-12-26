@@ -113,7 +113,7 @@ class MicService : Service() {
         @Volatile var echoReduce = false // AEC default off: beta2 AEC broke DF3/GTCRN denoise on A54
         @Volatile var micNoFx = false // beta15 experimental worsened call; off by default beta16
         /** Beta16: AUTO dual mic (solo outside call, pinned beta10 mic in call), SOLO beta9, CALL beta10. */
-        @Volatile var micPriority = "SOLO"
+        @Volatile var micPriority = "AUTO"
         @Volatile var voiceTrackLabel = "solo"
         private val gainTracker = GainTracker()
         private val callGainTracker = GainTracker()
@@ -293,7 +293,7 @@ class MicService : Service() {
         autoBalance = intent.getBooleanExtra("autoBalance", true)
         echoReduce = intent.getBooleanExtra("echoReduce", false)
         micNoFx = intent.getBooleanExtra("micNoFx", false)
-        micPriority = intent.getStringExtra("micPriority")?.takeIf { it in listOf("SOLO","CALL") } ?: "SOLO" // beta17: AUTO removed, saved AUTO migrates to Solo
+        micPriority = "AUTO" // Smart Mic replaces legacy manual choices
         gateMode = intent.getStringExtra("gateMode") ?: "STANDARD"
         denoiseIntensity = intent.getFloatExtra("denoiseIntensity", 100f).coerceIn(0f, 100f)
         monitorEnabled = intent.getBooleanExtra("monitorEnabled", false)
@@ -379,7 +379,10 @@ class MicService : Service() {
         var micStartMs = 0L
         var micPausedMs = 0L
         var reopenAt = -1L
-        val guard = MicCoexistenceGuard(allowConcurrent=RekControlAccessibilityService.isEnabled(this))
+        val guard = MicCoexistenceGuard(allowConcurrent=RekControlAccessibilityService.instance!=null)
+        val appSmartMode=SmartMicMode()
+        val smartCommunication=AtomicBoolean(false)
+        var previousSmartMode:Boolean?=null
         var guardPermits=true
         var externalMicActive=false
         var nextGuardPoll=0L
@@ -443,6 +446,7 @@ class MicService : Service() {
         fun kv(text: String) = text.split(';').mapNotNull { part -> part.indexOf('=').takeIf { it > 0 }?.let { part.substring(0, it) to part.substring(it + 1) } }.toMap()
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note(shizukuNote)
+        diagnostic.note("Smart Mic: AUTO (all visible microphone sessions; no app allowlist)")
         diagnostic.note("App version: " + runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty())
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
         diagnostic.note("UNPROCESSED supported: $unprocessed | Source chain: " + MicSources.chain(preferredSource, unprocessed).joinToString(" > "))
@@ -483,7 +487,7 @@ class MicService : Service() {
                         val mf = if (micEnabled) File(dir, "${id}_shell_mic.wav").also { WavFiles.placeholder(it) } else null
                         val cf = if (playbackEnabled) File(dir, "${id}_shell_call.wav").also { WavFiles.placeholder(it) } else null
                         val gf = if (playbackEnabled) File(dir, "${id}_shell_game.wav").also { WavFiles.placeholder(it) } else null
-                        val micModeCode = if(micPriority=="CALL")4000 else 0 // unpinned voice-chat-safe path
+                        val micModeCode = 5000 // Smart Mic: one unpinned, non-private input
                         val result = try { sh.start(safeCaptureSource(MicCapture.sourceId(preferredSource)) + micModeCode, rate, mf != null, cf != null) }
                             catch (e: Exception) { "ok=0;error=" + e.javaClass.simpleName + ": " + (e.message ?: "").replace(';', ',').replace('=', ':') }
                         diagnostic.note("Shizuku start (uid ${ShizukuBridge.uid()}): $result")
@@ -571,7 +575,7 @@ class MicService : Service() {
                                         val solo = soloQ.removeFirst()
                                         val pin = if (pinQ.isNotEmpty()) pinQ.removeFirst() else null
                                         val usePin = when {
-                                            micPriority == "CALL" -> true // call-compatible gain; no forced input route
+                                            smartCommunication.get() -> true // automatic Call gain; no forced route
                                             dual && inCall && pin != null -> true
                                             else -> false
                                         }
@@ -648,8 +652,11 @@ class MicService : Service() {
                 val m = MicCapture(rate, frameSize, echoReduce, micNoFx)
                 mic = m
                 val snapshot=externalMicrophones(manager,setOfNotNull(playback?.sessionId))
+                if(snapshot.telephony)guard.blockUntilIdle("telephone call has priority")
                 guardPermits=guard.mayCapture(SystemClock.elapsedRealtime(),snapshot.others,snapshot.inCall)
                 externalMicActive=snapshot.active
+                smartCommunication.set(appSmartMode.observe(SystemClock.elapsedRealtime(),snapshot.activity))
+                recovery.setCall(snapshot.active)
                 var opened=false
                 if(guardPermits) while(!opened) {
                     try { m.open(safeCaptureName(recovery.source)); opened=true }
@@ -758,7 +765,9 @@ class MicService : Service() {
                         nextGuardPoll=now+100
                         val snapshot=externalMicrophones(manager,setOfNotNull(m.record?.audioSessionId,playback?.sessionId))
                         externalMicActive=snapshot.active
-                        recovery.setCall(snapshot.inCall||snapshot.active)
+                        smartCommunication.set(appSmartMode.observe(now,snapshot.activity))
+                        recovery.setCall(snapshot.active)
+                        if(snapshot.telephony)guard.blockUntilIdle("telephone call has priority")
                         if(externalMicActive&&m.silenced()==true)guard.blockUntilIdle()
                         val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
                         if(!allowed) {
@@ -802,7 +811,7 @@ class MicService : Service() {
                                 rawWriter?.write(recorded)
                                 denoiser?.residualGain = (100f - denoiseIntensity) / 100f
                                 val filtered = denoiser?.processFrame(recorded) ?: recorded
-                                processor.maxDb = liveGain + if (micPriority == "CALL" && (getSystemService(AudioManager::class.java).mode == AudioManager.MODE_IN_COMMUNICATION)) 8f else 0f
+                                processor.maxDb = liveGain + if (smartCommunication.get() && manager.mode == AudioManager.MODE_IN_COMMUNICATION) 8f else 0f
                                 precisionGate.intensity = GateIntensity.from(gateMode)
                                 val processed = if (muted) zeros else processor.process(precisionGate.process(filtered), voiceGate?.update(recorded))
 treatedWriter?.write(processed)
@@ -858,19 +867,19 @@ treatedWriter?.write(processed)
                 if (now >= nextUpdate) {
                     val config = mic?.configuration()
                     silenced = mic?.silenced()
-                    val inCall = manager.mode == AudioManager.MODE_IN_COMMUNICATION || manager.mode == AudioManager.MODE_IN_CALL
+                    val audioCall = manager.mode == AudioManager.MODE_IN_COMMUNICATION || manager.mode == AudioManager.MODE_IN_CALL
                     // The capture loop protects games even outside MODE_IN_COMMUNICATION.
                     // "Dead" audio: Android reports silencing inconsistently, so exact-zero frames or
                     // fewer than half the expected samples during a call count as silenced too.
                     val tickMs = (now - lastTick).coerceAtLeast(1)
                     val delivered = tickRead.toDouble() / (rate * tickMs / 1000.0)
-                    val dead = silenced == true || (inCall && m?.record != null && lastTick > 0 && (tickNonZero == 0L || delivered < 0.5))
-                    val key = if (m?.record == null) "" else "${m?.sourceName} | dev ${(m?.configuration()?.audioDevice ?: m?.record?.routedDevice)?.type ?: "?"} | call=$inCall"
+                    val dead = silenced == true || (smartCommunication.get() && m?.record != null && lastTick > 0 && (tickNonZero == 0L || delivered < 0.5))
+                    val key = if (m?.record == null) "" else "${m?.sourceName} | dev ${(m?.configuration()?.audioDevice ?: m?.record?.routedDevice)?.type ?: "?"} | call=${smartCommunication.get()}"
                     if (key != segKey) { flushSegment(now); segKey = key; segStart = now; segRead = 0; segNonZero = 0; segSilenced = 0; segTicks = 0 }
                     segRead += tickRead; segNonZero += tickNonZero; segTicks++; if (dead) segSilenced++
                     tickRead = 0; tickNonZero = 0; lastTick = now
                     if (m != null && m.record != null && guardPermits && !externalMicActive && !paused && !muteWanted.get()) {
-                        recovery.onSilenced(dead, now, inCall)?.let { next ->
+                        recovery.onSilenced(dead, now, smartCommunication.get())?.let { next ->
                             diagnostic.note("audio dead during call; trying $next")
                             m.close(); pos = 0; reopenAt = now + 150; micStatus = "Switching to $next"
                         }
@@ -878,6 +887,7 @@ treatedWriter?.write(processed)
                     shell?.let { sh ->
                         val st = kv(runCatching { sh.status() }.getOrDefault(""))
                         shellProtected=st["micProtected"]=="true"
+                        if(shellMicFile!=null)st["micCommunication"]?.toBooleanStrictOrNull()?.let{smartCommunication.set(it)}
                         shellYields=st["micYields"]?.toIntOrNull()?:0
                         shellPadMs=st["micPadMs"]?.toLongOrNull()?:0L
                         shellSilenced=st["micSilenced"]?.toBooleanStrictOrNull()
@@ -888,6 +898,11 @@ treatedWriter?.write(processed)
                         shellMicDb = st["micDb"]?.toFloatOrNull() ?: -120f
                         shellCallDb = if (shellCallFile != null) st["callDb"]?.toFloatOrNull() else null
                         shellGameDb = if (shellGameFile != null) st["gameDb"]?.toFloatOrNull() else null
+                    }
+                    val inCall=smartCommunication.get()||audioCall
+                    if(micEnabled&&previousSmartMode!=inCall){
+                        previousSmartMode=inCall
+                        diagnostic.note("Smart Mic mode: "+if(inCall)"CALL" else "SOLO")
                     }
                     val route = config?.audioDevice ?: m?.record?.routedDevice
                     val status = when {
@@ -1121,6 +1136,7 @@ treatedWriter?.write(processed)
             diagnostic.note("Accessibility service connected at end: ${RekControlAccessibilityService.instance != null}")
             val last = state.value
             val report = diagnostic.report(Build.MODEL, Build.VERSION.SDK_INT, MicCapture.sourceId(preferredSource), model, gain, rate, last.seconds, message, internal != null, last.micStatus)
+            runCatching { DiagnosticHistory.save(this,report) }
             main.post {
                 worker = null
                 state.value = last.copy(active = false, finalizing = false, saveProgress = null, paused = false, screenReady = false, message = message,

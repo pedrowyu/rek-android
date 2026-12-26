@@ -126,8 +126,10 @@ internal fun safeCaptureName(source:String):String=when(source){
     "CAMCORDER","VOICE_COMMUNICATION"->"MIC"
     else->source
 }
-internal data class ExternalMicrophones(val others:Map<Int,Boolean>?,val inCall:Boolean){
+internal data class ExternalMicrophones(val others:Map<Int,Boolean>?,val inCall:Boolean,
+                                      val communication:Boolean=false,val telephony:Boolean=false){
     val active get()=inCall||others?.isNotEmpty()==true
+    val activity:Boolean? get()=if(active)true else if(others==null)null else false
 }
 internal fun externalMicrophones(manager:AudioManager,own:Set<Int>):ExternalMicrophones {
     val mode=runCatching{manager.mode}.getOrDefault(AudioManager.MODE_NORMAL)
@@ -136,5 +138,5 @@ internal fun externalMicrophones(manager:AudioManager,own:Set<Int>):ExternalMicr
         manager.activeRecordingConfigurations.filter{it.clientAudioSessionId !in own && it.clientAudioSource in CallGuard.USER_SOURCES}
             .groupBy{it.clientAudioSessionId}.mapValues{(_,items)->items.any{it.isClientSilenced}}
     }.getOrNull()
-    return ExternalMicrophones(others,inCall)
+    return ExternalMicrophones(others,inCall,mode==AudioManager.MODE_IN_COMMUNICATION,mode==AudioManager.MODE_IN_CALL)
 }

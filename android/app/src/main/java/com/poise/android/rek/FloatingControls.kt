@@ -484,15 +484,15 @@ class FloatingControls(private val context: Context, private val accessibilityOv
                 s.micMuted -> { voiceIcon?.text = "✕"; voiceIcon?.setTextColor(Color.WHITE)
                     voiceIcon?.background = round(Color.parseColor("#7A1020"), 18)
                     voiceLabel?.text = if (pt) "Mudo" else "Muted" }
-                s.silenced == true -> { voiceIcon?.text = "!"; voiceIcon?.setTextColor(Color.BLACK)
-                    voiceIcon?.background = round(amber, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                s.callBlocked || s.silenced == true -> { voiceIcon?.text = "!"; voiceIcon?.setTextColor(Color.BLACK)
+                    voiceIcon?.background = round(amber, 18); voiceLabel?.text = if(s.callBlocked) "Call" else if(pt) "Voz" else "Voice" }
                 s.micSource == "-" -> { voiceIcon?.text = "×"; voiceIcon?.setTextColor(Color.WHITE)
                     voiceIcon?.background = round(dim, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
                 s.inputDb > -50f -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(Color.BLACK)
-                    voiceIcon?.background = round(cyan, 18); voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                    voiceIcon?.background = round(cyan, 18); voiceLabel?.text = if(s.inCall) "Call" else "Solo" }
                 else -> { voiceIcon?.text = "🎙"; voiceIcon?.setTextColor(cyan)
                     voiceIcon?.background = round(Color.parseColor("#19191D"), 18)
-                    voiceLabel?.text = if (pt) "Voz" else "Voice" }
+                    voiceLabel?.text = if(s.inCall) "Call" else "Solo" }
             }
             box.contentDescription = if (s.micMuted) (if (pt) "Reativar voz na gravação" else "Unmute recording microphone")
                 else (if (pt) "Silenciar voz na gravação" else "Mute recording microphone")

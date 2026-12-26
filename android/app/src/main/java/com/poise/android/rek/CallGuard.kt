@@ -82,16 +82,19 @@ internal class MicCoexistenceGuard(private val allowConcurrent:Boolean,private v
         reason="REK silenced: one alternate source attempt"
         return true
     }
-    fun mayCapture(now:Long,others:Map<Int,Boolean>?,inCall:Boolean):Boolean {
+    fun mayCapture(now:Long,others:Map<Int,Boolean>?,inCall:Boolean,
+                   authorizedVoip:Boolean=false,healthyInput:Boolean=false):Boolean {
         val sessions=others?.keys.orEmpty()
         val active=sessions.isNotEmpty()||inCall
+        // Empty session list is NOT proof that another microphone is healthy.
+        val unlisted=allowConcurrent&&authorizedVoip&&inCall&&others!=null&&sessions.isEmpty()
         val fresh=sessions.any{it !in known}||(inCall&&!wasInCall)
         if(others!=null)known=sessions
         wasInCall=inCall
         when{
             others?.values?.any{it}==true->blockUntilIdle("another microphone reported silenced")
             !allowConcurrent&&active->blockUntilIdle("ordinary capture: game has priority")
-            inCall&&sessions.isEmpty()->blockUntilIdle("call mode without visible external input")
+            inCall&&sessions.isEmpty()&&!unlisted->blockUntilIdle("call mode without visible external input")
         }
         if(blocked){
             if(active||others==null)return false
@@ -100,12 +103,35 @@ internal class MicCoexistenceGuard(private val allowConcurrent:Boolean,private v
             resumeAt=now+graceMs
             reason="external microphone ended; recovery grace"
         }else if(fresh){
-            yields++
-            resumeAt=maxOf(resumeAt,now+graceMs)
-            reason="new external microphone; grace"
+            // Preserve an already healthy non-private authorized input. A cold
+            // start still gives the voice app its normal grace period.
+            if(!(unlisted&&healthyInput)){
+                yields++
+                resumeAt=maxOf(resumeAt,now+graceMs)
+                reason="new external microphone; grace"
+            }
         }else if(!active&&others!=null)selfRetryUsed=false
         val allowed=now>=resumeAt
-        if(allowed)reason="capture permitted"
+        if(allowed)reason=if(unlisted)"authorized VoIP input; external input unverified" else "capture permitted"
         return allowed
+    }
+}
+
+
+/** Enter Call immediately, return to Solo after stable idle. Unknown is not idle. */
+internal class SmartMicMode(private val idleGraceMs:Long=1200L){
+    var communication=false
+        private set
+    private var idleSince:Long?=null
+    fun observe(now:Long,active:Boolean?):Boolean{
+        when(active){
+            true->{communication=true;idleSince=null}
+            null->{idleSince=null}
+            false->if(communication){
+                val since=idleSince?:now.also{idleSince=it}
+                if(now-since>=idleGraceMs){communication=false;idleSince=null}
+            }
+        }
+        return communication
     }
 }

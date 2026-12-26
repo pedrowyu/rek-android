@@ -95,13 +95,22 @@ class RekShellService() : IRekShell.Stub() {
             try {
                 val safeSource=safeCaptureSource(realSource)
                 val manager=context.getSystemService(AudioManager::class.java)
+                val smart=micMode==5
+                // Use only the permissions already granted to this service.
+                fun granted(permission:String)=runCatching{
+                    context.checkPermission(permission,Process.myPid(),Process.myUid())==android.content.pm.PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(false)
+                val recordGrant=granted("android.permission.RECORD_AUDIO")
+                val captureGrant=granted("android.permission.CAPTURE_AUDIO_OUTPUT")
+                val smartShare=smart&&Process.myUid()==2000&&recordGrant&&captureGrant
+                if(smart)note("Smart Mic authorization: record=$recordGrant capture=$captureGrant coexistence=$smartShare")
                 val factory={micRecord(context,safeSource,rate,pinBuiltin=false)}
                 val alternate=if(safeSource==android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION) android.media.MediaRecorder.AudioSource.MIC else android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION
                 val alternateFactory={micRecord(context,alternate,rate,pinBuiltin=false)}
                 val record=factory()
                 micFx = if (noFx) disableHalEffects(record) else "default"
                 note("mic source=$safeSource mode=$micMode fx=$micFx session=${record.audioSessionId}")
-                mic = ShellStream("mic",record,queues[0],1,rate,manager,factory,alternateFactory,::note).also{
+                mic = ShellStream("mic",record,queues[0],1,rate,manager,factory,alternateFactory,::note,smart,smartShare).also{
                     try{it.start()}catch(t:Throwable){it.stop();throw t}
                 }
             } catch (t: Throwable) { micError = describe(t) }
@@ -185,7 +194,7 @@ class RekShellService() : IRekShell.Stub() {
         mic?.lastDb ?: -120f, call?.lastDb ?: -120f, game?.lastDb ?: -120f,
         mic != null, call != null, game != null, splitInternal, mic?.routedType() ?: -1, micFx,
         micPin?.lastDb ?: -120f, micPin != null, micPin?.routedType() ?: -1, micMode) +
-        ";micProtected=${mic?.protectingCall?:false};micYields=${mic?.guardYields?:0};micPadMs=${mic?.paddedMs()?:0};micSilenced=${mic?.lastSilenced?: "unknown"};micGuardReason=${mic?.guardReason.orEmpty()}"
+        ";micProtected=${mic?.protectingCall?:false};micYields=${mic?.guardYields?:0};micPadMs=${mic?.paddedMs()?:0};micSilenced=${mic?.lastSilenced?: "unknown"};micGuardReason=${mic?.guardReason.orEmpty()};micCommunication=${mic?.communicationActive?:false}"
 
     override fun read(stream: Int, maxBytes: Int): ByteArray = queues.getOrNull(stream)?.drain(maxBytes) ?: ByteArray(0)
 
@@ -422,10 +431,17 @@ internal class ByteQueue : OutputStream() {
 internal class ShellStream(private val name: String, initialRecord: AudioRecord, private val out: OutputStream,
                            private val channels: Int, private val rate: Int,
                            private val guardManager:AudioManager?=null,private val reopenMic:(()->AudioRecord)?=null,
-                           private val alternateMic:(()->AudioRecord)?=null,private val guardNote:((String)->Unit)?=null) {
+                           private val alternateMic:(()->AudioRecord)?=null,private val guardNote:((String)->Unit)?=null,
+                           private val smart:Boolean=false,private val smartShare:Boolean=false) {
     @Volatile private var record:AudioRecord?=initialRecord
-    private val guard=MicCoexistenceGuard(allowConcurrent=true)
+    private val guard=MicCoexistenceGuard(allowConcurrent=if(smart)smartShare else true)
+    private val smartMode=SmartMicMode()
+    @Volatile var communicationActive=false
+        private set
     private var activeFactory=reopenMic
+    private var inputStartedAt=0L
+    private var lastInputRead=0L
+    private var unlistedSince=0L
     @Volatile var guardReason="ready"
         private set
     @Volatile var lastSilenced:Boolean?=null
@@ -437,12 +453,13 @@ internal class ShellStream(private val name: String, initialRecord: AudioRecord,
     private fun releaseInput(){
         val r=record?:return
         record=null
+        inputStartedAt=0L;lastInputRead=0L
         runCatching{r.stop()}
         runCatching{r.release()}
     }
     private fun startInput(){
         val r=record?:checkNotNull(activeFactory).invoke().also{record=it}
-        try{r.startRecording();check(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"$name did not start"}}
+        try{r.startRecording();check(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"$name did not start"};inputStartedAt=SystemClock.elapsedRealtime();lastInputRead=inputStartedAt}
         catch(t:Throwable){releaseInput();throw t}
     }
     private fun allowMicrophone(now:Long):Boolean {
@@ -450,13 +467,28 @@ internal class ShellStream(private val name: String, initialRecord: AudioRecord,
         val snapshot=externalMicrophones(manager,setOfNotNull(record?.audioSessionId))
         val ownSilenced=runCatching{record?.activeRecordingConfiguration?.isClientSilenced}.getOrNull()
         lastSilenced=ownSilenced
+        communicationActive=smartMode.observe(now,snapshot.activity)
+        if(smart&&snapshot.telephony)guard.blockUntilIdle("telephone call has priority")
+        val unlisted=smartShare&&snapshot.communication&&snapshot.others?.isEmpty()==true
+        if(unlisted){
+            if(unlistedSince==0L)unlistedSince=now
+            if(inputStartedAt>0L&&now-maxOf(inputStartedAt,unlistedSince)>2500L&&
+                (ownSilenced==null||now-lastInputRead>2500L))
+                guard.blockUntilIdle("VoIP input status or frames unavailable")
+        }else unlistedSince=0L
         if(snapshot.active&&ownSilenced==true){
             if(alternateMic!=null&&activeFactory!==alternateMic&&guard.retrySelfSilenced(now,snapshot.others)){
                 activeFactory=alternateMic
                 guardNote?.invoke("REK mic silenced; attempting safe alternate source once")
             }else guard.blockUntilIdle("REK mic silenced; protecting game input")
         }
-        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall)
+        val allowed=guard.mayCapture(now,snapshot.others,snapshot.inCall,unlisted,
+            inputStartedAt>0L&&ownSilenced==false&&now-lastInputRead<=1000L)
+        if(smart&&allowed&&!communicationActive&&!snapshot.active&&activeFactory!==reopenMic){
+            activeFactory=reopenMic
+            releaseInput()
+            guardNote?.invoke("Smart Mic: Solo source restored")
+        }
         protectingCall=!allowed
         guardYields=guard.yields
         if(guardReason!=guard.reason){
@@ -514,7 +546,11 @@ internal class ShellStream(private val name: String, initialRecord: AudioRecord,
                         nextGuard=clock+80
                         if(!allowMicrophone(clock)){releaseInput();lastDb=-120f}
                         else if(record==null&&clock>=nextRetry){
-                            try{startInput()}catch(t:Throwable){error="mic reopen "+t.javaClass.simpleName;nextRetry=clock+1500}
+                            try{startInput()}catch(t:Throwable){
+                                error="mic reopen "+t.javaClass.simpleName
+                                if(smart&&communicationActive)guard.blockUntilIdle("communication input could not start")
+                                nextRetry=clock+1500
+                            }
                         }
                     }
                     val n = record?.read(input,0,input.size,AudioRecord.READ_NON_BLOCKING)?:0
@@ -525,6 +561,7 @@ internal class ShellStream(private val name: String, initialRecord: AudioRecord,
                         guard.blockUntilIdle();nextRetry=clock+1500
                     }
                     if (n > 0) {
+                        lastInputRead=clock
                         val frames = n / channels
                         bytes.clear()
                         var energy = 0.0

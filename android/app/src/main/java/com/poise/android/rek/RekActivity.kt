@@ -88,7 +88,7 @@ class RekActivity : ComponentActivity() {
     private var controlMode by mutableStateOf("MIX")
     private var echoReduce by mutableStateOf(false)
     private var micNoFx by mutableStateOf(false)
-    private var micPriority by mutableStateOf("SOLO")
+    private val micPriority = "AUTO"
     private var source by mutableStateOf("MIC")
     private var gain by mutableStateOf(12f)
     private var agc by mutableStateOf(true)
@@ -143,7 +143,7 @@ class RekActivity : ComponentActivity() {
         autoBalance = p.getBoolean("autoBalance", true)
         echoReduce = false // 2.0: opcao removida da aba
         micNoFx = false // beta15 experimental worsened call; beta16 dual replaces it
-        micPriority = runCatching { p.getString("micPriority", "SOLO") }.getOrDefault("SOLO")?.takeIf { it in listOf("SOLO","CALL") } ?: "SOLO" // beta17: saved AUTO -> Solo
+        // Smart Mic replaces persisted Solo/Call choices.
         controlMode = LiveVolumeControl.mode(p.getString("controlMode", null) ?: if (p.getBoolean("followMediaVolume", false)) "ADVANCED" else "MIX")
         source = p.getString("source", "MIC")?.takeIf { it in MicSources.ALL } ?: "MIC"
         gain = p.getFloat("gain", 12f).coerceIn(0f, 30f); agc = p.getBoolean("agc", true)
@@ -482,11 +482,11 @@ class RekActivity : ComponentActivity() {
             .border(1.dp, if (ready) Rek.Green.copy(alpha = 0.35f) else Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Gravar calls", "Record calls"), fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                StatusPill(if (ready) t("Pronto", "Ready") else t("Falta ajustar", "Needs setup"), if (ready) Rek.Green else Rek.Amber)
+                Text("Smart Mic", fontFamily = Rek.Display, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                StatusPill(if (ready) t("Autorizado", "Authorized") else t("Falta ajustar", "Needs setup"), if (ready) Rek.Green else Rek.Amber)
             }
             Text(when {
-                ready -> t("Sua voz e a voz da call entram na gravação.", "Your voice and the call audio are recorded.")
+                ready -> t("Shizuku autorizado. A captura será verificada durante a gravação; a compatibilidade depende do aparelho e do app.", "Shizuku authorized. Capture is checked while recording; compatibility depends on the device and app.")
                 !useShizuku && st == ShizukuBridge.Status.READY -> t("O Shizuku está pronto. Ligue o uso dele para gravar a call.", "Shizuku is ready. Turn it on to record calls.")
                 st == ShizukuBridge.Status.NEEDS_PERMISSION || st == ShizukuBridge.Status.DENIED -> t("Falta permitir o REK no Shizuku.", "REK still needs Shizuku permission.")
                 else -> t("Abra o Shizuku e toque em Iniciar (precisa repetir depois de reiniciar o celular).", "Open Shizuku and tap Start (needed again after every reboot).")
@@ -764,7 +764,8 @@ class RekActivity : ComponentActivity() {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionTitle(t("Estado do áudio", "Audio state"))
-            listOf(t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
+            listOf("Smart Mic" to (if(!s.active)"AUTO"else if(s.callBlocked)t("Protegendo chamada","Protecting call")else if(s.inCall)"Call"else "Solo"),
+                t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
                 "Shizuku" to (s.shizuku ?: when (ShizukuBridge.status.collectAsState().value) {
                     ShizukuBridge.Status.READY -> if (useShizuku) t("ligado", "on") else t("pronto, não usado", "ready, not used")
                     ShizukuBridge.Status.NEEDS_PERMISSION -> t("falta permissão", "needs permission")
@@ -782,9 +783,31 @@ class RekActivity : ComponentActivity() {
                     Text(v, color = Rek.Text, fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1.3f))
                 }
             }
-            s.report?.let { report -> ActionButton(t("Enviar relatório da call", "Share call report"), Modifier.fillMaxWidth(), primary = true) {
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "REK")) } }
-                ?: Text(t("O relatório aparece aqui depois de uma gravação.", "The report appears here after a recording."), color = Rek.Sub, fontSize = 13.sp)
+            val history=remember(s.report){DiagnosticHistory.read(this@RekActivity)}
+            val latest=s.report?:history.firstOrNull()?.report
+            fun shareReport(report:String){
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report),"REK"))
+            }
+            fun copyReport(report:String){
+                val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("REK diagnostic",report))
+                android.widget.Toast.makeText(this@RekActivity,t("Relatório copiado","Report copied"),android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if(latest!=null){
+                ActionButton(t("Enviar relatório da call","Share call report"),Modifier.fillMaxWidth(),primary=true){shareReport(latest)}
+                ActionButton(t("Copiar relatório","Copy report"),Modifier.fillMaxWidth()){copyReport(latest)}
+            }else Text(t("O relatório aparece aqui depois de uma gravação.","The report appears here after a recording."),color=Rek.Sub,fontSize=13.sp)
+            if(history.isNotEmpty()){
+                var expanded by remember { mutableStateOf(false) }
+                TextButton(onClick={expanded=!expanded}){Text(t("Histórico de diagnósticos","Diagnostic history")+" (${history.size})",color=Rek.Accent)}
+                if(expanded)history.forEach{entry->
+                    Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.timeMs)),color=Rek.Sub,fontSize=12.sp)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        ActionButton(t("Copiar","Copy"),Modifier.weight(1f)){copyReport(entry.report)}
+                        ActionButton(t("Enviar","Share"),Modifier.weight(1f)){shareReport(entry.report)}
+                    }
+                }
+            }
         }
         Text("REK ${versionName()} · " + t("Avise os participantes antes de gravar uma call.", "Tell participants before recording a call."),
             color = Rek.Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
@@ -835,11 +858,11 @@ class RekActivity : ComponentActivity() {
             ShizukuBridge.Status.UNSUPPORTED -> t("atualizar", "update") to Rek.Amber
             ShizukuBridge.Status.NOT_RUNNING -> t("desligado", "off") to Rek.Sub
         }
-        Drawer("call", t("Calls (Shizuku)", "Calls (Shizuku)"), t("Voice chat de jogos e chamadas","Game voice chat and calls"), badge = badge) {
+        Drawer("call", "Smart Mic · Shizuku", t("Voice chat de jogos e chamadas","Game voice chat and calls"), badge = badge) {
             Text(t("O REK tenta gravar sua voz junto com o jogo quando permitido pelo Android. Em caso de conflito, libera seu microfone para a conversa.","REK attempts to capture your voice alongside the game when Android allows it. If access conflicts, it releases the microphone for the conversation."),color=Rek.Sub,fontSize=12.sp)
             when (status) {
                 ShizukuBridge.Status.READY -> Toggle(t("Usar Shizuku nas gravações", "Use Shizuku for recordings"),
-                    t("Grava sua voz e a call com permissão de depuração", "Records your voice and the call with debugging permission"), useShizuku, !s.active) { useShizuku = it }
+                    t("Tenta compartilhar a captura com autorização de depuração; não garante acesso a toda call", "Attempts shared capture with debugging authorization; not all calls are accessible"), useShizuku, !s.active) { useShizuku = it }
                 ShizukuBridge.Status.NEEDS_PERMISSION -> ActionButton(t("Permitir o REK no Shizuku", "Allow REK in Shizuku"), Modifier.fillMaxWidth(), primary = true) { ShizukuBridge.requestPermission() }
                 ShizukuBridge.Status.DENIED -> Text(t("Permissão negada. No Shizuku, abra Apps autorizados e ative o REK.", "Permission denied. In Shizuku, open Authorized apps and enable REK."), color = Rek.Red, fontSize = 13.sp)
                 ShizukuBridge.Status.UNSUPPORTED -> Text(t("Atualize o Shizuku (versão 13 ou mais nova).", "Update Shizuku (version 13 or newer)."), color = Rek.Amber, fontSize = 13.sp)
@@ -923,12 +946,15 @@ class RekActivity : ComponentActivity() {
     }
 
     @Composable private fun VoiceDrawer(s: ProbeState) {
-        Drawer("voice", t("Microfone", "Microphone"), micPriority.lowercase().replaceFirstChar { it.uppercase() } + " · " + model + " · " + source) {
+        Drawer("voice", t("Microfone", "Microphone"), "Smart Mic · " + model + " · " + source) {
             Text(t("Escolha como captar e limpar sua voz.","Choose how to capture and clean your voice."),color=Rek.Sub,fontSize=12.sp)
-            SectionTitle(t("Prioridade do microfone", "Microphone priority"))
-            Segmented(listOf("SOLO" to "Solo", "CALL" to "Call"), micPriority, !s.active) { micPriority = it; MicService.micPriority = it }
-            Text(t("Solo: gravar sozinho. Call: jogos com voice chat e chamadas, sem forçar o microfone integrado. O REK protege a voz enviada ao jogo nos dois modos.",
-                "Solo: record alone. Call: game voice chat and calls, without forcing the built-in microphone. REK protects outgoing game voice in both modes."), color = Rek.Sub, fontSize = 12.sp)
+            SectionTitle("Smart Mic")
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Badge("AUTO",Rek.Accent)
+                Text(if(!s.active)t("Prioridade automática","Automatic priority")else if(s.callBlocked)t("Protegendo chamada","Protecting call")else if(s.inCall)"Call"else "Solo",color=Rek.Text,fontSize=13.sp)
+            }
+            Text(t("Alterna automaticamente entre gravação solo e comunicação em jogos e apps, sem reiniciar o vídeo. Com Shizuku autorizado, tenta compartilhar a entrada quando o Android permite.",
+                "Automatically adapts between solo recording and communication in games and apps without restarting the video. With authorized Shizuku, tries to share input when Android permits it."),color=Rek.Sub,fontSize=12.sp)
             Text(t("Se houver disputa, a gravação pode ficar temporariamente sem sua voz. O jogo continua com prioridade. Se o chat ainda não abrir, desligue Microfone em O que gravar antes de iniciar; o áudio interno continua disponível.","If microphone access conflicts, your recorded voice may temporarily be missing. Game voice chat has priority. If chat still fails to open, turn off Microphone in What to record before starting; internal audio remains available."),color=Rek.Sub,fontSize=12.sp)
             SectionTitle(t("Fonte do microfone", "Microphone source"))
             SelectBox(listOf(
