@@ -14,6 +14,22 @@ object VideoResolution {
 
     fun liveFormat(value: String?): String = value?.takeIf { it in setOf("AUTO","LANDSCAPE","PORTRAIT") } ?: "AUTO"
 
+    /** START preserves the old rotation-off intent: use the initial screen orientation. */
+    fun recordingFormat(value: String?, legacyAuto: Boolean = true, fallbackFixed: String = "START"): String =
+        value?.takeIf { it in setOf("AUTO", "PORTRAIT", "LANDSCAPE") }
+            ?: if (legacyAuto) "AUTO" else fallbackFixed
+
+    /** Fixed canvas preserves the device aspect ratio and requested short edge.
+     * It does not rotate or stretch the captured application itself. */
+    fun recordingDimensions(width: Int, height: Int, requested: Int, format: String): Pair<Int, Int> {
+        val (w, h) = dimensions(width, height, requested)
+        return when (format) {
+            "PORTRAIT" -> minOf(w, h) to maxOf(w, h)
+            "LANDSCAPE" -> maxOf(w, h) to minOf(w, h)
+            else -> w to h
+        }
+    }
+
     fun dimensions(width: Int, height: Int, requested: Int): Pair<Int, Int> {
         require(width > 0 && height > 0)
         val shortEdge = if (requested in listOf(480, 720, 1080, 1440)) requested else 1080

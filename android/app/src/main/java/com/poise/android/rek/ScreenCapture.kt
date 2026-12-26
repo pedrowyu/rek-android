@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** One authorized projection; new MP4s at portrait/landscape transitions. */
 data class VideoSettings(val resolution:Int=1080,val fps:Int=30,val bitrateMbps:Int=8,
-                         val codec:String="H264",val autoRotate:Boolean=false)
+                         val codec:String="H264",val autoRotate:Boolean=false,
+                         val orientation:String=if(autoRotate) "AUTO" else "START")
 internal data class ScreenClip(val file:File,val startUs:Long,val durationUs:Long,val width:Int,val height:Int)
 
 class ScreenCapture(private val context:Context,private val projection:MediaProjection,
@@ -59,8 +60,8 @@ class ScreenCapture(private val context:Context,private val projection:MediaProj
     fun start(){
         val m=metrics()
         density=m.densityDpi
-        val(w,h)=VideoResolution.dimensions(m.widthPixels,m.heightPixels,settings.resolution)
-        if(settings.autoRotate&&Build.VERSION.SDK_INT>=34){
+        val(w,h)=VideoResolution.recordingDimensions(m.widthPixels,m.heightPixels,settings.resolution,settings.orientation)
+        if(settings.autoRotate&&settings.orientation=="AUTO"&&Build.VERSION.SDK_INT>=34){
             projection.registerCallback(resizeCallback,Handler(Looper.getMainLooper()))
             callbackRegistered=true
         }
@@ -139,7 +140,7 @@ class ScreenCapture(private val context:Context,private val projection:MediaProj
     }
     /** Called on capture worker; reuse the display rather than requesting a new projection. */
     internal fun pollRotation(nowMs:Long):String?{
-        if(!settings.autoRotate||autoDisabled||!started||pausedAtNs!=0L||nowMs-lastPoll<150L)return null
+        if(!settings.autoRotate||settings.orientation!="AUTO"||autoDisabled||!started||pausedAtNs!=0L||nowMs-lastPoll<150L)return null
         lastPoll=nowMs
         val m=metrics()
         val size=capturedSize.get()?:(m.widthPixels to m.heightPixels)

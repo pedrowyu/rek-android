@@ -285,7 +285,8 @@ class MicService : Service() {
         val agc = intent.getBooleanExtra("agc", true)
         val model = intent.getStringExtra("model") ?: "Off"
         val source = intent.getStringExtra("source")?.takeIf { it in MicSources.ALL } ?: "MIC"
-        val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264", intent.getBooleanExtra("autoRotate", true))
+        val orientation = VideoResolution.recordingFormat(intent.getStringExtra("videoOrientation"), intent.getBooleanExtra("autoRotate", true))
+        val settings = VideoSettings(intent.getIntExtra("resolution", 1080), intent.getIntExtra("fps", 30), intent.getIntExtra("bitrate", 8), intent.getStringExtra("codec") ?: "H264", orientation == "AUTO", orientation)
         voiceLevel = intent.getFloatExtra("voiceMix", 1f)
         gameLevel = intent.getFloatExtra("gameMix", 0.65f)
         callLevel = intent.getFloatExtra("callMix", gameLevel)
@@ -456,6 +457,7 @@ class MicService : Service() {
         val a11yAtStart = RekControlAccessibilityService.isEnabled(this)
         diagnostic.note(shizukuNote)
         diagnostic.note("Smart Mic: AUTO (all visible microphone sessions; no app allowlist)")
+        diagnostic.note("Video orientation: ${settings.orientation}")
         diagnostic.note("Hybrid Mic: requested=$hybridRequested")
         diagnostic.note("App version: " + runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty())
         diagnostic.note("Accessibility service enabled at start: $a11yAtStart")
