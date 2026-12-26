@@ -1,6 +1,7 @@
 name: REK release
 # Manual builds, plus the explicitly requested REK 3.0 release candidate.
 # Publishing the GitHub Release stays a human decision.
+# Smart Mic 3.2: validate UI syntax correction with the signed test workflow.
 on:
   workflow_dispatch:
   push:

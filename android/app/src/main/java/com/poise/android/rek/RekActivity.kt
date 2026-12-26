@@ -764,7 +764,12 @@ class RekActivity : ComponentActivity() {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Rek.Card).border(1.dp, Rek.Line, RoundedCornerShape(20.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionTitle(t("Estado do áudio", "Audio state"))
-            listOf("Smart Mic" to (if(!s.active)"AUTO"else if(s.callBlocked)t("Protegendo chamada","Protecting call")else if(s.inCall)"Call"else "Solo"),
+            listOf("Smart Mic" to (when {
+                !s.active -> "AUTO"
+                s.callBlocked -> t("Protegendo chamada", "Protecting call")
+                s.inCall -> "Call"
+                else -> "Solo"
+            }),
                 t("Microfone", "Microphone") to s.micStatus, t("Fonte ativa", "Active source") to s.micSource,
                 "Shizuku" to (s.shizuku ?: when (ShizukuBridge.status.collectAsState().value) {
                     ShizukuBridge.Status.READY -> if (useShizuku) t("ligado", "on") else t("pronto, não usado", "ready, not used")
@@ -951,7 +956,12 @@ class RekActivity : ComponentActivity() {
             SectionTitle("Smart Mic")
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Badge("AUTO",Rek.Accent)
-                Text(if(!s.active)t("Prioridade automática","Automatic priority")else if(s.callBlocked)t("Protegendo chamada","Protecting call")else if(s.inCall)"Call"else "Solo",color=Rek.Text,fontSize=13.sp)
+                Text(when {
+                    !s.active -> t("Prioridade automática", "Automatic priority")
+                    s.callBlocked -> t("Protegendo chamada", "Protecting call")
+                    s.inCall -> "Call"
+                    else -> "Solo"
+                }, color = Rek.Text, fontSize = 13.sp)
             }
             Text(t("Alterna automaticamente entre gravação solo e comunicação em jogos e apps, sem reiniciar o vídeo. Com Shizuku autorizado, tenta compartilhar a entrada quando o Android permite.",
                 "Automatically adapts between solo recording and communication in games and apps without restarting the video. With authorized Shizuku, tries to share input when Android permits it."),color=Rek.Sub,fontSize=12.sp)
